@@ -1,0 +1,396 @@
+.inner {
+  width: 100%;
+  margin: 0 auto;
+  padding: 0 44px 72px;
+}
+
+.hero {
+  padding-top: 26px;
+}
+
+.hero h1 {
+  margin-bottom: 34px;
+  color: #ededf2;
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: -.4px;
+  line-height: 1.35;
+  text-align: center;
+}
+
+.newCanvas {
+  display: flex;
+  width: 100%;
+  min-height: 138px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  border: 1px solid rgb(255 255 255 / 8%);
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgb(255 255 255 / 4.5%), rgb(255 255 255 / 1.8%));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 4%);
+  cursor: pointer;
+  transition: border-color 250ms ease;
+}
+
+.newCanvas:hover {
+  border-color: rgb(255 255 255 / 16%);
+}
+
+.newCanvas:disabled {
+  cursor: wait;
+  opacity: .72;
+}
+
+.plus {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  border-radius: 13px;
+  background: #f4f4f6;
+  color: #101014;
+  transition: background 250ms ease, transform 340ms cubic-bezier(.34, 1.4, .64, 1), box-shadow 300ms ease;
+}
+
+.plus svg {
+  transition: transform 400ms cubic-bezier(.34, 1.4, .64, 1);
+}
+
+.newCanvas:not(:disabled):hover .plus {
+  transform: translateY(-4px) scale(1.08);
+  background: #fff;
+  box-shadow: 0 12px 28px rgb(255 255 255 / 18%);
+}
+
+.newCanvas:not(:disabled):hover .plus svg {
+  transform: rotate(90deg);
+}
+
+.newCanvasLabel {
+  color: #9a9aa6;
+  font-size: 13px;
+  letter-spacing: .2px;
+}
+
+.newCanvas:hover .newCanvasLabel {
+  color: #ededf2;
+}
+
+.prompt {
+  display: flex;
+  height: 58px;
+  align-items: center;
+  gap: 12px;
+  margin-top: 22px;
+  padding: 0 8px 0 22px;
+  border: 1px solid rgb(255 255 255 / 7%);
+  border-radius: 999px;
+  background: #1B1B1B;
+  transition: border-color 200ms ease, background 200ms ease, box-shadow 200ms ease;
+}
+
+.prompt:focus-within {
+  border-color: rgb(155 141 255 / 45%);
+  background: #191920;
+  box-shadow: 0 0 0 4px rgb(155 141 255 / 8%);
+}
+
+.prompt input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: #ededf2;
+  font: inherit;
+  font-size: 13.5px;
+}
+
+.prompt input::placeholder {
+  color: #9898a4;
+}
+
+.send {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  place-items: center;
+  border-radius: 50%;
+  background: #232329;
+  color: #6a6a76;
+  transition: background 180ms ease, color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+
+.send:disabled {
+  cursor: default;
+}
+
+.sendReady {
+  background: #9b8dff;
+  color: #12101f;
+  box-shadow: 0 4px 16px rgb(155 141 255 / 40%);
+  cursor: pointer;
+}
+
+.sendReady:hover {
+  transform: translateY(-1px) scale(1.03);
+}
+
+.recent {
+  margin-top: 44px;
+}
+
+.recentHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.recentHeader h2 {
+  color: #ededf2;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: .2px;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 16px;
+}
+
+.card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+  color: inherit;
+  text-decoration: none;
+  transition: transform 220ms ease;
+}
+
+.card:hover {
+  transform: translateY(-4px);
+}
+
+.cardMedia {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 18px;
+  background: #1B1B1B;
+  transition: box-shadow 220ms ease;
+}
+
+.cardMedia>div {
+  width: 100%;
+  height: 100%;
+}
+
+.card:hover .cardMedia {
+  box-shadow: 0 18px 40px rgb(0 0 0 / 50%);
+}
+
+.cardText {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0 44px 0 4px;
+}
+
+.cardName {
+  overflow: hidden;
+  color: #ededf2;
+  font-size: 13px;
+  font-weight: 450;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cardTime {
+  color: #a0a0ac;
+  font-size: 12px;
+}
+
+.status {
+  display: flex;
+  min-height: 64px;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  color: #a0a0ac;
+  font-size: 13px;
+  text-align: center;
+}
+
+.emptyState {
+  display: flex;
+  min-height: 126px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  border: 1px dashed rgb(255 255 255 / 12%);
+  border-radius: 14px;
+  color: #a0a0ac;
+  font-size: 13px;
+}
+
+.canvasCard {
+  position: relative;
+  min-width: 0;
+}
+
+.cardActions {
+  position: absolute;
+  right: 0;
+  bottom: 2px;
+}
+
+.cardActions[open] {
+  z-index: 2;
+}
+
+.cardActions summary {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 8px;
+  color: #a9a9b5;
+  cursor: pointer;
+}
+
+.cardActions summary::-webkit-details-marker {
+  display: none;
+}
+
+.cardActions summary:hover,
+.cardActions[open] summary {
+  background: #232329;
+  color: #ededf2;
+}
+
+.cardActions>div {
+  position: absolute;
+  right: 0;
+  bottom: 42px;
+  display: grid;
+  min-width: 138px;
+  padding: 5px;
+  border: 0;
+  border-radius: 10px;
+  background: #262626;
+  box-shadow: 0 12px 30px rgb(0 0 0 / 45%);
+}
+
+.cardActions button {
+  display: flex;
+  min-height: 38px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 9px;
+  border-radius: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cardActions button:hover {
+  background: rgb(255 255 255 / 7%);
+}
+
+.cardActions button:last-child {
+  color: #ffacb2;
+}
+
+.cardActions button:disabled {
+  cursor: wait;
+  opacity: .55;
+}
+
+.dialog {
+  border: 0;
+  background: #1A1A1A;
+  box-shadow: 0 24px 70px rgb(0 0 0 / 56%);
+}
+
+.dialog::backdrop {
+  background: rgb(0 0 0 / 64%);
+}
+
+.newCanvas:focus-visible,
+.send:focus-visible,
+.card:focus-visible,
+.cardActions summary:focus-visible,
+.cardActions button:focus-visible,
+.recentHeader h2:focus-visible {
+  outline: 2px solid #b7a6ff;
+  outline-offset: 3px;
+}
+
+@media (max-width: 900px) {
+  .inner {
+    padding: 0 24px 40px;
+  }
+
+  .hero h1 {
+    font-size: 24px;
+  }
+
+}
+
+@media (max-width: 620px) {
+  .inner {
+    padding: 0 16px 36px;
+  }
+
+  .hero {
+    padding-top: 16px;
+  }
+
+  .hero h1 {
+    margin-bottom: 24px;
+    font-size: 21px;
+  }
+
+  .newCanvas {
+    min-height: 124px;
+    height: 124px;
+  }
+
+  .prompt {
+    padding-left: 16px;
+  }
+
+  .prompt input {
+    font-size: 16px;
+  }
+
+  .recent {
+    margin-top: 34px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+  .newCanvas,
+  .plus,
+  .plus svg,
+  .send,
+  .card,
+  .cardMedia {
+    transition: none;
+  }
+
+  .newCanvas:not(:disabled):hover .plus,
+  .newCanvas:not(:disabled):hover .plus svg,
+  .sendReady:hover,
+  .card:hover {
+    transform: none;
+  }
+}

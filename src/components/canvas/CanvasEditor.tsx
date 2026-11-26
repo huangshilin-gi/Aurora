@@ -1,0 +1,1074 @@
+'use client';
+
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent as ReactChangeEvent, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useRouter } from 'next/navigation';
+import {
+  addEdge, Background, BackgroundVariant, MarkerType, MiniMap, ReactFlow, ReactFlowProvider, SelectionMode,
+  useEdgesState, useNodesState, useReactFlow,
+  type Connection, type EdgeChange, type NodeChange, type OnConnectEnd, type Viewport,
+} from '@xyflow/react';
+import {
+  ArrowLeft, Check, ChevronRight, Copy, Grid3X3, LoaderCircle, Minus, PanelBottomClose, PanelBottomOpen, Plus, Redo2, Scan, Undo2,
+} from 'lucide-react';
+import { AgentPanel } from '@/components/agent/AgentPanel';
+import { createNodeData, nodePalette } from '@/components/canvas/node-palette';
+import { nodeTypes } from '@/components/canvas/WorkflowNode';
+import { WorkflowNodeRenameContext } from '@/components/canvas/WorkflowNodeName';
+import { renameWorkflowNode, replaceReferenceName } from '@/lib/workflow-node-names';
+import { WorkflowEdgeLine } from '@/components/canvas/WorkflowEdge';
+import { ToolRail } from '@/components/canvas/ToolRail';
+import { OpenMaterialPickerContext, createMaterialData, prepareMaterialFiles, uploadMaterials } from '@/components/canvas/nodes/material/material-import';
+import { CanvasRippleLayer, type CanvasRippleHandle } from '@/components/canvas/CanvasRippleLayer';
+import { canvasGrid } from '@/components/canvas/canvas-grid';
+import { GenerationHistory } from '@/components/canvas/GenerationHistory';
+import { findHistoryNode, historyMedia, restoreHistoryNode } from '@/features/generation-history/history';
+import { useGenerationHistory } from '@/features/generation-history/use-generation-history';
+import type { GenerationHistoryEntry } from '@/features/generation-history/types';
+import { arrangeWorkflowNodes, duplicateWorkflowSelection, getWorkflowBounds } from '@/lib/workflow-operations';
+import { storageUploadAccept } from '@/lib/storage-upload-files';
+import type { AgentMessage, WorkflowEdge, WorkflowMediaAsset, WorkflowNode, WorkflowNodeKind, WorkflowSnapshot } from '@/lib/workflow-types';
+import type { CanvasDocument } from '@/features/workspaces/types';
+import { defaultCanvasTitle } from '@/features/workspaces/types';
+import type { CanvasMediaSession } from '@/features/workspaces/canvas-repository';
+import { useCanvasAutosave } from '@/features/workspaces/use-canvas-autosave';
+import { useAgentMaterials } from '@/features/agent/use-agent-materials';
+import { getAgentTaskNodeIds } from '@/features/agent/workflows';
+import { collectAgentAssets, imageAssetKey } from '@/features/agent/images';
+import { useAgentController } from '@/features/agent/use-agent-controller';
+import { useAgentGenerationSettings } from '@/features/agent/use-agent-generation-settings';
+
+const arrowMarker = { type: MarkerType.ArrowClosed, color: 'rgba(255, 255, 255, 0.58)', width: 16, height: 16 };
+const edgeTypes = { workflow: WorkflowEdgeLine };
+const minAutoFitZoom = 0.35;
+const panelGapByNodeKind: Record<WorkflowNodeKind, number> = {
+  prompt: 18, material: 18, llm: 18, image: 22, panorama: 22, draw: 18, storyboard: 18, motion: 18, video: 18, agent: 18,
+};
+const hideNodeConfig = (items: WorkflowNode[]) => items.map((node) => node.data.configOpen
+  ? { ...node, data: { ...node.data, configOpen: false } }
+  : node);
+const reactFlowClasses = [
+  'h-full w-full bg-transparent',
+  '[--xy-background-color:var(--color-canvas)]',
+  '[&_.react-flow\\_\\_pane]:cursor-grab',
+  '[&_.react-flow\\_\\_pane:active]:cursor-grabbing',
+].join(' ');
+const canvasControlButtonClasses = 'grid size-7 shrink-0 place-items-center rounded-lg border border-white/[.09] bg-white/[.035] text-[#e7e9eb] transition-colors hover:border-white/25 hover:bg-white/[.09] hover:text-white active:scale-[.96] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white';
+
+type CanvasContextMenu = {
+  left: number;
+  top: number;
+  flowPosition: { x: number; y: number };
+  nodeList?: boolean;
+  selectionNodeIds?: string[];
+  pendingConnection?: { nodeId: string; handleId: string | null; handleType: 'source' | 'target' };
+};
+
+type NodePointerGesture = {
+  nodeId: string;
+  startX: number;
+  startY: number;
+  moved: boolean;
+};
+
+type MaterialPickerTarget = {
+  nodeId?: string;
+  position?: { x: number; y: number };
+  connection?: CanvasContextMenu['pendingConnection'];
+};
+
+type CanvasEditorProps = { initialCanvas: CanvasDocument; mediaSession: CanvasMediaSession };
+
+function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps) {
+  const router = useRouter();
+  const flow = useReactFlow<WorkflowNode>();
+  const [viewport, setViewport] = useState<Viewport>(initialCanvas.viewport);
+  const [nodes, setNodes, onNodesChange] = useNodesState<WorkflowNode>(initialCanvas.nodes);
+  const { entries: generationHistory, capture: captureGenerationHistory } = useGenerationHistory(nodes, initialCanvas.generationHistory);
+  const [edges, setEdges, onEdgesChange] = useEdgesState(initialCanvas.edges);
+  const [title, setTitle] = useState(initialCanvas.title);
+  const [leaving, setLeaving] = useState(false);
+  const [navigationError, setNavigationError] = useState('');
+  const [agentOpen, setAgentOpen] = useState(initialCanvas.agentOpen);
+  const [prompt, setPrompt] = useState(initialCanvas.agentPrompt);
+  const [messages, setMessages] = useState<AgentMessage[]>(initialCanvas.messages);
+  const agentGeneration = useAgentGenerationSettings(initialCanvas.agentGenerationSettings);
+  const agentMaterials = useAgentMaterials(initialCanvas.agentAttachments);
+  const [agentImageAliases, setAgentImageAliases] = useState<Record<string, string>>(initialCanvas.agentImageAliases ?? {});
+  const agentImages = useMemo(() => collectAgentAssets(nodes, messages, agentMaterials.attachments, agentImageAliases), [nodes, messages, agentMaterials.attachments, agentImageAliases]);
+  useEffect(() => {
+    const added = agentImages.filter((image) => agentImageAliases[imageAssetKey(image.media)] !== image.referenceName);
+    if (added.length) {
+      setPrompt((current) => added.reduce((text, image) => {
+        const previous = agentImageAliases[imageAssetKey(image.media)];
+        return previous ? replaceReferenceName(text, previous, image.referenceName) : text;
+      }, current));
+      setAgentImageAliases((current) => ({ ...current, ...Object.fromEntries(added.map((image) => [imageAssetKey(image.media), image.referenceName])) }));
+    }
+  }, [agentImages, agentImageAliases]);
+  const canvasDocument = useMemo<CanvasDocument>(() => ({ ...initialCanvas, title, nodes, edges, messages, generationHistory,
+    agentOpen, agentPrompt: prompt, agentAttachments: agentMaterials.attachments, agentImageAliases, agentGenerationSettings: agentGeneration.settings, viewport: { x: viewport.x, y: viewport.y, zoom: viewport.zoom } }),
+  [initialCanvas, title, nodes, edges, messages, generationHistory, agentOpen, prompt, agentMaterials.attachments, agentImageAliases, agentGeneration.settings, viewport.x, viewport.y, viewport.zoom]);
+  const autosave = useCanvasAutosave(canvasDocument, mediaSession);
+  const returnToWorkbench = async () => {
+    if (leaving) return;
+    setLeaving(true);
+    setNavigationError('');
+    try {
+      if (await autosave.flush()) router.push('/canvases');
+    } catch {
+      setNavigationError('返回工作台失败，请重试。');
+    } finally {
+      setLeaving(false);
+    }
+  };
+  const [history, setHistory] = useState<WorkflowSnapshot[]>([]);
+  const [future, setFuture] = useState<WorkflowSnapshot[]>([]);
+  const [miniMapVisible, setMiniMapVisible] = useState(true);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const nodePointerGestureRef = useRef<NodePointerGesture | null>(null);
+  const suppressNodeClickAfterDragRef = useRef(false);
+  const [contextMenu, setContextMenu] = useState<CanvasContextMenu | null>(null);
+  const [nodeOptionsOpen, setNodeOptionsOpen] = useState(false);
+  const [nodeOptionsPosition, setNodeOptionsPosition] = useState({ left: 0, top: 0, side: 'right' as 'left' | 'right' });
+  const canvasSectionRef = useRef<HTMLElement | null>(null);
+  const rippleRef = useRef<CanvasRippleHandle>(null);
+  const previousNodeIdsRef = useRef(new Set(initialCanvas.nodes.map((node) => node.id)));
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const mainMenuRef = useRef<HTMLDivElement | null>(null);
+  const nodeOptionsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const nodeOptionsMenuRef = useRef<HTMLDivElement | null>(null);
+  const nodeOptionsCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const focusNodeOptionsRef = useRef(false);
+  const newNodeCentersRef = useRef(new Map<string, { x: number; y: number }>());
+  const materialPickerRef = useRef<HTMLInputElement>(null);
+  const pendingMaterialPickerRef = useRef<MaterialPickerTarget | null>(null);
+  const materialUploadControllersRef = useRef(new Set<AbortController>());
+  const [materialImportFeedback, setMaterialImportFeedback] = useState<{ message: string; error: boolean } | null>(null);
+  const selectedNode = nodes.find((node) => node.id === selectedNodeId);
+  const selectedNodeKind = selectedNode?.data.kind;
+  const selectedNodeWidth = selectedNode?.measured?.width;
+  const selectedNodeHeight = selectedNode?.measured?.height;
+
+  useEffect(() => {
+    const previousIds = previousNodeIdsRef.current;
+    for (const node of nodes) {
+      if (!previousIds.has(node.id)) rippleRef.current?.emit({ nodeId: node.id });
+    }
+    previousNodeIdsRef.current = new Set(nodes.map((node) => node.id));
+  }, [nodes]);
+
+  useLayoutEffect(() => {
+    if (!contextMenu || !mainMenuRef.current) return;
+    const positionMenus = () => {
+      const mainMenu = mainMenuRef.current;
+      if (!mainMenu) return;
+      const rect = mainMenu.getBoundingClientRect();
+      let left = Math.max(8, Math.min(contextMenu.left, window.innerWidth - rect.width - 8));
+      const top = Math.max(8, Math.min(contextMenu.top, window.innerHeight - rect.height - 8));
+      const submenu = nodeOptionsMenuRef.current;
+      const trigger = nodeOptionsTriggerRef.current;
+      if (nodeOptionsOpen && submenu && trigger) {
+        const submenuBounds = submenu.getBoundingClientRect();
+        const triggerBounds = trigger.getBoundingClientRect();
+        const side = left + rect.width + 8 + submenuBounds.width <= window.innerWidth - 8 ? 'right'
+          : left - submenuBounds.width - 8 >= 8 ? 'left'
+          : left < window.innerWidth / 2 ? 'right' : 'left';
+        left = side === 'right'
+          ? Math.min(left, window.innerWidth - rect.width - submenuBounds.width - 16)
+          : Math.max(left, submenuBounds.width + 16);
+        const submenuLeft = side === 'right' ? left + rect.width : left - submenuBounds.width - 8;
+        const submenuTop = Math.max(8, Math.min(triggerBounds.top + top - rect.top, window.innerHeight - submenuBounds.height - 8));
+        setNodeOptionsPosition((current) => current.left === submenuLeft && current.top === submenuTop && current.side === side
+          ? current : { left: submenuLeft, top: submenuTop, side });
+      }
+      if (left !== contextMenu.left || top !== contextMenu.top) {
+        setContextMenu((current) => current ? { ...current, left, top } : current);
+      }
+      if (focusNodeOptionsRef.current && submenu) {
+        focusNodeOptionsRef.current = false;
+        submenu.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+      }
+    };
+    positionMenus();
+    window.addEventListener('resize', positionMenus);
+    return () => window.removeEventListener('resize', positionMenus);
+  }, [contextMenu, nodeOptionsOpen]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    if (!contextMenuRef.current?.contains(document.activeElement)) {
+      mainMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
+    }
+    const handlePointerDown = (event: PointerEvent) => {
+      if (!contextMenuRef.current?.contains(event.target as Node)) setContextMenu(null);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) setContextMenu(null);
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [contextMenu]);
+
+  useEffect(() => () => {
+    if (nodeOptionsCloseTimerRef.current) clearTimeout(nodeOptionsCloseTimerRef.current);
+  }, []);
+
+  const keepNodeOptionsOpen = () => {
+    if (nodeOptionsCloseTimerRef.current) clearTimeout(nodeOptionsCloseTimerRef.current);
+    nodeOptionsCloseTimerRef.current = null;
+  };
+  const openNodeOptions = (focusFirst = false) => {
+    keepNodeOptionsOpen();
+    if (focusFirst && nodeOptionsOpen && nodeOptionsMenuRef.current) {
+      nodeOptionsMenuRef.current.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+    } else {
+      focusNodeOptionsRef.current = focusFirst;
+      setNodeOptionsOpen(true);
+    }
+  };
+  const scheduleCloseNodeOptions = () => {
+    keepNodeOptionsOpen();
+    nodeOptionsCloseTimerRef.current = setTimeout(() => {
+      nodeOptionsCloseTimerRef.current = null;
+      setNodeOptionsOpen(false);
+    }, 160);
+  };
+
+  useEffect(() => {
+    if (!selectedNodeId) return;
+    const section = canvasSectionRef.current;
+    if (!section) return;
+
+    let disposed = false;
+    let animationFrame = 0;
+    let attempts = 0;
+
+    const fitSelectionOnce = () => {
+      if (disposed) return;
+
+      const root = section.querySelector<HTMLElement>('.react-flow');
+      const escapedId = CSS.escape(selectedNodeId);
+      const nodeElement = root?.querySelector<HTMLElement>(`.react-flow__node[data-id="${escapedId}"]`);
+      const toolbarElement = root?.querySelector<HTMLElement>(`.react-flow__node-toolbar[data-id~="${escapedId}"]`);
+      const panelElement = toolbarElement?.querySelector<HTMLElement>('[data-node-config-panel]');
+
+      if (!root || !nodeElement || !toolbarElement || !panelElement) {
+        if (attempts++ < 12) scheduleFit(1);
+        return;
+      }
+
+      const rootRect = root.getBoundingClientRect();
+      const nodeRect = nodeElement.getBoundingClientRect();
+      panelElement.style.maxHeight = '';
+      let panelRect = panelElement.getBoundingClientRect();
+      const controls = document.querySelector<HTMLElement>('[data-canvas-controls]');
+      const controlsRect = controls?.getBoundingClientRect();
+      const leftOverlayRect = document.querySelector<HTMLElement>('[data-canvas-overlay="left"]')?.getBoundingClientRect();
+      const rightOverlayRect = document.querySelector<HTMLElement>('[data-canvas-overlay="right"]')?.getBoundingClientRect();
+      const topOverlayRect = document.querySelector<HTMLElement>('[data-canvas-overlay="top"]')?.getBoundingClientRect();
+      const overlayGutter = window.innerWidth > 760 ? 16 : 0;
+      const overlayLeft = Math.max(rootRect.left + 24, (leftOverlayRect?.right ?? rootRect.left) + overlayGutter);
+      const overlayRight = Math.min(rootRect.right - 24, (rightOverlayRect?.left ?? rootRect.right) - overlayGutter);
+      const canFitPanelBetweenOverlays = overlayRight - overlayLeft >= Math.min(panelRect.width, rootRect.width - 48);
+      const safeBounds = {
+        left: canFitPanelBetweenOverlays ? overlayLeft : rootRect.left + 24,
+        right: canFitPanelBetweenOverlays ? overlayRight : rootRect.right - 24,
+        top: Math.max(rootRect.top + 24, (topOverlayRect?.bottom ?? rootRect.top) + 16),
+        bottom: Math.min(rootRect.bottom - 24, (controlsRect?.top ?? rootRect.bottom - 88) - 16),
+      };
+      const safeWidth = safeBounds.right - safeBounds.left;
+      const safeHeight = safeBounds.bottom - safeBounds.top;
+      if (safeWidth <= 0 || safeHeight <= 0) return;
+
+      const fallbackGap = selectedNodeKind ? panelGapByNodeKind[selectedNodeKind] : 18;
+      const measuredGap = panelRect.top - nodeRect.bottom;
+      const gap = measuredGap > 0 ? measuredGap : fallbackGap;
+      const initialBounds = {
+        left: Math.min(nodeRect.left, panelRect.left),
+        right: Math.max(nodeRect.right, panelRect.right),
+        top: nodeRect.top,
+        bottom: panelRect.bottom,
+      };
+      const viewport = flow.getViewport();
+      const fittingRatios = [1];
+      const availableNodeHeight = safeHeight - panelRect.height - gap;
+      if (nodeRect.height > availableNodeHeight && nodeRect.height > 0) {
+        fittingRatios.push(availableNodeHeight / nodeRect.height);
+      }
+      const nodeWidth = nodeRect.width;
+      if (initialBounds.right - initialBounds.left > safeWidth && nodeWidth > panelRect.width) {
+        fittingRatios.push(safeWidth / nodeWidth);
+      }
+
+      const scale = Math.max(0, Math.min(...fittingRatios));
+      const nextZoom = Math.max(minAutoFitZoom, viewport.zoom * scale);
+      const availablePanelHeight = safeHeight - gap - nodeRect.height * (nextZoom / viewport.zoom);
+      if (panelRect.height > availablePanelHeight) {
+        panelElement.style.maxHeight = `${Math.max(80, Math.floor(availablePanelHeight))}px`;
+        panelRect = panelElement.getBoundingClientRect();
+      }
+      const currentBounds = {
+        left: Math.min(nodeRect.left, panelRect.left),
+        right: Math.max(nodeRect.right, panelRect.right),
+        top: nodeRect.top,
+        bottom: panelRect.bottom,
+      };
+      const needsViewportAdjustment = nextZoom < viewport.zoom - 0.005
+        || currentBounds.left < safeBounds.left
+        || currentBounds.right > safeBounds.right
+        || currentBounds.top < safeBounds.top
+        || currentBounds.bottom > safeBounds.bottom;
+      if (!needsViewportAdjustment) return;
+
+      const nodeCenterX = nodeRect.left + nodeRect.width / 2 - rootRect.left;
+      const nodeCenterY = nodeRect.top + nodeRect.height / 2 - rootRect.top;
+      const worldCenterX = (nodeCenterX - viewport.x) / viewport.zoom;
+      const worldCenterY = (nodeCenterY - viewport.y) / viewport.zoom;
+      const targetNodeCenterX = (safeBounds.left + safeBounds.right) / 2 - rootRect.left;
+      const targetNodeCenterY = (safeBounds.top + safeBounds.bottom) / 2 - rootRect.top - (panelRect.height + gap) / 2;
+
+      void flow.setViewport({
+        x: targetNodeCenterX - worldCenterX * nextZoom,
+        y: targetNodeCenterY - worldCenterY * nextZoom,
+        zoom: nextZoom,
+      }, { duration: 260 });
+    };
+
+    const scheduleFit = (frames = 2) => {
+      if (disposed) return;
+      window.cancelAnimationFrame(animationFrame);
+      const waitForLayout = (remaining: number) => {
+        animationFrame = window.requestAnimationFrame(() => {
+          if (remaining > 1) waitForLayout(remaining - 1);
+          else fitSelectionOnce();
+        });
+      };
+      waitForLayout(frames);
+    };
+
+    scheduleFit();
+    const handleResize = () => scheduleFit();
+    window.addEventListener('resize', handleResize);
+    return () => {
+      disposed = true;
+      window.cancelAnimationFrame(animationFrame);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [agentOpen, flow, selectedNodeId, selectedNodeKind, selectedNodeWidth, selectedNodeHeight]);
+
+  const saveHistory = useCallback(() => {
+    captureGenerationHistory(flow.getNodes());
+    setHistory((items) => [...items.slice(-14), { nodes: hideNodeConfig(flow.getNodes()), edges: flow.getEdges() }]);
+    setFuture([]);
+  }, [flow, captureGenerationHistory]);
+
+  const renameNode = useCallback((id: string, name: string, field?: 'title' | 'referenceName') => {
+    const current = flow.getNodes();
+    const next = renameWorkflowNode(current, flow.getEdges(), id, name, field);
+    if (next === current) return;
+    const renamed = next.find((node) => node.id === id)!;
+    if ((renamed.data.kind === 'material' || field === 'referenceName') && agentImages.some((image) =>
+      image.referenceName.toLocaleLowerCase() === renamed.data.referenceName?.toLocaleLowerCase()
+      && (!renamed.data.media || imageAssetKey(image.media) !== imageAssetKey(renamed.data.media)))) {
+      throw new Error('引用名称已被使用，请换一个名称。');
+    }
+    saveHistory();
+    setSelectedNodeId(null);
+    setNodes(hideNodeConfig(next));
+  }, [agentImages, flow, saveHistory, setNodes]);
+
+  const closeNodeConfig = useCallback(() => {
+    setSelectedNodeId(null);
+    setNodes(hideNodeConfig);
+  }, [setNodes]);
+
+  useEffect(() => {
+    if (!materialImportFeedback) return;
+    const timer = window.setTimeout(() => setMaterialImportFeedback(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [materialImportFeedback]);
+
+  useEffect(() => () => {
+    materialUploadControllersRef.current.forEach((controller) => controller.abort());
+    materialUploadControllersRef.current.clear();
+  }, []);
+
+  const handleNodesChange = useCallback((changes: NodeChange<WorkflowNode>[]) => {
+    if (changes.some((change) => change.type === 'remove')) saveHistory();
+    const positionedChanges = [...changes];
+    for (const change of changes) {
+      if (!('id' in change)) continue;
+      const center = newNodeCentersRef.current.get(change.id);
+      if (!center) continue;
+      if (change.type === 'dimensions' && change.dimensions?.width && change.dimensions.height) {
+        // Correct the initial estimate once, using the node's actual rendered size.
+        positionedChanges.push({ type: 'position', id: change.id, position: {
+          x: center.x - change.dimensions.width / 2,
+          y: center.y - change.dimensions.height / 2,
+        } });
+        newNodeCentersRef.current.delete(change.id);
+      } else if (change.type === 'remove' || change.type === 'position') {
+        newNodeCentersRef.current.delete(change.id);
+      }
+    }
+    onNodesChange(positionedChanges);
+  }, [onNodesChange, saveHistory]);
+
+  const handleEdgesChange = useCallback((changes: EdgeChange[]) => {
+    if (changes.some((change) => change.type === 'remove')) saveHistory();
+    onEdgesChange(changes);
+  }, [onEdgesChange, saveHistory]);
+
+  const handleConnect = useCallback((connection: Connection) => {
+    if (connection.source === connection.target || flow.getEdges().some((edge) => edge.source === connection.source
+      && edge.target === connection.target && (edge.sourceHandle ?? null) === connection.sourceHandle
+      && (edge.targetHandle ?? null) === connection.targetHandle)) return;
+    saveHistory();
+    setEdges((current) => addEdge({ ...connection, type: 'workflow', markerEnd: arrowMarker }, current));
+  }, [flow, saveHistory, setEdges]);
+
+  const handleConnectStart = useCallback(() => {
+    setContextMenu(null);
+    suppressNodeClickAfterDragRef.current = true;
+    if (nodePointerGestureRef.current) nodePointerGestureRef.current.moved = true;
+    closeNodeConfig();
+  }, [closeNodeConfig]);
+
+  const handleConnectEnd = useCallback<OnConnectEnd>((event, connection) => {
+    if (connection.isValid || !connection.fromNode || !connection.fromHandle || event.type === 'touchcancel') return;
+    const point = 'changedTouches' in event ? event.changedTouches[0] : event;
+    if (!point) return;
+    const element = document.elementFromPoint(point.clientX, point.clientY);
+    // Only offer creation on the canvas, not over a node, overlay, or outside the editor.
+    if (!element?.closest('.react-flow__pane') || element.closest('.react-flow__node, .react-flow__edge, .react-flow__panel')) return;
+    setNodeOptionsOpen(false);
+    setContextMenu({
+      left: point.clientX,
+      top: point.clientY,
+      flowPosition: flow.screenToFlowPosition({ x: point.clientX, y: point.clientY }),
+      pendingConnection: { nodeId: connection.fromNode.id, handleId: connection.fromHandle.id ?? null, handleType: connection.fromHandle.type },
+    });
+  }, [flow]);
+
+  const handleCanvasPointerDownCapture = useCallback((event: ReactPointerEvent<HTMLElement>) => {
+    suppressNodeClickAfterDragRef.current = false;
+    const target = event.target instanceof Element
+      ? event.target.closest<HTMLElement>('.react-flow__node[data-id]')
+      : null;
+    const nodeId = target?.dataset.id;
+    nodePointerGestureRef.current = nodeId
+      ? { nodeId, startX: event.clientX, startY: event.clientY, moved: false }
+      : null;
+  }, []);
+
+  const handleCanvasMouseDownCapture = useCallback((event: ReactMouseEvent<HTMLElement>) => {
+    suppressNodeClickAfterDragRef.current = false;
+    const target = event.target instanceof Element
+      ? event.target.closest<HTMLElement>('.react-flow__node[data-id]')
+      : null;
+    const nodeId = target?.dataset.id;
+    nodePointerGestureRef.current = nodeId
+      ? { nodeId, startX: event.clientX, startY: event.clientY, moved: false }
+      : null;
+  }, []);
+
+  const handleCanvasPointerMoveCapture = useCallback((event: ReactPointerEvent<HTMLElement>) => {
+    const gesture = nodePointerGestureRef.current;
+    if (!gesture || gesture.moved) return;
+    if (Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) > 4) {
+      gesture.moved = true;
+    }
+  }, []);
+
+  const handleCanvasMouseMoveCapture = useCallback((event: ReactMouseEvent<HTMLElement>) => {
+    const gesture = nodePointerGestureRef.current;
+    if (!gesture || gesture.moved) return;
+    if (Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) > 4) {
+      gesture.moved = true;
+    }
+  }, []);
+
+  const handleNodeDragStart = useCallback(() => {
+    suppressNodeClickAfterDragRef.current = true;
+    saveHistory();
+    closeNodeConfig();
+  }, [closeNodeConfig, saveHistory]);
+
+  const handleNodeClick = useCallback((event: ReactMouseEvent, node: WorkflowNode) => {
+    if (event.target instanceof Element && event.target.closest('.react-flow__handle')) return;
+    const gesture = nodePointerGestureRef.current;
+    nodePointerGestureRef.current = null;
+    const dragged = suppressNodeClickAfterDragRef.current;
+    suppressNodeClickAfterDragRef.current = false;
+    if (dragged || (gesture?.nodeId === node.id && (
+      gesture.moved || Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) > 4
+    ))) return;
+    setSelectedNodeId(node.data.kind === 'material' ? null : node.id);
+    setNodes((current) => current.map((item) => {
+      const configOpen = item.id === node.id && item.data.kind !== 'material';
+      return item.data.configOpen === configOpen ? item : { ...item, data: { ...item.data, configOpen } };
+    }));
+  }, [setNodes]);
+
+  const visibleCanvasArea = useCallback(() => {
+    const rect = canvasSectionRef.current!.getBoundingClientRect();
+    const leftOverlay = document.querySelector<HTMLElement>('[data-canvas-overlay="left"]')?.getBoundingClientRect();
+    const rightPanel = document.querySelector<HTMLElement>('aside[data-canvas-overlay="right"]')?.getBoundingClientRect();
+    const left = Math.max(rect.left, leftOverlay?.width ? leftOverlay.right : rect.left);
+    const right = Math.min(rect.right, rightPanel?.left ?? rect.right);
+    return { center: flow.screenToFlowPosition({
+      x: right > left ? (left + right) / 2 : rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    }), width: Math.max(200, right - left - 48), height: Math.max(200, rect.height - 200) };
+  }, [flow]);
+
+  const centerNewNode = useCallback((node: WorkflowNode, position?: { x: number; y: number }) => {
+    const center = position ?? visibleCanvasArea().center;
+    const size = getWorkflowBounds([node]);
+    node.position = { x: center.x - size.width / 2, y: center.y - size.height / 2 };
+    newNodeCentersRef.current.set(node.id, center);
+  }, [visibleCanvasArea]);
+
+  const openMaterialFilePicker = useCallback((target: MaterialPickerTarget = {}) => {
+    pendingMaterialPickerRef.current = target;
+    materialPickerRef.current?.click();
+  }, []);
+
+  const openEmptyMaterialPicker = useCallback((nodeId: string) => openMaterialFilePicker({ nodeId }), [openMaterialFilePicker]);
+
+  const importMaterialFiles = useCallback((fileList: FileList, target: MaterialPickerTarget = {}) => {
+    const selectedFiles = Array.from(fileList);
+    if (!selectedFiles.length) return;
+    let materials: ReturnType<typeof prepareMaterialFiles>;
+    try {
+      materials = prepareMaterialFiles(selectedFiles);
+    } catch (cause) {
+      setMaterialImportFeedback({ message: cause instanceof Error ? cause.message : '无法导入素材。', error: true });
+      return;
+    }
+
+    const emptyNode = target.nodeId ? flow.getNode(target.nodeId) : undefined;
+    if (target.nodeId && (emptyNode?.data.kind !== 'material' || emptyNode.data.media)) return;
+    const connection = target.connection && flow.getNode(target.connection.nodeId) ? target.connection : undefined;
+    const targetBounds = emptyNode ? getWorkflowBounds([emptyNode]) : undefined;
+    const anchor = targetBounds
+      ? { x: targetBounds.x + targetBounds.width + 228, y: targetBounds.y + targetBounds.height / 2 }
+      : target.position ?? visibleCanvasArea().center;
+    const direction = connection?.handleType === 'target' ? -1 : 1;
+    const connectionOffset = connection ? 200 : 0;
+
+    saveHistory();
+    setSelectedNodeId(null);
+    setContextMenu(null);
+    setNodeOptionsOpen(false);
+    const usedNames = flow.getNodes().flatMap((node) => [
+      node.data.referenceName ?? '',
+      ...(node.data.referenceAssets ?? []).map((asset) => asset.referenceName),
+      ...(node.data.storyboardFrames ?? []).map((frame) => frame.referenceName),
+    ]).filter(Boolean);
+
+    const batch = materials.map((material, index) => {
+      const localUrl = mediaSession.stageLocalMedia(material.file);
+      const existing = index === 0 ? emptyNode : undefined;
+      const data = createMaterialData(material, localUrl, usedNames, existing?.data.referenceName);
+      if (existing) return { data, localUrl, node: null };
+      const node: WorkflowNode = {
+        id: `material-${crypto.randomUUID()}`,
+        type: 'material',
+        position: { x: 0, y: 0 },
+        data: { ...createNodeData('material'), ...data },
+      };
+      // Keep a horizontal gap between cards even when portrait images expand their height.
+      const column = emptyNode ? index - 1 : index;
+      centerNewNode(node, { x: anchor.x + direction * (connectionOffset + column * 408), y: anchor.y });
+      return { data, localUrl, node };
+    });
+
+    const createdNodes = batch.flatMap(({ node }) => node ? [node] : []);
+    setNodes((current) => [
+      ...hideNodeConfig(current).map((node) => node.id === emptyNode?.id && !node.data.media
+        ? { ...node, data: { ...node.data, ...batch[0].data } } : node),
+      ...createdNodes,
+    ]);
+    const firstNode = createdNodes[0];
+    if (connection && firstNode) {
+      const edge: Connection = connection.handleType === 'source'
+        ? { source: connection.nodeId, sourceHandle: connection.handleId, target: firstNode.id, targetHandle: null }
+        : { source: firstNode.id, sourceHandle: null, target: connection.nodeId, targetHandle: connection.handleId };
+      setEdges((current) => addEdge({ ...edge, type: 'workflow', markerEnd: arrowMarker }, current));
+    }
+
+    const updateUploadedMedia = (results: WorkflowMediaAsset[]) => {
+      const byLocalUrl = new Map(batch.map(({ localUrl }, index) => [localUrl, results[index]]));
+      const updateNodes = (items: WorkflowNode[]) => items.map((node) => {
+        const media = node.data.media;
+        const result = media && byLocalUrl.get(media.url);
+        return result ? { ...node, data: { ...node.data, media: { ...media, ...result } } } : node;
+      });
+      const updateSnapshots = (items: WorkflowSnapshot[]) => items.map((snapshot) => ({
+        ...snapshot, nodes: updateNodes(snapshot.nodes),
+      }));
+      setNodes(updateNodes);
+      setHistory(updateSnapshots);
+      setFuture(updateSnapshots);
+    };
+
+    const uploadController = new AbortController();
+    materialUploadControllersRef.current.add(uploadController);
+    void uploadMaterials(materials.map(({ file }) => file), uploadController.signal).then((uploaded) => {
+      if (!uploadController.signal.aborted) updateUploadedMedia(uploaded);
+    }).catch((cause: unknown) => {
+      if (uploadController.signal.aborted) return;
+      const message = cause instanceof Error ? cause.message : '素材上传失败。';
+      updateUploadedMedia(batch.map(({ data }) => ({ ...data.media, uploadStatus: 'failed', uploadError: message })));
+    }).finally(() => {
+      materialUploadControllersRef.current.delete(uploadController);
+    });
+
+    const skipped = selectedFiles.length - materials.length;
+    setMaterialImportFeedback(skipped ? { message: `已导入 ${materials.length} 个素材，跳过 ${skipped} 个不支持的文件。`, error: false } : null);
+  }, [centerNewNode, flow, mediaSession, saveHistory, setEdges, setNodes, visibleCanvasArea]);
+
+  const handleMaterialPickerChange = useCallback((event: ReactChangeEvent<HTMLInputElement>) => {
+    const target = pendingMaterialPickerRef.current;
+    pendingMaterialPickerRef.current = null;
+    if (event.currentTarget.files?.length) importMaterialFiles(event.currentTarget.files, target ?? undefined);
+    event.currentTarget.value = '';
+  }, [importMaterialFiles]);
+
+  const handleFileDragOver = useCallback((event: ReactDragEvent<HTMLElement>) => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  }, []);
+
+  const handleFileDrop = useCallback((event: ReactDragEvent<HTMLElement>) => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.target instanceof Element && event.target.closest('[data-canvas-overlay], [data-canvas-controls], .react-flow__panel')) return;
+    importMaterialFiles(event.dataTransfer.files, { position: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }) });
+  }, [flow, importMaterialFiles]);
+
+  const locateHistoryResult = useCallback((entry: GenerationHistoryEntry, index: number) => {
+    const node = findHistoryNode(entry, flow.getNodes());
+    if (!node) return;
+    const media = historyMedia(entry.node)[index];
+    setSelectedNodeId(null);
+    setNodes((current) => hideNodeConfig(current).map((item) => ({ ...item, selected: item.id === node.id,
+      ...(item.id === node.id && media ? { data: { ...item.data, configOpen: false, media } } : {}),
+    })));
+    const area = visibleCanvasArea();
+    const bounds = getWorkflowBounds([node]);
+    const view = flow.getViewport();
+    const zoom = Math.min(view.zoom, area.width / bounds.width, area.height / bounds.height);
+    const screenCenter = { x: view.x + area.center.x * view.zoom, y: view.y + area.center.y * view.zoom };
+    void flow.setViewport({ zoom, x: screenCenter.x - (bounds.x + bounds.width / 2) * zoom,
+      y: screenCenter.y - (bounds.y + bounds.height / 2) * zoom }, { duration: 260 });
+  }, [flow, setNodes, visibleCanvasArea]);
+
+  const restoreHistoryResult = useCallback((entry: GenerationHistoryEntry, index: number) => {
+    if (findHistoryNode(entry, flow.getNodes())) { locateHistoryResult(entry, index); return; }
+    saveHistory();
+    const node = restoreHistoryNode(entry, flow.getNodes(), index);
+    centerNewNode(node);
+    setSelectedNodeId(null);
+    setContextMenu(null);
+    setNodes((current) => [...hideNodeConfig(current).map((item) => item.selected ? { ...item, selected: false } : item), node]);
+  }, [flow, locateHistoryResult, saveHistory, centerNewNode, setNodes]);
+
+  const addNode = useCallback((kind: WorkflowNodeKind, position?: { x: number; y: number }, pendingConnection?: CanvasContextMenu['pendingConnection'], centerAtPosition = false) => {
+    if (pendingConnection && !flow.getNode(pendingConnection.nodeId)) return;
+    saveHistory();
+    const node: WorkflowNode = {
+      id: `${kind}-${crypto.randomUUID()}`,
+      type: kind,
+      position: position ?? { x: 0, y: 0 },
+      data: createNodeData(kind),
+    };
+    if (!position || centerAtPosition) centerNewNode(node, position);
+    const selectNewNode = !position || Boolean(pendingConnection) || centerAtPosition;
+    if (selectNewNode) {
+      node.selected = true;
+      setSelectedNodeId(null);
+    }
+    if (pendingConnection && position) {
+      const size = getWorkflowBounds([node]);
+      node.position = {
+        x: pendingConnection.handleType === 'source' ? position.x + 20 : position.x - size.width - 20,
+        y: position.y - (size.height + 32) / 2,
+      };
+      const connection: Connection = pendingConnection.handleType === 'source'
+        ? { source: pendingConnection.nodeId, sourceHandle: pendingConnection.handleId, target: node.id, targetHandle: null }
+        : { source: node.id, sourceHandle: null, target: pendingConnection.nodeId, targetHandle: pendingConnection.handleId };
+      // One history entry covers both creation and its edge, including reverse drags from an input.
+      setEdges((current) => addEdge({ ...connection, type: 'workflow', markerEnd: arrowMarker }, current));
+    }
+    setNodes((current) => [...(selectNewNode
+      ? hideNodeConfig(current).map((item) => item.selected ? { ...item, selected: false } : item) : current), node]);
+  }, [flow, saveHistory, centerNewNode, setEdges, setNodes]);
+
+  const openContextMenu = useCallback((event: ReactMouseEvent | MouseEvent, selection?: WorkflowNode[]) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const flowPosition = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+    rippleRef.current?.emit({ position: flowPosition });
+    const selectedNodes = selection ?? flow.getNodes().filter((node) => node.selected);
+    const bounds = getWorkflowBounds(selectedNodes);
+    const insideSelection = selectedNodes.length > 0 && (Boolean(selection)
+      || (flowPosition.x >= bounds.x && flowPosition.x <= bounds.x + bounds.width
+        && flowPosition.y >= bounds.y && flowPosition.y <= bounds.y + bounds.height));
+    setNodeOptionsOpen(false);
+    setContextMenu({
+      left: event.clientX,
+      top: event.clientY,
+      flowPosition,
+      selectionNodeIds: insideSelection ? selectedNodes.map((node) => node.id) : undefined,
+    });
+  }, [flow]);
+
+  const handleCanvasDoubleClick = useCallback((event: ReactMouseEvent<HTMLElement>) => {
+    if (event.button !== 0 || !(event.target instanceof Element)) return;
+    if (!event.target.closest('.react-flow__pane, .react-flow__node, .react-flow__edge')
+      || event.target.closest('.react-flow__panel, .react-flow__node-toolbar')) return;
+    const flowPosition = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+    rippleRef.current?.emit({ position: flowPosition });
+    // Node text editing and edge gestures keep their existing double-click behavior.
+    if (event.target.closest('.react-flow__node, .react-flow__edge')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setNodeOptionsOpen(false);
+    setContextMenu({ left: event.clientX, top: event.clientY, flowPosition, nodeList: true });
+  }, [flow]);
+
+  const handlePaneContextMenu = useCallback((event: ReactMouseEvent | MouseEvent) => {
+    openContextMenu(event);
+  }, [openContextMenu]);
+
+  const handleNodeContextMenu = useCallback((event: ReactMouseEvent, _node: WorkflowNode) => {
+    openContextMenu(event);
+  }, [openContextMenu]);
+
+  const handleEdgeContextMenu = useCallback((event: ReactMouseEvent, _edge: WorkflowEdge) => {
+    openContextMenu(event);
+  }, [openContextMenu]);
+
+  const handleSelectionContextMenu = useCallback((event: ReactMouseEvent, selection: WorkflowNode[]) => {
+    openContextMenu(event, selection);
+  }, [openContextMenu]);
+
+  const handleContextMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const menu = (event.target as Element).closest('[role="menu"]');
+    if (menu === nodeOptionsMenuRef.current && ['ArrowLeft', 'Escape'].includes(event.key)) {
+      event.preventDefault();
+      event.stopPropagation();
+      setNodeOptionsOpen(false);
+      nodeOptionsTriggerRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (event.target === nodeOptionsTriggerRef.current && event.key === 'ArrowRight') {
+      event.preventDefault();
+      openNodeOptions(true);
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const items = Array.from(menu?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
+    if (!items.length) return;
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+      : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+    items[nextIndex]?.focus();
+  };
+
+  const addNodeFromMenu = (kind: WorkflowNodeKind) => {
+    if (!contextMenu) return;
+    if (kind === 'material') {
+      openMaterialFilePicker({ position: contextMenu.flowPosition, connection: contextMenu.pendingConnection });
+    } else {
+      addNode(kind, contextMenu.flowPosition, contextMenu.pendingConnection, contextMenu.nodeList);
+    }
+    setContextMenu(null);
+    setNodeOptionsOpen(false);
+  };
+
+  const undo = () => {
+    const previous = history.at(-1);
+    if (!previous) return;
+    captureGenerationHistory(flow.getNodes());
+    setFuture((items) => [{ nodes: hideNodeConfig(nodes), edges }, ...items]);
+    setHistory((items) => items.slice(0, -1));
+    setNodes(hideNodeConfig(previous.nodes));
+    setEdges(previous.edges);
+  };
+
+  const redo = () => {
+    const next = future[0];
+    if (!next) return;
+    captureGenerationHistory(flow.getNodes());
+    setHistory((items) => [...items, { nodes: hideNodeConfig(nodes), edges }]);
+    setFuture((items) => items.slice(1));
+    setNodes(hideNodeConfig(next.nodes));
+    setEdges(next.edges);
+  };
+
+  const duplicateSelection = () => {
+    if (!contextMenu?.selectionNodeIds?.length) return;
+    const copies = duplicateWorkflowSelection(nodes, edges, contextMenu.selectionNodeIds);
+    if (!copies.nodes.length) return;
+    saveHistory();
+    setSelectedNodeId(null);
+    setNodes((current) => [
+      ...hideNodeConfig(current).map((node) => node.selected ? { ...node, selected: false } : node),
+      ...copies.nodes,
+    ]);
+    setEdges((current) => [...current.map((edge) => edge.selected ? { ...edge, selected: false } : edge), ...copies.edges]);
+    setContextMenu(null);
+    setNodeOptionsOpen(false);
+    requestAnimationFrame(() => { void flow.fitView({ nodes: copies.nodes, padding: 0.22, duration: 360 }); });
+  };
+
+  const arrangeNodes = useCallback((nodeIds?: string[]) => {
+    if (!nodes.length || (nodeIds && !nodeIds.length)) return;
+    saveHistory();
+    setNodes((current) => arrangeWorkflowNodes(current, edges, nodeIds));
+    if (!nodeIds) requestAnimationFrame(() => { void flow.fitView({ padding: 0.22, duration: 360 }); });
+  }, [edges, flow, nodes, saveHistory, setNodes]);
+
+  const centerCanvas = useCallback(() => {
+    flow.fitView({ padding: 0.22, duration: 360 });
+  }, [flow]);
+
+  const focusAgentNodes = useCallback((items: WorkflowNode[]) => {
+    if (!items.length) return;
+    const bounds = getWorkflowBounds(items);
+    const left = 140;
+    const right = agentOpen ? 420 : 80;
+    const width = Math.max(200, window.innerWidth - left - right);
+    const height = Math.max(240, window.innerHeight - 200);
+    const zoom = Math.min(1, width / (bounds.width + 100), height / (bounds.height + 80));
+    void flow.setViewport({ x: left + (width - bounds.width * zoom) / 2 - bounds.x * zoom,
+      y: 90 + (height - bounds.height * zoom) / 2 - bounds.y * zoom, zoom }, { duration: 350 });
+  }, [agentOpen, flow]);
+  const agent = useAgentController({ flow, messages, setMessages, prompt, setPrompt, images: agentImages,
+    generation: agentGeneration.selection, generationReady: agentGeneration.ready,
+    attachments: agentMaterials.attachments, isUploading: agentMaterials.isUploading, clearAttachments: agentMaterials.clear,
+    saveHistory, onBeforeBuild: () => { setSelectedNodeId(null); setContextMenu(null); }, flush: autosave.flush, focusNodes: focusAgentNodes });
+  const focusAgentWorkflow = (id: string) => {
+    const task = messages.find((message) => message.workflow?.id === id)?.workflow;
+    if (!task) return;
+    if (window.innerWidth <= 760) {
+      setAgentOpen(false);
+      requestAnimationFrame(() => { void flow.fitView({ nodes: flow.getNodes().filter((node) => getAgentTaskNodeIds(task).includes(node.id)), padding: 0.25, duration: 350 }); });
+    } else focusAgentNodes(flow.getNodes().filter((node) => getAgentTaskNodeIds(task).includes(node.id)));
+  };
+
+  const miniMapColor = useCallback((node: WorkflowNode) => node.data.accent, []);
+  const nodeCountLabel = useMemo(() => `${nodes.length} NODES`, [nodes.length]);
+  const edgeCountLabel = useMemo(() => `${edges.length} EDGES`, [edges.length]);
+
+  return (
+    <main className="relative h-screen w-screen overflow-hidden bg-canvas text-ink">
+      <ToolRail onAddNode={addNode} onUploadMaterial={() => openMaterialFilePicker()} hideOnNarrow={nodes.some((node) => ['motion', 'image', 'video'].includes(node.data.kind) && node.data.configOpen)} />
+      <button data-canvas-navigation type="button" onClick={returnToWorkbench} disabled={leaving} aria-label="返回工作台" title="返回工作台" className="absolute left-[26px] top-6 z-20 grid size-11 place-items-center rounded-xl border border-line-strong bg-panel text-ink transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink disabled:opacity-50 max-[760px]:left-[14px] max-[760px]:top-3">
+        {leaving ? <LoaderCircle size={19} className="animate-spin" aria-hidden="true" /> : <ArrowLeft size={19} aria-hidden="true" />}
+      </button>
+      <header data-canvas-overlay="top" className={`absolute left-[90px] top-[18px] z-10 flex h-[58px] items-center justify-between border-b border-white/[.06] px-5 ${agentOpen ? 'right-[438px]' : 'right-[98px]'} max-[760px]:left-[72px] max-[760px]:right-[82px] max-[760px]:top-2 max-[760px]:h-[54px] max-[760px]:px-2`}>
+        <div className="min-w-0 flex-1 pr-3">
+          <input aria-label="画布名称" value={title} maxLength={80} onChange={(event) => setTitle(event.target.value)} onBlur={() => setTitle((value) => value.trim() || defaultCanvasTitle)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} className="block h-7 w-full max-w-80 truncate rounded bg-transparent text-[15px] font-bold outline-none focus-visible:ring-1 focus-visible:ring-secondary max-[760px]:text-xs" />
+          <p role="status" className="flex items-center gap-1.5 text-[11px] text-secondary">
+            {autosave.status === 'saving' ? <LoaderCircle size={11} className="animate-spin" aria-hidden="true" /> : autosave.status === 'saved' ? <Check size={11} aria-hidden="true" /> : null}
+            {autosave.status === 'saving' ? '正在保存…' : autosave.status === 'deleted' ? '画布已删除' : autosave.status === 'error' ? '保存失败' : '已自动保存'}
+          </p>
+        </div>
+        <div className="flex items-center gap-2 max-[760px]:gap-1">
+          <GenerationHistory entries={generationHistory} nodes={nodes} onLocate={locateHistoryResult} onRestore={restoreHistoryResult} />
+          <button className="grid h-9 w-9 place-items-center rounded-[10px] border border-line bg-white/[.035] text-ink transition-colors hover:border-line-strong hover:bg-white/[.09] disabled:opacity-35 max-[760px]:h-8 max-[760px]:w-8" onClick={undo} disabled={!history.length} aria-label="撤销" title="撤销"><Undo2 size={15} /></button>
+          <button className="grid h-9 w-9 place-items-center rounded-[10px] border border-line bg-white/[.035] text-ink transition-colors hover:border-line-strong hover:bg-white/[.09] disabled:opacity-35 max-[760px]:h-8 max-[760px]:w-8" onClick={redo} disabled={!future.length} aria-label="重做" title="重做"><Redo2 size={15} /></button>
+        </div>
+      </header>
+      {autosave.error || navigationError ? <div role="alert" className="absolute left-32 top-24 z-30 max-w-[calc(100vw-160px)] rounded-xl border border-line-strong bg-panel px-4 py-3 text-sm text-ink max-[760px]:left-24 max-[760px]:max-w-[calc(100vw-112px)]"><p>{autosave.error || navigationError}</p><button className="mt-2 underline underline-offset-4" onClick={() => { if (navigationError || autosave.status === 'deleted') void returnToWorkbench(); else void autosave.flush(); }}>{autosave.status === 'deleted' ? '返回工作台' : navigationError ? '重试返回' : '重试保存'}</button></div> : null}
+      <section
+        ref={canvasSectionRef}
+        className="absolute inset-0 z-0"
+        aria-label="无限画布"
+        onDragOverCapture={handleFileDragOver}
+        onDropCapture={handleFileDrop}
+        onPointerDownCapture={handleCanvasPointerDownCapture}
+        onPointerMoveCapture={handleCanvasPointerMoveCapture}
+        onMouseDownCapture={handleCanvasMouseDownCapture}
+        onMouseMoveCapture={handleCanvasMouseMoveCapture}
+        onDoubleClickCapture={handleCanvasDoubleClick}
+        onPointerCancelCapture={() => { nodePointerGestureRef.current = null; }}
+        onMouseLeave={() => { nodePointerGestureRef.current = null; }}
+      >
+        <OpenMaterialPickerContext.Provider value={openEmptyMaterialPicker}>
+        <WorkflowNodeRenameContext.Provider value={renameNode}>
+        <ReactFlow
+          className={reactFlowClasses}
+          colorMode="dark"
+          nodes={nodes}
+          edges={edges}
+          onNodesChange={handleNodesChange}
+          onEdgesChange={handleEdgesChange}
+          onSelectionStart={closeNodeConfig}
+          onSelectionEnd={closeNodeConfig}
+          onSelectionContextMenu={handleSelectionContextMenu}
+          onSelectionDragStart={handleNodeDragStart}
+          onNodeClick={handleNodeClick}
+          onPaneClick={closeNodeConfig}
+          onPaneContextMenu={handlePaneContextMenu}
+          onNodeContextMenu={handleNodeContextMenu}
+          onEdgeContextMenu={handleEdgeContextMenu}
+          onNodeDragStart={handleNodeDragStart}
+          onConnect={handleConnect}
+          onConnectStart={handleConnectStart}
+          onConnectEnd={handleConnectEnd}
+          isValidConnection={(connection) => connection.source !== connection.target}
+          nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
+          viewport={viewport}
+          onViewportChange={setViewport}
+          minZoom={minAutoFitZoom}
+          selectionOnDrag
+          selectionMode={SelectionMode.Partial}
+          panOnDrag={[1]}
+          zoomOnScroll
+          zoomOnDoubleClick={false}
+          proOptions={{ hideAttribution: true }}
+          defaultEdgeOptions={{ type: 'workflow', markerEnd: arrowMarker }}
+        >
+          <Background variant={BackgroundVariant.Dots} {...canvasGrid} bgColor="var(--color-canvas)" />
+          <CanvasRippleLayer ref={rippleRef} />
+          {miniMapVisible && !selectedNodeId ? (
+            <MiniMap
+              pannable
+              zoomable
+              nodeColor={miniMapColor}
+              bgColor="rgba(23,23,23,.96)"
+              maskColor="rgba(0,0,0,.7)"
+              className="rounded-[10px] border border-white/[.12]"
+            />
+          ) : null}
+        </ReactFlow>
+        </WorkflowNodeRenameContext.Provider>
+        </OpenMaterialPickerContext.Provider>
+        <input ref={materialPickerRef} hidden type="file" accept={storageUploadAccept} multiple onChange={handleMaterialPickerChange} />
+        {materialImportFeedback ? (
+          <p role={materialImportFeedback.error ? 'alert' : 'status'} className={`pointer-events-none absolute bottom-16 left-1/2 z-[45] max-w-[min(560px,calc(100%-32px))] -translate-x-1/2 rounded-xl bg-[#262626]/95 px-4 py-2.5 text-center text-xs shadow-[0_12px_32px_rgba(0,0,0,.45)] ${materialImportFeedback.error ? 'text-red-200' : 'text-[#ededf2]'}`}>
+            {materialImportFeedback.message}
+          </p>
+        ) : null}
+        <div className="pointer-events-none absolute bottom-16 left-[90px] flex items-center gap-[10px] font-mono text-[10px] text-muted max-[760px]:bottom-14 max-[760px]:left-[76px]"><span>{nodeCountLabel}</span><i className="h-[3px] w-[3px] rounded-full bg-muted" /><span>{edgeCountLabel}</span></div>
+      </section>
+      {contextMenu ? (
+        <div
+          ref={contextMenuRef}
+          onContextMenu={(event) => event.preventDefault()}
+          onKeyDown={handleContextMenuKeyDown}
+          className="fixed z-[80] text-ink"
+          style={{ left: contextMenu.left, top: contextMenu.top }}
+        >
+          <div
+            ref={mainMenuRef}
+            role="menu"
+            aria-label={contextMenu.nodeList ? '添加节点' : contextMenu.pendingConnection ? '选择节点并连接' : contextMenu.selectionNodeIds ? '选中区域操作' : '画布快捷操作'}
+            className={`max-h-[calc(100dvh-16px)] w-[228px] max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-[14px] border border-white/[.14] bg-panel p-1.5 shadow-[0_16px_44px_rgba(0,0,0,.52)] [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin] ${!contextMenu.nodeList && !contextMenu.pendingConnection ? 'max-[520px]:w-[calc((100vw-24px)/2)]' : ''}`}
+            onFocusCapture={(event) => { if ((event.target as HTMLElement) !== nodeOptionsTriggerRef.current) setNodeOptionsOpen(false); }}
+          >
+          {!contextMenu.pendingConnection && !contextMenu.nodeList ? (
+            <>
+              <button ref={nodeOptionsTriggerRef} type="button" role="menuitem" aria-haspopup="menu" aria-expanded={nodeOptionsOpen} aria-controls={nodeOptionsOpen ? 'canvas-new-node-menu' : undefined}
+                className={`flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none ${nodeOptionsOpen ? 'bg-white/[.08]' : ''}`}
+                onPointerEnter={(event) => { if (event.pointerType !== 'touch') openNodeOptions(); }} onPointerLeave={scheduleCloseNodeOptions} onClick={() => openNodeOptions(true)}>
+                <Plus size={15} className="text-secondary" aria-hidden="true" />
+                <span>新建节点</span>
+                <ChevronRight size={14} className={`ml-auto text-muted ${nodeOptionsOpen && nodeOptionsPosition.side === 'left' ? 'rotate-180' : ''}`} aria-hidden="true" />
+              </button>
+              <div className="mx-2 my-1 h-px bg-white/[.09]" aria-hidden="true" />
+            </>
+          ) : null}
+          {!contextMenu.pendingConnection && !contextMenu.nodeList ? (
+            <>
+              <button type="button" role="menuitem" disabled={!history.length} className="flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none disabled:opacity-35 disabled:hover:bg-transparent" onClick={() => { undo(); setContextMenu(null); setNodeOptionsOpen(false); }}>
+                <Undo2 size={15} className="text-secondary" aria-hidden="true" />
+                <span>撤销</span>
+              </button>
+              <button type="button" role="menuitem" disabled={!future.length} className="flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none disabled:opacity-35 disabled:hover:bg-transparent" onClick={() => { redo(); setContextMenu(null); setNodeOptionsOpen(false); }}>
+                <Redo2 size={15} className="text-secondary" aria-hidden="true" />
+                <span>重做</span>
+              </button>
+              <div className="mx-2 my-1 h-px bg-white/[.09]" aria-hidden="true" />
+            </>
+          ) : null}
+          {contextMenu.pendingConnection || contextMenu.nodeList ? (
+            <>
+              <div className="px-3 py-2 text-xs text-secondary">{contextMenu.nodeList ? '添加节点' : contextMenu.pendingConnection?.handleType === 'source' ? '添加下游节点' : '添加上游节点'}</div>
+              {nodePalette.map(({ kind, label, icon: Icon }) => (
+                <button key={kind} role="menuitem" className="flex min-h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs text-ink transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none" onClick={() => addNodeFromMenu(kind)}>
+                  <Icon size={15} className="text-secondary" aria-hidden="true" />{label}
+                </button>
+              ))}
+            </>
+          ) : contextMenu.selectionNodeIds ? (
+            <>
+              <button role="menuitem" className="flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none" onClick={duplicateSelection}>
+                <Copy size={15} className="text-secondary" />
+                <span>一键复制</span>
+                <span className="ml-auto text-[10px] text-muted">{contextMenu.selectionNodeIds.length} 个节点</span>
+              </button>
+              <button role="menuitem" className="flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none" onClick={() => { arrangeNodes(contextMenu.selectionNodeIds); setContextMenu(null); }}>
+                <Grid3X3 size={15} className="text-secondary" />
+                <span>整理选中节点</span>
+              </button>
+            </>
+          ) : (
+            <>
+          <button role="menuitem" className="flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none" onClick={() => { setContextMenu(null); setNodeOptionsOpen(false); arrangeNodes(); }}>
+            <Grid3X3 size={15} className="text-secondary" />
+            <span>一键整理</span>
+          </button>
+            </>
+          )}
+          </div>
+          {nodeOptionsOpen && !contextMenu.pendingConnection && !contextMenu.nodeList ? (
+            <div className={`fixed ${nodeOptionsPosition.side === 'right' ? 'pl-2' : 'pr-2'}`} style={{ left: nodeOptionsPosition.left, top: nodeOptionsPosition.top }} onPointerEnter={keepNodeOptionsOpen} onPointerLeave={scheduleCloseNodeOptions}>
+              <div ref={nodeOptionsMenuRef} id="canvas-new-node-menu" role="menu" aria-label="新建节点类型" className="max-h-[calc(100dvh-16px)] w-[228px] overflow-y-auto overscroll-contain rounded-[14px] border border-white/[.14] bg-panel p-1.5 shadow-[0_16px_44px_rgba(0,0,0,.52)] [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin] max-[520px]:w-[calc((100vw-24px)/2)]">
+                {nodePalette.map(({ kind, label, icon: Icon }) => (
+                  <button key={kind} type="button" role="menuitem" className="flex h-9 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none" onClick={() => addNodeFromMenu(kind)}>
+                    <Icon size={15} className="text-secondary" aria-hidden="true" />{label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      <AgentPanel isOpen={agentOpen} messages={messages} prompt={prompt} isLoading={agent.isLoading} onPromptChange={setPrompt}
+        generation={agentGeneration}
+        attachments={agentMaterials.attachments} isUploading={agentMaterials.isUploading} uploadError={agentMaterials.error}
+        onUpload={agentMaterials.upload} onRemoveAttachment={agentMaterials.remove}
+        imageCandidates={agentImages} nodes={nodes} edges={edges} onConfirmWorkflow={agent.confirm} onCancelWorkflow={agent.cancel} onFocusWorkflow={focusAgentWorkflow}
+        onSend={agent.send} onToggle={() => setAgentOpen((open) => !open)} />
+      <div data-canvas-controls role="group" className={`absolute bottom-5 left-[18px] z-[25] flex h-9 items-center gap-1 rounded-xl border border-white/[.13] bg-panel/80 px-[3px] shadow-[0_12px_34px_rgba(0,0,0,0.32)] backdrop-blur-lg max-[760px]:bottom-3 max-[760px]:left-2 max-[760px]:z-30 ${agentOpen ? 'max-[760px]:hidden' : ''}`} aria-label="画布操作">
+        <button type="button" className={canvasControlButtonClasses} onClick={() => flow.zoomOut()} aria-label="缩小画布" title="缩小画布"><Minus size={14} aria-hidden="true" /></button>
+        <span className="min-w-11 text-center font-mono text-xs tabular-nums text-[#f0f1f2]" aria-label={`缩放比例 ${Math.round(viewport.zoom * 100)}%`}>{Math.round(viewport.zoom * 100)}%</span>
+        <button type="button" className={canvasControlButtonClasses} onClick={() => flow.zoomIn()} aria-label="放大画布" title="放大画布"><Plus size={14} aria-hidden="true" /></button>
+        <span className="mx-px h-4 w-px shrink-0 bg-white/15" aria-hidden="true" />
+        <button type="button" className={canvasControlButtonClasses} onClick={() => arrangeNodes()} aria-label="自动排版" title="自动排版"><Grid3X3 size={14} aria-hidden="true" /></button>
+        <button type="button" className={canvasControlButtonClasses} onClick={centerCanvas} aria-label="回到画布中心" title="回到画布中心"><Scan size={14} aria-hidden="true" /></button>
+        <button type="button" className={canvasControlButtonClasses} onClick={() => setMiniMapVisible((visible) => !visible)} aria-pressed={miniMapVisible} aria-label={miniMapVisible ? '隐藏小地图' : '显示小地图'} title={miniMapVisible ? '隐藏小地图' : '显示小地图'}>
+          {miniMapVisible ? <PanelBottomClose size={14} aria-hidden="true" /> : <PanelBottomOpen size={14} aria-hidden="true" />}
+        </button>
+      </div>
+    </main>
+  );
+}
+
+export function CanvasEditor(props: CanvasEditorProps) {
+  return <ReactFlowProvider initialNodes={props.initialCanvas.nodes} initialEdges={props.initialCanvas.edges}><CanvasEditorContent {...props} /></ReactFlowProvider>;
+}

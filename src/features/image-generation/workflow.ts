@@ -1,0 +1,161 @@
+import type { ImageNodeConfig, WorkflowEdge, WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
+import { defaultImageNodeConfig } from '@/components/canvas/node-palette';
+import { getWorkflowMediaUrl } from '@/lib/media-url';
+import { createUniqueReferenceName, extractMentionedReferenceNames, getSupportedImageMimeType, referenceNamePattern } from './references';
+import { isImageCount } from './count';
+import { getUploadedReferenceNodes, withUploadedReferenceMentions } from '@/features/node-references/references';
+import { getImagePresetLabel, getPresetReferencePrompt, isPromptSkillPreset, withImagePresetTag } from './presets';
+
+export type ImageReferenceCandidate = {
+  nodeId: string;
+  referenceName: string;
+  fileName: string;
+  mediaKind: 'image';
+  mimeType: string;
+  url: string;
+  storageUrl?: string;
+  canReference: boolean;
+};
+
+export function syncLinkedPrompt(prompt: string, previousLinkedPrompt: string, nextLinkedPrompt: string): string {
+  let editable = prompt.trim();
+  const previous = previousLinkedPrompt.trim();
+  const next = nextLinkedPrompt.trim();
+  if (previous && previous !== next) {
+    const index = editable.indexOf(previous);
+    if (index >= 0) editable = [editable.slice(0, index).trim(), editable.slice(index + previous.length).trim()].filter(Boolean).join('\n\n');
+  }
+  if (!next) return editable;
+  const included = editable === next || editable.startsWith(`${next}\n\n`) || editable.endsWith(`\n\n${next}`) || editable.includes(`\n\n${next}\n\n`);
+  return included ? editable : [next, editable].filter(Boolean).join('\n\n');
+}
+
+export function getImageNodeConfig(node: WorkflowNode, nodes: WorkflowNode[], edges: WorkflowEdge[]): ImageNodeConfig {
+  const sourceIds = new Set(edges.filter((edge) => edge.target === node.id).map((edge) => edge.source));
+  const linkedPrompt = nodes.filter((source) => sourceIds.has(source.id) && source.data.kind === 'prompt')
+    .map((source) => source.data.body.trim()).filter(Boolean).join('\n\n');
+  const config = { ...defaultImageNodeConfig, ...node.data.imageConfig };
+  const prompt = syncLinkedPrompt(config.prompt, node.data.linkedPromptSnapshot ?? '', linkedPrompt);
+  return { ...config, prompt: withImagePresetTag(prompt, node.data.imagePresetId) };
+}
+
+export function getImageReferences(id: string, nodes: WorkflowNode[], edges: WorkflowEdge[]): ImageReferenceCandidate[] {
+  const direct = new Set(edges.filter((edge) => edge.target === id).map((edge) => edge.source));
+  const prompts = new Set(nodes.filter((node) => direct.has(node.id) && node.data.kind === 'prompt').map((node) => node.id));
+  const sources = new Set([...direct, ...edges.filter((edge) => prompts.has(edge.target)).map((edge) => edge.source)]);
+  const uploaded = getUploadedReferenceNodes(id, nodes);
+  return [...nodes.filter((node) => sources.has(node.id)), ...uploaded].flatMap((node) => {
+    const media = node.data.media;
+    if (media?.kind !== 'image') return [];
+    const referenceName = node.data.referenceName?.trim()
+      || (node.data.kind === 'image' || node.data.kind === 'panorama' ? `图像-${node.id.replace(/[^\p{L}\p{N}_-]+/gu, '-').slice(-24)}` : '');
+    const mimeType = getSupportedImageMimeType(media.mimeType, media.name);
+    return [{ nodeId: node.id, referenceName, fileName: media.name, mediaKind: 'image' as const,
+      mimeType: mimeType ?? media.mimeType, url: getWorkflowMediaUrl(media), storageUrl: media.storageUrl,
+      canReference: Boolean(mimeType && referenceNamePattern.test(referenceName) && media.uploadStatus !== 'uploading' && media.uploadStatus !== 'failed') }];
+  });
+}
+
+export function selectImageReferences(prompt: string, candidates: ImageReferenceCandidate[]): ImageReferenceCandidate[] {
+  const names = extractMentionedReferenceNames(prompt);
+  if (names.length > 16) throw new Error('一次最多引用 16 张图片。');
+  return names.map((name) => {
+    const matches = candidates.filter((candidate) => candidate.referenceName.toLocaleLowerCase() === name.toLocaleLowerCase());
+    if (matches.length > 1) throw new Error(`@${name} 对应多个素材，请修改为唯一引用名。`);
+    if (!matches[0]?.canReference) throw new Error(`找不到可用的 @${name}，请检查上传状态、素材和连线。`);
+    return matches[0];
+  });
+}
+
+/** The confirmation is valid only for the exact prompt, options and image sources shown to the user. */
+export function imageWorkflowSignature(id: string, nodes: WorkflowNode[], edges: WorkflowEdge[]): string {
+  const node = nodes.find((item) => item.id === id && item.data.kind === 'image');
+  if (!node) return '';
+  const config = getImageNodeConfig(node, nodes, edges);
+  const references = getImageReferences(id, nodes, edges);
+  return JSON.stringify({ config, imagePresetId: node.data.imagePresetId, uploads: node.data.referenceAssets?.map((asset) => asset.id), references: references.map((ref) => ({ name: ref.referenceName, source: ref.storageUrl ?? ref.url, valid: ref.canReference })).sort((a, b) => a.name.localeCompare(b.name)) });
+}
+
+type ImageGenerationFlow = {
+  getNodes: () => WorkflowNode[];
+  getEdges: () => WorkflowEdge[];
+  updateNodeData: (id: string, data: Partial<WorkflowNode['data']>) => void;
+};
+
+const activeGenerations = new Set<string>();
+
+/** Both the node toolbar and Agent call this runner; nothing calls it merely by creating a node. */
+export async function runImageNodeGeneration(id: string, flow: ImageGenerationFlow, options: {
+  config?: ImageNodeConfig;
+  beforeSubmit?: () => Promise<void>;
+} = {}): Promise<WorkflowMediaAsset[]> {
+  const node = flow.getNodes().find((item) => item.id === id && item.data.kind === 'image');
+  if (!node) throw new Error('生图节点已被移除。');
+  if (activeGenerations.has(id) || node.data.imageGenerationStatus === 'generating') throw new Error('该节点正在生成，请勿重复提交。');
+  const requestedConfig = options.config ?? getImageNodeConfig(node, flow.getNodes(), flow.getEdges());
+  const usesPromptSkill = isPromptSkillPreset(node.data.imagePresetId);
+  const config = { ...defaultImageNodeConfig, ...requestedConfig,
+    aspectRatio: usesPromptSkill ? '16:9' as const : requestedConfig.aspectRatio,
+    prompt: withImagePresetTag(requestedConfig.prompt, node.data.imagePresetId) };
+  if (!config.prompt.trim() || config.prompt.length > 32_000) throw new Error('提示词不能为空，且不能超过 32,000 个字符。');
+  if (!isImageCount(config.count)) throw new Error('生成张数必须是 1–10 之间的整数。');
+  if (node.data.referenceAssets?.some((asset) => asset.media.uploadStatus)) throw new Error('参考素材尚未上传完成，请等待上传或移除失败的素材。');
+  const imagePresetId = node.data.imagePresetId;
+  const generationPrompt = usesPromptSkill
+    ? getPresetReferencePrompt(config.prompt, imagePresetId)
+    : withUploadedReferenceMentions(config.prompt, node.data.referenceAssets);
+  if (usesPromptSkill && extractMentionedReferenceNames(generationPrompt).length === 0) {
+    throw new Error(`${getImagePresetLabel(imagePresetId)}预设需要至少选择一张参考素材，请输入 @ 选择素材。`);
+  }
+  if (generationPrompt.length > 32_000) throw new Error('提示词和参考素材名称合计不能超过 32,000 个字符。');
+  const references = selectImageReferences(generationPrompt, getImageReferences(id, flow.getNodes(), flow.getEdges()));
+  activeGenerations.add(id);
+  flow.updateNodeData(id, { imageConfig: config, imageGenerationStatus: 'generating', imageError: undefined });
+  try {
+    const providerResponse = await fetch('/api/image/config', { cache: 'no-store' });
+    if (!providerResponse.ok) throw new Error('无法读取图像服务配置，请稍后重试。');
+    const provider = await providerResponse.json() as { supported: boolean; apiKeyConfigured: boolean; models: Array<{ value: string }> };
+    if (!provider.supported || !provider.apiKeyConfigured) throw new Error('图片服务尚未配置，请检查图片 API 设置。');
+    if (!provider.models.some((model) => model.value === config.model)) throw new Error('所选图片模型不可用，请在节点中重新选择。');
+    const form = new FormData();
+    form.set('prompt', generationPrompt.trim());
+    if (usesPromptSkill && imagePresetId) form.set('imagePresetId', imagePresetId);
+    form.set('aspectRatio', config.aspectRatio);
+    form.set('size', config.size);
+    form.set('model', config.model);
+    form.set('count', String(config.count));
+    form.set('referenceNames', JSON.stringify(references.map((ref) => ref.referenceName)));
+    const uploads = await Promise.all(references.map(async (ref) => {
+      if (ref.storageUrl) return { ref, remoteUrl: ref.storageUrl };
+      const response = await fetch(ref.url);
+      if (!response.ok) throw new Error(`无法读取引用图片：${ref.fileName}`);
+      const blob = new Blob([await response.blob()], { type: ref.mimeType });
+      if (blob.size > 20 * 1024 * 1024) throw new Error('单张引用图片不能超过 20 MB。');
+      return { ref, blob, remoteUrl: undefined };
+    }));
+    if (uploads.reduce((total, upload) => total + (upload.blob?.size ?? 0), 0) > 50 * 1024 * 1024) throw new Error('引用图片总大小不能超过 50 MB。');
+    form.set('referenceUrls', JSON.stringify(uploads.map((upload) => upload.remoteUrl ?? null)));
+    uploads.forEach((upload) => { if (upload.blob) form.append('images', upload.blob, upload.ref.fileName); });
+    await options.beforeSubmit?.();
+    const response = await fetch('/api/image/generate', { method: 'POST', body: form });
+    type ImageResult = { name: string; mimeType: string; url: string };
+    const result = await response.json() as { image?: ImageResult; images?: ImageResult[]; error?: string };
+    const returned = result.images ?? (result.image ? [result.image] : []);
+    if (!response.ok || !returned.length || returned.some((image) => !image.url)) throw new Error(result.error || '图像生成失败，请稍后重试。');
+    const generatedImages: WorkflowMediaAsset[] = returned.map((image) => ({ ...image, storageUrl: image.url, kind: 'image' }));
+    const media = generatedImages[0];
+    const existingNames = flow.getNodes().flatMap((item) => [item.id !== id ? item.data.referenceName ?? '' : '',
+      ...(item.data.referenceAssets ?? []).map((asset) => asset.referenceName),
+      ...(item.data.storyboardFrames ?? []).map((frame) => frame.referenceName)]);
+    flow.updateNodeData(id, { body: config.prompt, imageConfig: config, media, generatedImages,
+      generationId: crypto.randomUUID(), generatedAt: Date.now(),
+      referenceName: node.data.referenceName || createUniqueReferenceName('生成图', existingNames), imageGenerationStatus: 'succeeded', imageError: undefined });
+    return generatedImages;
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : '图像生成失败，请稍后重试。';
+    flow.updateNodeData(id, { imageGenerationStatus: 'failed', imageError: message });
+    throw cause;
+  } finally {
+    activeGenerations.delete(id);
+  }
+}

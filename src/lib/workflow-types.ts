@@ -1,0 +1,165 @@
+import type { Edge, Node } from '@xyflow/react';
+import type { ImagePresetId } from '@/features/image-generation/presets';
+
+export type WorkflowNodeKind = 'prompt' | 'material' | 'llm' | 'image' | 'draw' | 'panorama' | 'storyboard' | 'motion' | 'video' | 'agent';
+
+export type ImageNodeConfig = {
+  prompt: string;
+  aspectRatio: string;
+  size: string;
+  model: string;
+  count: number;
+};
+
+export type VideoAspectRatio = '1:1' | '3:4' | '16:9' | '4:3' | '9:16' | '21:9';
+export type VideoResolution = '480p' | '720p' | '768p' | '1080p' | '4k';
+
+export type VideoNodeConfig = {
+  provider: string;
+  model: string;
+  resolution: VideoResolution;
+  aspectRatio: VideoAspectRatio;
+  duration: number;
+};
+
+export type ImageGenerationStatus = 'generating' | 'succeeded' | 'failed';
+export type VideoGenerationStatus = 'generating' | 'succeeded' | 'failed';
+
+export type WorkflowMediaAsset = {
+  name: string;
+  mimeType: string;
+  url: string;
+  storageUrl?: string;
+  uploadStatus?: 'uploading' | 'failed';
+  uploadError?: string;
+  durationSeconds?: number;
+  kind: 'image' | 'video' | 'audio' | 'file';
+};
+
+export type StoryboardFrame = {
+  id: string;
+  referenceName: string;
+  media: WorkflowMediaAsset;
+  width: number;
+  height: number;
+  row: number;
+  column: number;
+};
+
+export type NodeReferenceAsset = {
+  id: string;
+  referenceName: string;
+  media: WorkflowMediaAsset;
+};
+
+export type DrawingMark = {
+  id: string;
+  tool: 'brush' | 'rectangle' | 'circle' | 'text';
+  color: string;
+  width: number;
+  points: Array<{ x: number; y: number }>;
+  text?: string;
+  /** Font size relative to the shorter side of the original image. */
+  fontSize?: number;
+};
+
+/** Crop bounds relative to the original image, preserving editable marks. */
+export type DrawingCrop = { x: number; y: number; width: number; height: number };
+
+export type WorkflowNodeData = {
+  kind: WorkflowNodeKind;
+  title: string;
+  body: string;
+  accent: string;
+  configOpen?: boolean;
+  referenceName?: string;
+  referenceAssets?: NodeReferenceAsset[];
+  imageConfig?: ImageNodeConfig;
+  imagePresetId?: ImagePresetId;
+  videoConfig?: VideoNodeConfig;
+  linkedPromptSnapshot?: string;
+  imageGenerationStatus?: ImageGenerationStatus;
+  imageError?: string;
+  videoGenerationStatus?: VideoGenerationStatus;
+  videoTaskId?: string;
+  videoError?: string;
+  videoGenerationStage?: string;
+  motionCaptureConfig?: { contrast?: number; invert?: boolean; quality?: 'low' | 'medium' | 'high'; threshold?: number; background?: number };
+  motionCaptureOutputMode?: 'depth';
+  motionCaptureStatus?: 'processing' | 'succeeded' | 'failed';
+  motionCaptureError?: string;
+  motionCaptureProgress?: number;
+  motionCaptureStage?: string;
+  motionCaptureSourceNodeId?: string;
+  media?: WorkflowMediaAsset;
+  generatedImages?: WorkflowMediaAsset[];
+  generationId?: string;
+  creationRecordId?: string;
+  generatedAt?: number;
+  storyboardFrames?: StoryboardFrame[];
+  storyboardSourceNodeId?: string;
+  storyboardRows?: number;
+  storyboardColumns?: number;
+  drawSourceNodeId?: string;
+  drawMarks?: DrawingMark[];
+  drawCrop?: DrawingCrop;
+  panoramaUseBuiltInPrompt?: boolean;
+  settings?: Record<string, string>;
+};
+
+export type WorkflowNode = Node<WorkflowNodeData>;
+export type WorkflowEdge = Edge;
+export type WorkflowSnapshot = { nodes: WorkflowNode[]; edges: WorkflowEdge[] };
+export type AgentAttachment = Pick<WorkflowMediaAsset, 'name' | 'mimeType' | 'url' | 'durationSeconds'> & {
+  id: string;
+  kind: 'image' | 'video' | 'audio';
+};
+
+export type AgentImagePlan = {
+  title: string;
+  summary: string;
+  prompt: string;
+  referenceNames: string[];
+  aspectRatio: string;
+  size: string;
+  model: string;
+  count: number;
+};
+
+export type AgentVideoPlan = {
+  kind: 'video';
+  title: string;
+  summary: string;
+  prompt: string;
+  referenceNames: string[];
+  aspectRatio: VideoAspectRatio;
+  resolution: VideoResolution;
+  duration: number;
+  model: string;
+  useDepth: boolean;
+  sourceVideoName: string | null;
+};
+
+export type AgentPlan = AgentImagePlan | AgentVideoPlan;
+
+type AgentWorkflowTaskBase = {
+  id: string;
+  version: number;
+  materialNodeIds: string[];
+  signature: string;
+  status: 'ready' | 'cancelled' | 'superseded' | 'generating' | 'succeeded' | 'failed' | 'stale';
+  error?: string;
+};
+
+export type AgentWorkflowTask = AgentWorkflowTaskBase & ({
+  kind?: 'image';
+  plan: AgentImagePlan;
+  imageNodeId: string;
+} | {
+  kind: 'video';
+  plan: AgentVideoPlan;
+  videoNodeId: string;
+  motionNodeId?: string;
+});
+
+export type AgentMessage = { id?: string; role: 'assistant' | 'user'; text: string; attachments?: AgentAttachment[]; workflow?: AgentWorkflowTask };

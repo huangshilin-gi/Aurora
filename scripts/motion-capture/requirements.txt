@@ -1,0 +1,7 @@
+torch==2.9.1
+torchvision==0.24.1
+opencv-contrib-python==5.0.0.93
+numpy>=2.0,<3
+certifi>=2024.7.4
+einops==0.8.1
+easydict==1.13

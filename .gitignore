@@ -1,0 +1,14 @@
+node_modules/
+.next/
+.next-dev/
+.env*
+!.env.example
+out/
+dist/
+.npm-cache/
+.electron-cache/
+release/
+.motion-runtime/
+__pycache__/
+*.log
+.DS_Store

@@ -1,0 +1,279 @@
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const ts = require('typescript');
+const root = path.resolve(__dirname, '../..');
+const cache = new Map();
+function load(file) {
+  if (cache.has(file)) return cache.get(file);
+  const compiled = ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const module = { exports: {} };
+  const localRequire = (name) => name.startsWith('@/') ? load(path.join(root, 'src', `${name.slice(2)}.ts`))
+    : name.startsWith('.') ? load(path.resolve(path.dirname(file), `${name}.ts`)) : require(name);
+  new Function('require', 'module', 'exports', compiled)(localRequire, module, module.exports);
+  cache.set(file, module.exports);
+  return module.exports;
+}
+const feature = (name) => load(path.join(root, 'src/features', `${name}.ts`));
+const { prepareReferenceUploads, uploadReferenceFiles } = feature('node-references/uploads');
+const { getImageReferences, runImageNodeGeneration, imageWorkflowSignature } = feature('image-generation/workflow');
+const { runVideoNodeGeneration, videoWorkflowSignature } = feature('video-generation/workflow');
+const { duplicateWorkflowSelection } = load(path.join(root, 'src/lib/workflow-operations.ts'));
+const { renameWorkflowNode, replaceReferenceName } = load(path.join(root, 'src/lib/workflow-node-names.ts'));
+const { createStoryboardFrameName, referenceNamePattern } = feature('image-generation/references');
+const { getPresetReferencePrompt, multiAngleGridPresetId, multiAngleGridPresetLabel, characterThreeViewPresetId,
+  characterThreeViewPresetLabel, productThreeViewPresetId, productThreeViewPresetLabel, updatePromptForImagePreset, withImagePresetTag } = feature('image-generation/presets');
+const asset = (name, kind = 'image') => ({ id: `ref-${name}`, referenceName: name,
+  media: { name: `${name}.${kind === 'image' ? 'png' : 'mp4'}`, kind, mimeType: `${kind}/${kind === 'image' ? 'png' : 'mp4'}`,
+    url: `https://fixture.invalid/${name}`, storageUrl: `https://fixture.invalid/${name}`, ...(kind === 'video' ? { durationSeconds: 8 } : {}) } });
+const node = (kind, refs = [asset('cat')]) => ({ id: kind, type: kind, position: { x: 0, y: 0 },
+  data: { kind, title: kind, body: '保持主体外观，镜头缓慢前移', accent: '', referenceAssets: refs,
+    imageConfig: { prompt: '保持主体外观', model: 'gpt-image-2', size: '2K', aspectRatio: '16:9', count: 1 },
+    videoConfig: { provider: 'xcmapi', model: 'minimax-h3', resolution: '768p', aspectRatio: '16:9', duration: 8 } } });
+function flowFor(nodes, edges = []) {
+  return { getNodes: () => nodes, getEdges: () => edges,
+    updateNodeData: (id, data) => { nodes = nodes.map((entry) => entry.id === id ? { ...entry, data: { ...entry.data, ...data } } : entry); } };
+}
+
+test('storyboard names use the custom material alias and one-based row-column coordinates', () => {
+  const source = { kind: 'material', title: '旧节点名', referenceName: '主角定稿' };
+  const names = Array.from({ length: 3 }, (_, row) =>
+    Array.from({ length: 3 }, (_, column) => createStoryboardFrameName(source, row + 1, column + 1))).flat();
+  assert.deepEqual(names, [
+    '主角定稿_1-1', '主角定稿_1-2', '主角定稿_1-3',
+    '主角定稿_2-1', '主角定稿_2-2', '主角定稿_2-3',
+    '主角定稿_3-1', '主角定稿_3-2', '主角定稿_3-3',
+  ]);
+  for (const kind of ['image', 'draw', 'panorama']) {
+    assert.equal(createStoryboardFrameName({ kind, title: '新场景', referenceName: '旧引用' }, 2, 1), '新场景_2-1');
+  }
+});
+
+test('storyboard aliases preserve coordinates within the reference limit and handle custom title punctuation', () => {
+  for (const title of ['主'.repeat(32), '𠮷'.repeat(32)]) {
+    const name = createStoryboardFrameName({ kind: 'image', title }, 6, 6);
+    assert.ok(referenceNamePattern.test(name));
+    assert.equal(Array.from(name).length, 32);
+    assert.ok(name.endsWith('_6-6'));
+    assert.notEqual(name, createStoryboardFrameName({ kind: 'image', title }, 6, 5));
+  }
+  assert.equal(createStoryboardFrameName({ kind: 'draw', title: '  场景 A · 夜景  ' }, 1, 2), '场景-A-夜景_1-2');
+  assert.equal(createStoryboardFrameName({ kind: 'draw', title: '🎬' }, 1, 2), 'image_1-2');
+});
+
+test('the multi-angle preset keeps user descriptions and selected asset mentions', () => {
+  const prompt = '多机位九宫格 这段创作文字需要保留 @主角 @场景';
+  assert.equal(withImagePresetTag(prompt, multiAngleGridPresetId), '多机位九宫格 这段创作文字需要保留 @主角 @场景');
+  assert.equal(getPresetReferencePrompt(prompt, multiAngleGridPresetId), '这段创作文字需要保留 @主角 @场景');
+  assert.equal(updatePromptForImagePreset('普通文字 @主角', undefined, multiAngleGridPresetId), '多机位九宫格 普通文字 @主角');
+  assert.equal(updatePromptForImagePreset(prompt, multiAngleGridPresetId, undefined), '这段创作文字需要保留 @主角 @场景');
+  assert.equal(withImagePresetTag('普通描述 @主角', undefined), '普通描述 @主角');
+  assert.equal(withImagePresetTag('角色保持原样 @人物', characterThreeViewPresetId), `${characterThreeViewPresetLabel} 角色保持原样 @人物`);
+  assert.equal(withImagePresetTag('产品保持原样 @产品', productThreeViewPresetId), `${productThreeViewPresetLabel} 产品保持原样 @产品`);
+  assert.equal(updatePromptForImagePreset(`${characterThreeViewPresetLabel} 角色说明 @人物`, characterThreeViewPresetId, productThreeViewPresetId),
+    `${productThreeViewPresetLabel} 角色说明 @人物`);
+});
+
+test('all node kinds accept custom titles without changing their outputs or reference aliases', () => {
+  for (const kind of ['prompt', 'llm', 'image', 'draw', 'panorama', 'storyboard', 'motion', 'video', 'agent']) {
+    const original = node(kind);
+    original.data.referenceName = 'existing';
+    original.data.media = asset('output').media;
+    const before = structuredClone(original);
+    const nodes = renameWorkflowNode([original], [], kind, '  我的创作 · 第一版  ');
+    assert.equal(nodes[0].data.title, '我的创作 · 第一版');
+    assert.equal(nodes[0].data.referenceName, 'existing');
+    assert.deepEqual(nodes[0].data.media, before.data.media);
+    assert.deepEqual(original, before);
+    assert.equal(renameWorkflowNode(nodes, [], kind, nodes[0].data.title), nodes);
+    assert.throws(() => renameWorkflowNode(nodes, [], kind, '   '), /不能为空/);
+  }
+});
+
+test('material renaming updates exact downstream mentions through prompt nodes without mutating the original graph', () => {
+  const source = { ...node('material', []), data: { ...node('material', []).data, title: '素材 · @image1', referenceName: 'image1', media: asset('original').media } };
+  const prompt = node('prompt', []);
+  prompt.data.body = '@image1 和 @IMAGE1，保留 @image10 和 @image1_more';
+  const image = node('image', []);
+  image.data.imageConfig.prompt = '@image1 特写';
+  image.data.linkedPromptSnapshot = '@image1 提示';
+  const video = node('video', []);
+  video.data.body = '@image1 视频';
+  const unrelated = { ...node('image', []), id: 'unrelated', data: { ...node('image', []).data, body: '@image1 不相连' } };
+  const original = [source, prompt, image, video, unrelated];
+  const before = structuredClone(original);
+  const edges = [{ source: 'material', target: 'prompt' }, { source: 'prompt', target: 'image' }, { source: 'image', target: 'video' }, { source: 'video', target: 'prompt' }];
+  const next = renameWorkflowNode(original, edges, 'material', ' @灰猫 ');
+  assert.equal(next[0].data.referenceName, '灰猫');
+  assert.equal(next[0].data.title, '灰猫');
+  assert.deepEqual(next[0].data.media, source.data.media);
+  assert.equal(next[1].data.body, '@灰猫 和 @灰猫，保留 @image10 和 @image1_more');
+  assert.equal(next[2].data.imageConfig.prompt, '@灰猫 特写');
+  assert.equal(next[2].data.linkedPromptSnapshot, '@灰猫 提示');
+  assert.equal(next[3].data.body, '@灰猫 视频');
+  assert.equal(next[4], unrelated);
+  assert.deepEqual(original, before);
+  assert.equal(replaceReferenceName('@image1suffix @image1', 'image1', '灰猫'), '@image1suffix @灰猫');
+});
+
+test('material names reject invalid syntax and collisions with nodes, direct references and storyboard frames', () => {
+  const source = { ...node('material', []), data: { ...node('material', []).data, referenceName: 'image1' } };
+  const other = { ...node('video', [asset('direct')]), data: { ...node('video', [asset('direct')]).data, referenceName: 'other', storyboardFrames: [{ referenceName: 'frame' }] } };
+  for (const invalid of ['', 'name with spaces', 'a'.repeat(33), '含@字符', 'OTHER', 'Direct', 'FRAME']) {
+    assert.throws(() => renameWorkflowNode([source, other], [], source.id, invalid));
+    assert.equal(source.data.referenceName, 'image1');
+  }
+  assert.equal(renameWorkflowNode([source, other], [], source.id, '新的名称_2-版')[0].data.referenceName, '新的名称_2-版');
+});
+
+test('layer reference renaming preserves the node title and edits while updating downstream mentions', () => {
+  const source = node('draw', []);
+  source.data.title = '图层编辑';
+  source.data.referenceName = '标注图';
+  source.data.media = asset('edited').media;
+  source.data.drawCrop = { x: 0.1, y: 0.2, width: 0.5, height: 0.6 };
+  source.data.drawMarks = [{ tool: 'text', text: '注释', points: [{ x: 0.2, y: 0.3 }] }];
+  const target = node('image', []);
+  target.data.imageConfig.prompt = '@标注图 的特写，保留 @标注图2';
+  const before = structuredClone(source);
+  const next = renameWorkflowNode([source, target], [{ source: 'draw', target: 'image' }], 'draw', '@猫咪标注', 'referenceName');
+  assert.deepEqual(next[0].data, { ...before.data, referenceName: '猫咪标注' });
+  assert.equal(next[1].data.imageConfig.prompt, '@猫咪标注 的特写，保留 @标注图2');
+  assert.deepEqual(source, before);
+  assert.throws(() => renameWorkflowNode([source, node('image', [asset('已占用')])], [], 'draw', '已占用', 'referenceName'), /已被使用/);
+  assert.throws(() => renameWorkflowNode([source], [], 'draw', 'invalid name', 'referenceName'), /1–32/);
+});
+
+test('node uploads validate files before upload, reserve unique aliases and do not create canvas nodes', async (t) => {
+  const files = [new File(['png'], 'cat.png', { type: 'image/png' }), new File(['png'], 'cat.png', { type: 'image/png' })];
+  const nodes = [node('image')];
+  const pending = prepareReferenceUploads(files, 'image', nodes, 16, 1);
+  assert.deepEqual(pending.map((entry) => entry.referenceName), ['cat-2', 'cat-3']);
+  assert.equal(nodes.length, 1);
+  assert.throws(() => prepareReferenceUploads([new File(['video'], 'dance.mp4', { type: 'video/mp4' })], 'image', nodes, 16, 1), /格式/);
+  assert.throws(() => prepareReferenceUploads(files, 'image', nodes, 2, 1), /最多添加/);
+  t.mock.method(global, 'fetch', async (url, options) => {
+    assert.equal(url, '/api/storage/upload');
+    assert.equal(options.body.getAll('files').length, 2);
+    return Response.json({ assets: files.map((file, index) => ({ name: file.name, mimeType: file.type, kind: 'image', url: `https://fixture.invalid/${index}.png` })) });
+  });
+  const uploaded = await uploadReferenceFiles(files, new AbortController().signal);
+  assert.ok(uploaded.every((media) => media.storageUrl === media.url));
+});
+
+test('multi-angle image generation sends user description and selected mentions plus the preset ID', async (t) => {
+  const target = node('image');
+  target.data.imagePresetId = multiAngleGridPresetId;
+  target.data.imageConfig.prompt = `${multiAngleGridPresetLabel} 这是一只猫咪，@cat 是正面`;
+  target.data.imageConfig.aspectRatio = '9:16';
+  const flow = flowFor([target]);
+  let submitted;
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url === '/api/image/config') return Response.json({ supported: true, apiKeyConfigured: true, models: [{ value: 'gpt-image-2' }] });
+    submitted = options.body;
+    return Response.json({ images: [{ name: 'grid.png', mimeType: 'image/png', url: 'https://fixture.invalid/grid.png' }] });
+  });
+  await runImageNodeGeneration('image', flow, { config: target.data.imageConfig });
+  assert.equal(submitted.get('prompt'), '这是一只猫咪，@cat 是正面');
+  assert.equal(submitted.get('imagePresetId'), 'multi-angle-grid');
+  assert.equal(submitted.get('aspectRatio'), '16:9');
+  assert.deepEqual(JSON.parse(submitted.get('referenceNames')), ['cat']);
+  assert.equal(flow.getNodes()[0].data.imageConfig.prompt, '多机位九宫格 这是一只猫咪，@cat 是正面');
+  assert.equal(flow.getNodes()[0].data.imageConfig.aspectRatio, '16:9');
+});
+
+for (const [presetId, label] of [[characterThreeViewPresetId, characterThreeViewPresetLabel], [productThreeViewPresetId, productThreeViewPresetLabel]]) {
+  test(`${label} generation keeps the description and requires a selected reference`, async (t) => {
+    const target = node('image');
+    target.data.imagePresetId = presetId;
+    target.data.imageConfig.prompt = `${label} 保持设定不变，@cat`;
+    target.data.imageConfig.aspectRatio = '9:16';
+    const flow = flowFor([target]);
+    let submitted;
+    t.mock.method(global, 'fetch', async (url, options) => {
+      if (url === '/api/image/config') return Response.json({ supported: true, apiKeyConfigured: true, models: [{ value: 'gpt-image-2' }] });
+      submitted = options.body;
+      return Response.json({ images: [{ name: 'sheet.png', mimeType: 'image/png', url: 'https://fixture.invalid/sheet.png' }] });
+    });
+    await runImageNodeGeneration('image', flow, { config: target.data.imageConfig });
+    assert.equal(submitted.get('prompt'), '保持设定不变，@cat');
+    assert.equal(submitted.get('imagePresetId'), presetId);
+    assert.equal(submitted.get('aspectRatio'), '16:9');
+    assert.equal(flow.getNodes()[0].data.imageConfig.aspectRatio, '16:9');
+    assert.deepEqual(JSON.parse(submitted.get('referenceNames')), ['cat']);
+  });
+}
+
+for (const kind of ['image', 'video']) {
+  test(`${kind} generation submits direct uploads without edges or explicit mentions and preserves the editable prompt`, async (t) => {
+    const target = node(kind, [asset('cat'), ...(kind === 'video' ? [asset('motion', 'video')] : [])]);
+    const flow = flowFor([target]);
+    let submitted;
+    t.mock.method(global, 'fetch', async (url, options) => {
+      if (url === '/api/image/config') return Response.json({ supported: true, apiKeyConfigured: true, models: [{ value: 'gpt-image-2' }] });
+      if (url === '/api/video/config') return Response.json({ supported: true, apiKeyConfigured: true, baseUrlConfigured: true, modelConfigured: true, provider: 'xcmapi', model: 'minimax-h3' });
+      submitted = options.body;
+      return kind === 'image' ? Response.json({ images: [{ name: 'out.png', mimeType: 'image/png', url: 'https://fixture.invalid/out.png' }] })
+        : Response.json({ task: { id: 'task', status: 'succeeded', videoUrl: 'https://fixture.invalid/out.mp4' } });
+    });
+    if (kind === 'image') await runImageNodeGeneration(kind, flow);
+    else await runVideoNodeGeneration(kind, flow);
+    assert.match(submitted.get('prompt'), /参考素材：@cat/);
+    if (kind === 'image') {
+      assert.deepEqual(JSON.parse(submitted.get('referenceNames')), ['cat']);
+      assert.deepEqual(JSON.parse(submitted.get('referenceUrls')), ['https://fixture.invalid/cat']);
+      assert.equal(flow.getNodes()[0].data.imageConfig.prompt, target.data.imageConfig.prompt);
+    } else {
+      const manifest = JSON.parse(submitted.get('referenceManifest'));
+      assert.deepEqual(manifest.map((ref) => ref.referenceName), ['cat', 'motion']);
+      assert.equal(manifest[1].durationSeconds, 8);
+      assert.equal(flow.getNodes()[0].data.body, target.data.body);
+    }
+    assert.equal(flow.getNodes()[0].data.referenceAssets.length, target.data.referenceAssets.length);
+    assert.equal(flow.getNodes().length, 1);
+  });
+}
+
+test('direct and connected image references mix in mention order without submitting a direct upload twice', async (t) => {
+  const target = node('image');
+  target.data.imageConfig.prompt = '@scene 中放入 @cat';
+  const source = { ...node('material', []), data: { kind: 'material', title: 'scene', body: '', accent: '', referenceName: 'scene', media: asset('scene').media } };
+  const flow = flowFor([source, target], [{ id: 'edge', source: 'material', target: 'image' }]);
+  assert.equal(getImageReferences('image', flow.getNodes(), flow.getEdges()).length, 2);
+  let form;
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url === '/api/image/config') return Response.json({ supported: true, apiKeyConfigured: true, models: [{ value: 'gpt-image-2' }] });
+    form = options.body;
+    return Response.json({ images: [{ name: 'out.png', mimeType: 'image/png', url: 'https://fixture.invalid/out.png' }] });
+  });
+  await runImageNodeGeneration('image', flow);
+  assert.equal(form.get('prompt'), '@scene 中放入 @cat');
+  assert.deepEqual(JSON.parse(form.get('referenceNames')), ['scene', 'cat']);
+});
+
+test('incomplete uploads prevent generation requests and source changes invalidate confirmation', async (t) => {
+  const request = t.mock.method(global, 'fetch', async () => { throw new Error('must not request'); });
+  for (const kind of ['image', 'video']) {
+    const target = node(kind);
+    const signature = kind === 'image' ? imageWorkflowSignature : videoWorkflowSignature;
+    const before = signature(kind, [target], []);
+    target.data.referenceAssets[0].media.storageUrl = 'https://fixture.invalid/replaced';
+    assert.notEqual(signature(kind, [target], []), before);
+    for (const status of ['uploading', 'failed']) {
+      target.data.referenceAssets[0].media.uploadStatus = status;
+      const runner = kind === 'image' ? runImageNodeGeneration : runVideoNodeGeneration;
+      await assert.rejects(runner(kind, flowFor([target])), /上传/);
+    }
+  }
+  assert.equal(request.mock.callCount(), 0);
+});
+
+test('node duplication copies uploads with fresh IDs and rewrites local references without changing the original', () => {
+  const original = node('image');
+  original.data.imageConfig.prompt = '保留 @cat 的外观';
+  const copied = duplicateWorkflowSelection([original], [], ['image']).nodes[0];
+  assert.notEqual(copied.data.referenceAssets[0].id, original.data.referenceAssets[0].id);
+  assert.equal(copied.data.imageConfig.prompt, '保留 @cat-2 的外观');
+  assert.equal(original.data.imageConfig.prompt, '保留 @cat 的外观');
+});

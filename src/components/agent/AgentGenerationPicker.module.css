@@ -1,0 +1,27 @@
+.trigger { display: grid; width: 44px; height: 44px; flex-shrink: 0; place-items: center; border-radius: 50%; color: var(--color-secondary); cursor: pointer; }
+.triggerIcon { display: grid; width: 32px; height: 32px; place-items: center; border-radius: 50%; transition: background-color 140ms ease-out, color 140ms ease-out; }
+.trigger:hover .triggerIcon, .trigger[aria-expanded="true"] .triggerIcon { background: rgb(255 255 255 / 10%); color: var(--color-ink); }
+.trigger:disabled { opacity: .5; cursor: default; }
+.panel { position: fixed; z-index: 105; overflow-y: auto; border-radius: 16px; background: #292929; padding: 0 16px 12px; color: var(--color-ink); box-shadow: 0 14px 48px rgb(0 0 0 / 40%); scrollbar-width: thin; scrollbar-color: var(--color-muted) transparent; }
+.tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--color-line); }
+.tabs button { position: relative; min-height: 48px; padding: 0 4px; font-size: 14px; color: var(--color-secondary); cursor: pointer; }
+.tabs button[aria-selected="true"] { color: var(--color-ink); }
+.tabs button[aria-selected="true"]::after { position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; background: var(--color-ink); content: ''; }
+.body { display: grid; grid-template-columns: minmax(150px, .85fr) minmax(0, 1.5fr); padding-top: 14px; }
+.models { padding-right: 12px; }
+.model { display: flex; width: 100%; min-height: 44px; align-items: center; gap: 10px; border-radius: 10px; padding: 10px; font-size: 13px; text-align: left; cursor: pointer; }
+.model > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.model > svg { flex-shrink: 0; }
+.model:hover, .model[aria-checked="true"] { background: #3b3b3b; }
+.parameters { min-width: 0; border-left: 1px solid var(--color-line); padding-left: 16px; }
+.hint { margin-top: 14px; color: var(--color-secondary); font-size: 11px; line-height: 16px; }
+.notice { color: var(--color-secondary); font-size: 12px; line-height: 20px; }
+.retry { display: block; margin-top: 8px; padding: 4px 0; color: var(--color-ink); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.trigger:focus-visible, .tabs button:focus-visible, .model:focus-visible, .retry:focus-visible { outline: 2px solid var(--color-ink); outline-offset: -2px; }
+@media (max-width: 520px) {
+  .panel { padding-right: 12px; padding-left: 12px; }
+  .body { grid-template-columns: minmax(0, 1fr); }
+  .models { padding: 0 0 12px; }
+  .parameters { border-left: 0; border-top: 1px solid var(--color-line); padding: 12px 0 0; }
+}
+@media (prefers-reduced-motion: reduce) { .triggerIcon { transition: none; } }

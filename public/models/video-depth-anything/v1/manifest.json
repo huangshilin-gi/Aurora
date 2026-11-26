@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "presets": {
+    "low": {
+      "height": 224,
+      "width": 392,
+      "frames": 8,
+      "files": {
+        "encoder": {
+          "bytes": 45264376,
+          "sha256": "eefc16e54c080588c05391fdd628197cd90b4f7fe94cf5e1148953afaa74a14e"
+        },
+        "head": {
+          "bytes": 14154251,
+          "sha256": "4ac5027ef1122478d1fa29784b9c84bdeb2d5d2064aeb8b5d82306fc6eb7cf8b"
+        }
+      }
+    },
+    "medium": {
+      "height": 336,
+      "width": 588,
+      "frames": 16,
+      "files": {
+        "encoder": {
+          "bytes": 45264376,
+          "sha256": "e72a8f41781b1dab0fbdbb85300b712a80e038081d2fd806171e8f167af52e4e"
+        },
+        "head": {
+          "bytes": 14197786,
+          "sha256": "77e9e2e1bc2d2787b967f7ef1cbf54f4d83e9a5a103c27bf738ef76c0fbe5f27"
+        }
+      }
+    },
+    "high": {
+      "height": 518,
+      "width": 910,
+      "frames": 32,
+      "files": {
+        "encoder": {
+          "bytes": 45264674,
+          "sha256": "9e05204252f8cdd39e3151541ebded90aa07fe1026cb03d0996748f518e56512"
+        },
+        "head": {
+          "bytes": 14160330,
+          "sha256": "8037ae4cb8f6b775599fae31badb4abd06ab4e5f9c26b86e70d21c7f1e3a4f7a"
+        }
+      }
+    }
+  }
+}

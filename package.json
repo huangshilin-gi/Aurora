@@ -1,0 +1,72 @@
+{
+  "name": "vc-agent",
+  "version": "0.1.0",
+  "private": true,
+  "main": "electron/main.cjs",
+  "description": "Infinite canvas AI workflow editor",
+  "scripts": {
+    "predev": "node scripts/prepare-motion-browser.cjs",
+    "prebuild": "node scripts/prepare-motion-browser.cjs",
+    "dev": "node scripts/run-next-dev.cjs",
+    "build": "next build",
+    "start": "next start . -H 127.0.0.1 -p 3101",
+    "desktop": "npm run electron:dev",
+    "desktop:dist": "node scripts/validate-desktop-config.cjs && electron-builder",
+    "typecheck": "tsc --noEmit -p tsconfig.typecheck.json",
+    "test:workspaces": "node --test tests/workspaces/*.test.cjs",
+    "test:agent": "node --test tests/agent/*.test.cjs",
+    "test:electron": "node --test tests/electron/*.test.cjs",
+    "test:image": "node --test tests/image-generation/*.test.cjs",
+    "test:motion": "node --test tests/motion-capture/*.test.cjs",
+    "setup:motion": "python3 scripts/setup-motion-capture.py",
+    "setup:motion:webgpu": "node scripts/prepare-motion-browser.cjs && .motion-runtime/bin/python scripts/export-motion-webgpu.py",
+    "lint": "tsc --noEmit",
+    "electron:dev": "concurrently -k -n web,electron \"npm run dev\" \"node scripts/wait-and-launch-electron.cjs\""
+  },
+  "dependencies": {
+    "@cfworker/json-schema": "4.1.6",
+    "@langchain/core": "^1.3.5",
+    "@langchain/deepseek": "^1.1.23",
+    "@langchain/langgraph": "^1.7.2",
+    "@langchain/openai": "^1.8.2",
+    "@xyflow/react": "^12.8.6",
+    "langchain": "^1.6.3",
+    "lucide-react": "^0.468.0",
+    "mediabunny": "1.65.2",
+    "next": "16.3.5",
+    "onnxruntime-web": "1.31.1",
+    "openai": "^7.53.0",
+    "react": "19.2.6",
+    "react-dom": "19.2.6",
+    "zustand": "^5.0.8"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^22.10.2",
+    "@types/react": "^19.0.2",
+    "@types/react-dom": "^19.0.2",
+    "concurrently": "^9.1.2",
+    "electron": "^39.1.2",
+    "electron-builder": "^26.18.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.7.2",
+    "wait-on": "^8.0.1"
+  },
+  "build": {
+    "appId": "com.vcagent.desktop",
+    "productName": "Aurora",
+    "directories": {
+      "output": "release"
+    },
+    "electronDist": "node_modules/electron/dist",
+    "files": [
+      "electron/main.cjs",
+      "electron/config.cjs",
+      "package.json",
+      "!node_modules/**"
+    ],
+    "mac": {
+      "category": "public.app-category.productivity"
+    }
+  }
+}

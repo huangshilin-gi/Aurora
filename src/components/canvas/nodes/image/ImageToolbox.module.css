@@ -1,0 +1,84 @@
+.stack {
+  max-height: calc(100dvh - 220px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  border-radius: 24px;
+  background: #171717;
+  box-shadow: 0 18px 60px rgb(0 0 0 / 42%);
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-muted) transparent;
+}
+
+.stack > .form {
+  position: relative;
+  max-height: none;
+  overflow: visible;
+  box-shadow: none;
+}
+
+.disclosure {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  opacity: 0;
+  transition: grid-template-rows 240ms cubic-bezier(.16, 1, .3, 1), opacity 180ms ease-out, visibility 240ms;
+}
+
+.disclosure[data-open="true"] {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  opacity: 1;
+}
+
+.clip { min-height: 0; overflow: hidden; }
+.bar { display: flex; align-items: center; gap: 8px; padding: 10px 12px; }
+.tools { display: flex; min-width: 0; flex: 1; gap: 8px; }
+.tool {
+  display: flex;
+  min-width: 0;
+  min-height: 46px;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  border-radius: 14px;
+  background: #222222;
+  padding: 10px 12px;
+  color: var(--color-secondary);
+  font-size: 13px;
+  line-height: 20px;
+}
+.tool svg { flex-shrink: 0; color: var(--color-ink); }
+.tool span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toolItem { display: flex; min-width: 0; flex: 1; }
+.presetTrigger { width: 100%; text-align: left; cursor: pointer; transition: background-color 150ms ease-out, color 150ms ease-out; }
+.presetTrigger:hover { background: #303030; color: var(--color-ink); }
+.presetTrigger:focus-visible { outline: 2px solid var(--color-ink); outline-offset: -3px; }
+.presetTrigger:disabled { opacity: .5; cursor: default; }
+.separator { width: 1px; height: 18px; background: rgb(255 255 255 / 10%); }
+.close {
+  display: grid;
+  width: 32px;
+  height: 46px;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: 14px;
+  background: #222222;
+  color: var(--color-secondary);
+  cursor: pointer;
+  transition: background-color 150ms ease-out, color 150ms ease-out;
+}
+.close:hover { background: #303030; color: var(--color-ink); }
+.close:focus-visible { outline: 2px solid var(--color-ink); outline-offset: -3px; }
+
+@media (max-width: 600px) {
+  .stack { border-radius: 20px; }
+  .bar { gap: 6px; padding: 8px; }
+  .tools { gap: 6px; }
+  .tool { gap: 6px; padding: 8px; font-size: 12px; }
+  .tool svg { width: 18px; height: 18px; }
+  .close { width: 28px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .disclosure, .close, .presetTrigger { transition: none; }
+}

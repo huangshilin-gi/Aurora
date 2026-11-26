@@ -1,0 +1,238 @@
+'use client';
+
+import { ArrowUp, AtSign, BriefcaseBusiness, CircleAlert, LoaderCircle } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { NodeToolbar, Position, useReactFlow, useStore } from '@xyflow/react';
+import { shallow } from 'zustand/shallow';
+import { defaultImageNodeConfig } from '@/components/canvas/node-palette';
+import { PromptReferenceEditor, type PromptReferenceCandidate } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
+import { GenerationControls } from '@/components/canvas/nodes/shared/GenerationControls';
+import styles from '@/components/canvas/nodes/shared/GenerationControls.module.css';
+import { ReferenceMediaPicker } from '@/components/canvas/nodes/shared/ReferenceMediaPicker';
+import { useNodeReferenceUploads } from '@/features/node-references/use-node-reference-uploads';
+import { imageReferenceAccept } from '@/features/node-references/uploads';
+import type { PublicImageProviderConfig } from '@/features/image-generation/types';
+import type { ImageNodeConfig, WorkflowNode } from '@/lib/workflow-types';
+import { getImageReferences, runImageNodeGeneration, syncLinkedPrompt } from '@/features/image-generation/workflow';
+import { maxImageCount } from '@/features/image-generation/count';
+import { ImageToolbox } from './ImageToolbox';
+import toolboxStyles from './ImageToolbox.module.css';
+import { getImagePresetLabel, getPresetReferencePrompt, isPromptSkillPreset, updatePromptForImagePreset, withImagePresetTag } from '@/features/image-generation/presets';
+import { extractMentionedReferenceNames } from '@/features/image-generation/references';
+
+export function ImageGenerationToolbar({ id, data }: { id: string; data: WorkflowNode['data'] }) {
+  const flow = useReactFlow<WorkflowNode>();
+  // 只订阅当前图像节点直连的提示词文本；上游节点编辑后预览和下一次生成会立即更新。
+  const linkedPrompt = useStore((state) => {
+    const sourceIds = new Set(state.edges.filter((edge) => edge.target === id).map((edge) => edge.source));
+    return state.nodes
+      .filter((node) => sourceIds.has(node.id) && node.data?.kind === 'prompt')
+      .map((node) => typeof node.data.body === 'string' ? node.data.body.trim() : '')
+      .filter(Boolean)
+      .join('\n\n');
+  });
+  // 图片可直接连入生图节点，也可先连到提示词节点，再由提示词节点把素材与 @ 引用传入。
+  const referenceNodes = useStore(
+    (state) => {
+      const workflowNodes = state.nodes as WorkflowNode[];
+      const directSources = new Set(state.edges.filter((edge) => edge.target === id).map((edge) => edge.source));
+      const linkedPromptIds = new Set(workflowNodes.filter((node) => directSources.has(node.id) && node.data.kind === 'prompt').map((node) => node.id));
+      const connectedNodeIds = new Set([
+        ...directSources,
+        ...state.edges.filter((edge) => linkedPromptIds.has(edge.target)).map((edge) => edge.source),
+      ]);
+      return workflowNodes.filter((node) => node.id === id || (connectedNodeIds.has(node.id)
+        && (node.data.kind === 'material' || node.data.kind === 'image' || node.data.kind === 'draw' || node.data.kind === 'panorama')
+        && node.data.media?.kind === 'image'));
+    },
+    shallow,
+  );
+  const connectedMaterials = useMemo<PromptReferenceCandidate[]>(() => getImageReferences(id, referenceNodes,
+    referenceNodes.filter((node) => node.id !== id).map((node) => ({ id: `candidate-${node.id}`, source: node.id, target: id }))), [id, referenceNodes]);
+  const uploads = useNodeReferenceUploads(id, 'image', 16);
+  const referenceAssets = data.referenceAssets ?? [];
+  const isUploading = referenceAssets.some((asset) => asset.media.uploadStatus === 'uploading');
+  const hasUnavailableUploads = referenceAssets.some((asset) => asset.media.uploadStatus);
+  const initialConfig = useMemo(() => ({
+    ...defaultImageNodeConfig,
+    ...data.imageConfig,
+    prompt: data.imageConfig?.prompt ?? '',
+    model: data.imageConfig?.model ?? defaultImageNodeConfig.model,
+  }), [data.imageConfig]);
+  const [config, setConfig] = useState<ImageNodeConfig>(initialConfig);
+  const normalizedPresetRef = useRef<WorkflowNode['data']['imagePresetId']>(undefined);
+
+  // 关联提示词直接写入节点的可编辑提示词；记录上次同步内容，以便源节点变化时替换旧文本。
+  useEffect(() => {
+    const previousLinkedPrompt = data.linkedPromptSnapshot ?? '';
+    if (linkedPrompt === previousLinkedPrompt || (!linkedPrompt && !previousLinkedPrompt)) return;
+
+    const prompt = syncLinkedPrompt(config.prompt, previousLinkedPrompt, linkedPrompt);
+    const nextConfig = { ...config, prompt };
+    setConfig(nextConfig);
+    flow.updateNodeData(id, {
+      imageConfig: nextConfig,
+      linkedPromptSnapshot: linkedPrompt,
+      body: prompt || '等待输入提示词',
+    });
+  }, [config, data.linkedPromptSnapshot, flow, id, linkedPrompt]);
+
+  const promptEditorRef = useRef<{ openReferences: () => void }>(null);
+  const toolboxTooltipId = useId();
+  const toolboxId = useId();
+  const toolboxButtonRef = useRef<HTMLButtonElement>(null);
+  const [toolboxOpen, setToolboxOpen] = useState(false);
+  const closeToolbox = () => {
+    setToolboxOpen(false);
+    toolboxButtonRef.current?.focus({ preventScroll: true });
+  };
+  const [notice, setNotice] = useState('');
+  const [providerConfig, setProviderConfig] = useState<PublicImageProviderConfig | null>(null);
+  const [isCheckingProvider, setIsCheckingProvider] = useState(true);
+  const [isGenerating, setIsGenerating] = useState(data.imageGenerationStatus === 'generating');
+
+  useEffect(() => {
+    let isCurrent = true;
+    fetch('/api/image/config', { cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('无法读取图像服务配置');
+        return response.json() as Promise<PublicImageProviderConfig>;
+      })
+      .then((result) => {
+        if (!isCurrent) return;
+        setProviderConfig(result);
+        setConfig((current) => ({
+          ...current,
+          model: result.models.some((model) => model.value === current.model) ? current.model : result.model,
+        }));
+      })
+      .catch(() => { if (isCurrent) setNotice('无法读取图像服务配置，请检查服务端状态后重试。'); })
+      .finally(() => { if (isCurrent) setIsCheckingProvider(false); });
+
+    return () => { isCurrent = false; };
+  }, []);
+
+  // 生成中关闭面板后重新打开时，同步节点状态，避免按钮停留在加载状态。
+  useEffect(() => {
+    setIsGenerating(data.imageGenerationStatus === 'generating');
+  }, [data.imageGenerationStatus]);
+
+  const updateConfig = <K extends keyof ImageNodeConfig>(key: K, value: ImageNodeConfig[K]) => {
+    const next = { ...config, [key]: value };
+    setConfig(next);
+    flow.updateNodeData(id, { imageConfig: next, ...(key === 'prompt' ? { body: String(value) || '等待输入提示词' } : {}) });
+    setNotice('');
+  };
+
+  const updatePreset = (presetId: WorkflowNode['data']['imagePresetId'], sourcePrompt = config.prompt) => {
+    const prompt = updatePromptForImagePreset(sourcePrompt, data.imagePresetId, presetId);
+    const nextConfig = { ...config, prompt, ...(isPromptSkillPreset(presetId) ? { aspectRatio: '16:9' as const } : {}) };
+    setConfig(nextConfig);
+    flow.updateNodeData(id, { imagePresetId: presetId, imageConfig: nextConfig, body: prompt || '等待输入提示词' });
+    setNotice('');
+  };
+
+  useEffect(() => {
+    if (normalizedPresetRef.current === data.imagePresetId) return;
+    normalizedPresetRef.current = data.imagePresetId;
+    const usesPromptSkill = isPromptSkillPreset(data.imagePresetId);
+    if (!usesPromptSkill) return;
+    const prompt = withImagePresetTag(config.prompt, data.imagePresetId);
+    if (prompt === config.prompt && config.aspectRatio === '16:9') return;
+    const nextConfig = { ...config, prompt, aspectRatio: '16:9' as const };
+    setConfig(nextConfig);
+    flow.updateNodeData(id, { imageConfig: nextConfig, body: prompt });
+  }, [config, data.imagePresetId, flow, id]);
+
+  const handleGenerate = async () => {
+    if (isGenerating) return;
+    setNotice('正在生成图像，请稍候…');
+    setIsGenerating(true);
+    try {
+      const images = await runImageNodeGeneration(id, flow, { config });
+      const actual = images.length;
+      setNotice(actual === config.count ? `${actual} 张图片已生成，并显示在画布节点中。` : `本次返回 ${actual} / ${config.count} 张图片，已保留所有结果。`);
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : '图像生成失败，请稍后重试。');
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+  const hasRequiredPresetReferences = !isPromptSkillPreset(data.imagePresetId)
+    || extractMentionedReferenceNames(config.prompt).length > 0;
+  const usesPromptSkill = isPromptSkillPreset(data.imagePresetId);
+  const displayedAspectRatio = usesPromptSkill ? '16:9' : config.aspectRatio;
+
+  const panel = (
+      <div data-node-config-panel className={`nodrag nowheel ${toolboxStyles.stack}`} onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === 'Escape' && toolboxOpen) { event.preventDefault(); closeToolbox(); }
+      }}>
+        <ImageToolbox id={toolboxId} open={toolboxOpen} onClose={closeToolbox} selectedPresetId={data.imagePresetId} disabled={isGenerating}
+          onSelectPreset={updatePreset} />
+        <form className={`${styles.panel} ${toolboxStyles.form}`} onSubmit={(event) => { event.preventDefault(); handleGenerate(); }}>
+          <div className="flex items-start gap-3">
+            <div className="min-w-0 flex-1">
+              <ReferenceMediaPicker candidates={connectedMaterials} uploads={referenceAssets} accept={imageReferenceAccept} label="上传参考图片" disabled={isGenerating}
+                isUploading={isUploading} error={uploads.error} onUpload={uploads.upload} onRemove={(referenceId) => {
+                  const prompt = uploads.remove(referenceId);
+                  if (prompt !== undefined) setConfig((current) => ({ ...current, prompt }));
+                }} />
+            </div>
+            <div className="group/toolbox relative mt-1 shrink-0">
+              <button ref={toolboxButtonRef} type="button" aria-label="工具箱" aria-describedby={toolboxTooltipId} aria-controls={toolboxId} aria-expanded={toolboxOpen} onClick={() => setToolboxOpen((open) => !open)}
+                className="nodrag nopan grid size-9 cursor-pointer place-items-center rounded-[10px] text-secondary transition-colors duration-200 hover:bg-white/[.08] hover:text-ink aria-expanded:bg-white/[.1] aria-expanded:text-ink focus-visible:bg-white/[.08] focus-visible:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70 motion-reduce:transition-none">
+                <BriefcaseBusiness size={20} strokeWidth={1.7} aria-hidden="true"
+                  className="transition-transform duration-200 ease-out group-hover/toolbox:-translate-y-0.5 group-hover/toolbox:-rotate-6 group-hover/toolbox:scale-105 group-focus-within/toolbox:-translate-y-0.5 group-focus-within/toolbox:-rotate-6 group-focus-within/toolbox:scale-105 motion-reduce:transform-none motion-reduce:transition-none" />
+              </button>
+              <span id={toolboxTooltipId} role="tooltip" hidden={toolboxOpen}
+                className="pointer-events-none invisible absolute right-0 top-full z-50 mt-2 translate-y-1 whitespace-nowrap rounded-[7px] border border-white/[.14] bg-[#111111] px-2.5 py-1.5 text-[11px] leading-4 text-ink opacity-0 shadow-[0_4px_12px_rgba(0,0,0,.24)] transition-[opacity,transform,visibility] duration-150 ease-out group-hover/toolbox:visible group-hover/toolbox:translate-y-0 group-hover/toolbox:opacity-100 group-focus-within/toolbox:visible group-focus-within/toolbox:translate-y-0 group-focus-within/toolbox:opacity-100 motion-reduce:transform-none motion-reduce:transition-none">工具箱</span>
+            </div>
+          </div>
+          <PromptReferenceEditor
+            ref={promptEditorRef}
+            integrated
+            value={config.prompt}
+            candidates={connectedMaterials}
+            onChange={(value, fixedPrefixPresent) => {
+              if (isPromptSkillPreset(data.imagePresetId) && !fixedPrefixPresent) updatePreset(undefined, value);
+              else updateConfig('prompt', value);
+            }}
+            disabled={isGenerating}
+            ariaLabel="图像生成提示词"
+            placeholder="上传参考图、输入文字或 @ 素材，描述你想生成的图片"
+            fixedPrefix={getImagePresetLabel(data.imagePresetId)}
+            emptyHint="没有匹配的参考图片，可点击 ＋ 上传或连接素材节点"
+          />
+          <div className={styles.footer}>
+            <GenerationControls
+              disabled={isGenerating}
+              loading={isCheckingProvider}
+              model={{ value: config.model, options: providerConfig?.models ?? [{ label: 'GPT Image 2', value: 'gpt-image-2' }],
+                onChange: (value) => updateConfig('model', value), description: providerConfig?.providerLabel }}
+              summary={[displayedAspectRatio, config.size, `${config.count}张`]}
+              groups={[
+                ...(!usesPromptSkill ? [{ label: '画面比例', kind: 'ratio' as const, value: config.aspectRatio,
+                  options: ['1:1', '3:4', '16:9', '4:3', '9:16', '2:3', '3:2', '21:9', '2:1'].map((value) => ({ label: value, value })),
+                  onChange: (value: string) => updateConfig('aspectRatio', value as ImageNodeConfig['aspectRatio']) }] : []),
+                { label: '分辨率', value: config.size, options: ['1K', '2K', '4K'].map((value) => ({ label: value, value })),
+                  onChange: (value) => updateConfig('size', value) },
+                { label: '选择生成数量', value: String(config.count),
+                  options: Array.from({ length: maxImageCount }, (_, index) => ({ label: String(index + 1), value: String(index + 1) })),
+                  onChange: (value) => updateConfig('count', Number(value)) },
+              ]}
+            />
+            <button type="button" className={styles.referenceButton} aria-label="引用参考素材" title="引用参考素材" disabled={isGenerating}
+              onMouseDown={(event) => event.preventDefault()} onClick={() => promptEditorRef.current?.openReferences()}><AtSign size={19} aria-hidden="true" /></button>
+          <button type="submit" className={styles.generateButton} aria-label={isGenerating ? '正在生成图像' : '生成图像'} title={isGenerating ? '正在生成图像' : '生成图像'} disabled={!config.prompt.trim() || !hasRequiredPresetReferences || isGenerating || hasUnavailableUploads}>
+              {isGenerating ? <LoaderCircle className="animate-spin" size={19} aria-hidden="true" /> : <ArrowUp size={21} aria-hidden="true" />}
+            </button>
+          </div>
+          {!isCheckingProvider && providerConfig && !providerConfig.apiKeyConfigured ? <p className="mt-2 text-[11px] text-danger" role="status">请先配置图像服务后再生成。</p> : null}
+          {notice ? <div className="mt-3 flex items-start gap-1.5 text-[11px] leading-5 text-secondary" role="status"><CircleAlert className="mt-0.5 shrink-0" size={13} />{notice}</div> : null}
+        </form>
+      </div>
+  );
+
+  return <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(730px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">{panel}</NodeToolbar>;
+}
