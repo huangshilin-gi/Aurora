@@ -61,7 +61,7 @@ export function restoreHistoryNode(entry: GenerationHistoryEntry, nodes: Workflo
     ...(node.data.storyboardFrames ?? []).map((frame) => frame.referenceName)]);
   return { ...snapshot, id: `${snapshot.data.kind}-${crypto.randomUUID()}`, selected: true,
     data: { ...snapshot.data, referenceName: createUniqueReferenceName(snapshot.data.referenceName || (entry.kind === 'image' ? '生成图' : '生成视频'), usedNames),
-      media: media[Math.min(Math.max(0, index), media.length - 1)], linkedPromptSnapshot: undefined,
+      media: media[Math.min(Math.max(0, index), media.length - 1)], linkedPromptSnapshot: undefined, group: undefined,
       motionCaptureSourceNodeId: undefined, motionCaptureProgress: undefined, motionCaptureStage: undefined,
       ...(entry.kind === 'image' ? { imageGenerationStatus: 'succeeded' as const } : snapshot.data.kind === 'motion'
         ? { motionCaptureStatus: 'succeeded' as const } : { videoGenerationStatus: 'succeeded' as const }),

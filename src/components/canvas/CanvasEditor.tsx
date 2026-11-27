@@ -19,14 +19,17 @@ import { WorkflowEdgeLine } from '@/components/canvas/WorkflowEdge';
 import { ToolRail } from '@/components/canvas/ToolRail';
 import { OpenMaterialPickerContext, createMaterialData, prepareMaterialFiles, uploadMaterials } from '@/components/canvas/nodes/material/material-import';
 import { CanvasRippleLayer, type CanvasRippleHandle } from '@/components/canvas/CanvasRippleLayer';
+import { CanvasGroupsLayer } from '@/components/canvas/CanvasGroupsLayer';
+import canvasGroupStyles from '@/components/canvas/CanvasGroupsLayer.module.css';
 import { canvasGrid } from '@/components/canvas/canvas-grid';
 import { GenerationHistory } from '@/components/canvas/GenerationHistory';
 import { findHistoryNode, historyMedia, restoreHistoryNode } from '@/features/generation-history/history';
 import { useGenerationHistory } from '@/features/generation-history/use-generation-history';
 import type { GenerationHistoryEntry } from '@/features/generation-history/types';
 import { arrangeWorkflowNodes, duplicateWorkflowSelection, getWorkflowBounds } from '@/lib/workflow-operations';
+import { createWorkflowGroup, getWorkflowGroups, moveWorkflowGroup, renameWorkflowGroup, resizeWorkflowGroup, syncWorkflowGroupMembership, ungroupWorkflow } from '@/lib/workflow-groups';
 import { storageUploadAccept } from '@/lib/storage-upload-files';
-import type { AgentMessage, WorkflowEdge, WorkflowMediaAsset, WorkflowNode, WorkflowNodeKind, WorkflowSnapshot } from '@/lib/workflow-types';
+import type { AgentMessage, WorkflowEdge, WorkflowGroupBounds, WorkflowMediaAsset, WorkflowNode, WorkflowNodeKind, WorkflowSnapshot } from '@/lib/workflow-types';
 import type { CanvasDocument } from '@/features/workspaces/types';
 import { defaultCanvasTitle } from '@/features/workspaces/types';
 import type { CanvasMediaSession } from '@/features/workspaces/canvas-repository';
@@ -46,6 +49,9 @@ const panelGapByNodeKind: Record<WorkflowNodeKind, number> = {
 const hideNodeConfig = (items: WorkflowNode[]) => items.map((node) => node.data.configOpen
   ? { ...node, data: { ...node.data, configOpen: false } }
   : node);
+const hideAndClearNodeSelection = (items: WorkflowNode[]) => hideNodeConfig(items).map((node) => node.selected
+  ? { ...node, selected: false }
+  : node);
 const reactFlowClasses = [
   'h-full w-full bg-transparent',
   '[--xy-background-color:var(--color-canvas)]',
@@ -60,6 +66,7 @@ type CanvasContextMenu = {
   flowPosition: { x: number; y: number };
   nodeList?: boolean;
   selectionNodeIds?: string[];
+  groupId?: string;
   pendingConnection?: { nodeId: string; handleId: string | null; handleType: 'source' | 'target' };
 };
 
@@ -69,6 +76,8 @@ type NodePointerGesture = {
   startY: number;
   moved: boolean;
 };
+
+type GroupContextMenuPoint = { clientX: number; clientY: number; preventDefault: () => void; stopPropagation: () => void };
 
 type MaterialPickerTarget = {
   nodeId?: string;
@@ -125,6 +134,9 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
   const [future, setFuture] = useState<WorkflowSnapshot[]>([]);
   const [miniMapVisible, setMiniMapVisible] = useState(true);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const groups = useMemo(() => getWorkflowGroups(nodes), [nodes]);
   const nodePointerGestureRef = useRef<NodePointerGesture | null>(null);
   const suppressNodeClickAfterDragRef = useRef(false);
   const [contextMenu, setContextMenu] = useState<CanvasContextMenu | null>(null);
@@ -383,6 +395,7 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
 
   const closeNodeConfig = useCallback(() => {
     setSelectedNodeId(null);
+    setSelectedGroupId(null);
     setNodes(hideNodeConfig);
   }, [setNodes]);
 
@@ -507,6 +520,7 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
     if (dragged || (gesture?.nodeId === node.id && (
       gesture.moved || Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) > 4
     ))) return;
+    setSelectedGroupId(null);
     setSelectedNodeId(node.data.kind === 'material' ? null : node.id);
     setNodes((current) => current.map((item) => {
       const configOpen = item.id === node.id && item.data.kind !== 'material';
@@ -712,7 +726,7 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
       ? hideNodeConfig(current).map((item) => item.selected ? { ...item, selected: false } : item) : current), node]);
   }, [flow, saveHistory, centerNewNode, setEdges, setNodes]);
 
-  const openContextMenu = useCallback((event: ReactMouseEvent | MouseEvent, selection?: WorkflowNode[]) => {
+  const openContextMenu = useCallback((event: ReactMouseEvent | MouseEvent, selection?: WorkflowNode[], groupId?: string) => {
     event.preventDefault();
     event.stopPropagation();
     const flowPosition = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
@@ -722,17 +736,27 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
     const insideSelection = selectedNodes.length > 0 && (Boolean(selection)
       || (flowPosition.x >= bounds.x && flowPosition.x <= bounds.x + bounds.width
         && flowPosition.y >= bounds.y && flowPosition.y <= bounds.y + bounds.height));
+    const groupAtPointer = [...groups].reverse().find(({ bounds: rect }) => flowPosition.x >= rect.x
+      && flowPosition.x <= rect.x + rect.width && flowPosition.y >= rect.y && flowPosition.y <= rect.y + rect.height);
+    const targetGroupId = groupId ?? (selection ? undefined : groupAtPointer?.id);
+    if (targetGroupId) {
+      setSelectedGroupId(targetGroupId);
+      setSelectedNodeId(null);
+      setNodes(hideAndClearNodeSelection);
+    }
     setNodeOptionsOpen(false);
     setContextMenu({
       left: event.clientX,
       top: event.clientY,
       flowPosition,
-      selectionNodeIds: insideSelection ? selectedNodes.map((node) => node.id) : undefined,
+      selectionNodeIds: insideSelection && !targetGroupId ? selectedNodes.map((node) => node.id) : undefined,
+      groupId: targetGroupId,
     });
-  }, [flow]);
+  }, [flow, groups]);
 
   const handleCanvasDoubleClick = useCallback((event: ReactMouseEvent<HTMLElement>) => {
     if (event.button !== 0 || !(event.target instanceof Element)) return;
+    if (event.target.closest('[data-workflow-group]')) return;
     if (!event.target.closest('.react-flow__pane, .react-flow__node, .react-flow__edge')
       || event.target.closest('.react-flow__panel, .react-flow__node-toolbar')) return;
     const flowPosition = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
@@ -749,8 +773,8 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
     openContextMenu(event);
   }, [openContextMenu]);
 
-  const handleNodeContextMenu = useCallback((event: ReactMouseEvent, _node: WorkflowNode) => {
-    openContextMenu(event);
+  const handleNodeContextMenu = useCallback((event: ReactMouseEvent, node: WorkflowNode) => {
+    openContextMenu(event, undefined, node.data.group?.id);
   }, [openContextMenu]);
 
   const handleEdgeContextMenu = useCallback((event: ReactMouseEvent, _edge: WorkflowEdge) => {
@@ -758,8 +782,25 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
   }, [openContextMenu]);
 
   const handleSelectionContextMenu = useCallback((event: ReactMouseEvent, selection: WorkflowNode[]) => {
-    openContextMenu(event, selection);
+    const firstGroupId = selection[0]?.data.group?.id;
+    const groupId = firstGroupId && selection.every((node) => node.data.group?.id === firstGroupId) ? firstGroupId : undefined;
+    openContextMenu(event, selection, groupId);
   }, [openContextMenu]);
+
+  const handleGroupContextMenu = useCallback((groupId: string, event: GroupContextMenuPoint) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setSelectedGroupId(groupId);
+    setSelectedNodeId(null);
+    setNodes(hideAndClearNodeSelection);
+    setNodeOptionsOpen(false);
+    setContextMenu({
+      left: event.clientX,
+      top: event.clientY,
+      flowPosition: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }),
+      groupId,
+    });
+  }, [flow]);
 
   const handleContextMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const menu = (event.target as Element).closest('[role="menu"]');
@@ -839,6 +880,61 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
     if (!nodeIds) requestAnimationFrame(() => { void flow.fitView({ padding: 0.22, duration: 360 }); });
   }, [edges, flow, nodes, saveHistory, setNodes]);
 
+  const selectGroup = useCallback((groupId: string) => {
+    setSelectedGroupId(groupId);
+    setSelectedNodeId(null);
+    setNodes(hideAndClearNodeSelection);
+  }, [setNodes]);
+
+  const createGroupFromSelection = () => {
+    if (!contextMenu?.selectionNodeIds) return;
+    const result = createWorkflowGroup(flow.getNodes(), contextMenu.selectionNodeIds);
+    if (!result) return;
+    saveHistory();
+    setSelectedNodeId(null);
+    setNodes(hideNodeConfig(result.nodes).map((node) => node.selected ? { ...node, selected: false } : node));
+    setSelectedGroupId(result.group.id);
+    setContextMenu(null);
+    setNodeOptionsOpen(false);
+  };
+
+  const renameGroup = useCallback((groupId: string, name: string) => {
+    const currentGroup = getWorkflowGroups(flow.getNodes()).find((group) => group.id === groupId);
+    if (!name.trim() || currentGroup?.name === name.trim()) {
+      setEditingGroupId(null);
+      return;
+    }
+    saveHistory();
+    setNodes((current) => renameWorkflowGroup(current, groupId, name));
+    setEditingGroupId(null);
+  }, [flow, saveHistory, setNodes]);
+
+  const resizeGroup = useCallback((groupId: string, bounds: WorkflowGroupBounds) => {
+    saveHistory();
+    setNodes((current) => resizeWorkflowGroup(current, groupId, bounds));
+  }, [saveHistory, setNodes]);
+
+  const startMovingGroup = useCallback(() => {
+    saveHistory();
+  }, [saveHistory]);
+
+  const moveGroup = useCallback((groupId: string, delta: { x: number; y: number }) => {
+    setNodes((current) => moveWorkflowGroup(current, groupId, delta));
+  }, [setNodes]);
+
+  const ungroup = (groupId: string) => {
+    saveHistory();
+    setNodes((current) => ungroupWorkflow(current, groupId));
+    setSelectedGroupId(null);
+    setEditingGroupId(null);
+    setContextMenu(null);
+    setNodeOptionsOpen(false);
+  };
+
+  const handleNodeDragStop = useCallback((_event: MouseEvent | TouchEvent, _node: WorkflowNode, dragged: WorkflowNode[]) => {
+    setNodes((current) => dragged.reduce((items, node) => syncWorkflowGroupMembership(items, node.id), current));
+  }, [setNodes]);
+
   const centerCanvas = useCallback(() => {
     flow.fitView({ padding: 0.22, duration: 360 });
   }, [flow]);
@@ -909,7 +1005,7 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
         <OpenMaterialPickerContext.Provider value={openEmptyMaterialPicker}>
         <WorkflowNodeRenameContext.Provider value={renameNode}>
         <ReactFlow
-          className={reactFlowClasses}
+          className={reactFlowClasses + ' ' + canvasGroupStyles.canvas}
           colorMode="dark"
           nodes={nodes}
           edges={edges}
@@ -925,6 +1021,7 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
           onNodeContextMenu={handleNodeContextMenu}
           onEdgeContextMenu={handleEdgeContextMenu}
           onNodeDragStart={handleNodeDragStart}
+          onNodeDragStop={handleNodeDragStop}
           onConnect={handleConnect}
           onConnectStart={handleConnectStart}
           onConnectEnd={handleConnectEnd}
@@ -944,6 +1041,20 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
         >
           <Background variant={BackgroundVariant.Dots} {...canvasGrid} bgColor="var(--color-canvas)" />
           <CanvasRippleLayer ref={rippleRef} />
+          <CanvasGroupsLayer
+            groups={groups}
+            zoom={viewport.zoom}
+            selectedGroupId={selectedGroupId}
+            editingGroupId={editingGroupId}
+            onSelect={selectGroup}
+            onStartRename={setEditingGroupId}
+            onContextMenu={handleGroupContextMenu}
+            onMoveStart={startMovingGroup}
+            onMove={moveGroup}
+            onResize={resizeGroup}
+            onRename={renameGroup}
+            onCancelRename={() => setEditingGroupId(null)}
+          />
           {miniMapVisible && !selectedNodeId ? (
             <MiniMap
               pannable
@@ -976,11 +1087,11 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
           <div
             ref={mainMenuRef}
             role="menu"
-            aria-label={contextMenu.nodeList ? '添加节点' : contextMenu.pendingConnection ? '选择节点并连接' : contextMenu.selectionNodeIds ? '选中区域操作' : '画布快捷操作'}
+            aria-label={contextMenu.groupId ? '编组操作' : contextMenu.nodeList ? '添加节点' : contextMenu.pendingConnection ? '选择节点并连接' : contextMenu.selectionNodeIds ? '选中区域操作' : '画布快捷操作'}
             className={`max-h-[calc(100dvh-16px)] w-[228px] max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-[14px] border border-white/[.14] bg-panel p-1.5 shadow-[0_16px_44px_rgba(0,0,0,.52)] [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin] ${!contextMenu.nodeList && !contextMenu.pendingConnection ? 'max-[520px]:w-[calc((100vw-24px)/2)]' : ''}`}
             onFocusCapture={(event) => { if ((event.target as HTMLElement) !== nodeOptionsTriggerRef.current) setNodeOptionsOpen(false); }}
           >
-          {!contextMenu.pendingConnection && !contextMenu.nodeList ? (
+          {!contextMenu.pendingConnection && !contextMenu.nodeList && !contextMenu.groupId ? (
             <>
               <button ref={nodeOptionsTriggerRef} type="button" role="menuitem" aria-haspopup="menu" aria-expanded={nodeOptionsOpen} aria-controls={nodeOptionsOpen ? 'canvas-new-node-menu' : undefined}
                 className={`flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none ${nodeOptionsOpen ? 'bg-white/[.08]' : ''}`}
@@ -992,7 +1103,7 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
               <div className="mx-2 my-1 h-px bg-white/[.09]" aria-hidden="true" />
             </>
           ) : null}
-          {!contextMenu.pendingConnection && !contextMenu.nodeList ? (
+          {!contextMenu.pendingConnection && !contextMenu.nodeList && !contextMenu.groupId ? (
             <>
               <button type="button" role="menuitem" disabled={!history.length} className="flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none disabled:opacity-35 disabled:hover:bg-transparent" onClick={() => { undo(); setContextMenu(null); setNodeOptionsOpen(false); }}>
                 <Undo2 size={15} className="text-secondary" aria-hidden="true" />
@@ -1014,8 +1125,27 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
                 </button>
               ))}
             </>
-          ) : contextMenu.selectionNodeIds ? (
+          ) : null}
+          {contextMenu.groupId ? (
             <>
+              <button role="menuitem" className="flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none" onClick={() => { setSelectedGroupId(contextMenu.groupId!); setSelectedNodeId(null); setNodes(hideAndClearNodeSelection); setEditingGroupId(contextMenu.groupId!); setContextMenu(null); }}>
+                <Grid3X3 size={15} className="text-secondary" aria-hidden="true" />
+                <span>重命名编组</span>
+              </button>
+              <button role="menuitem" className="flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none" onClick={() => ungroup(contextMenu.groupId!)}>
+                <Grid3X3 size={15} className="text-secondary" aria-hidden="true" />
+                <span>取消编组</span>
+              </button>
+            </>
+          ) : null}
+          {contextMenu.selectionNodeIds ? (
+            <>
+              {contextMenu.selectionNodeIds.length > 1 ? (
+                <button role="menuitem" className="flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none" onClick={createGroupFromSelection}>
+                  <Grid3X3 size={15} className="text-secondary" aria-hidden="true" />
+                  <span>编组</span>
+                </button>
+              ) : null}
               <button role="menuitem" className="flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none" onClick={duplicateSelection}>
                 <Copy size={15} className="text-secondary" />
                 <span>一键复制</span>
@@ -1026,14 +1156,14 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
                 <span>整理选中节点</span>
               </button>
             </>
-          ) : (
+          ) : !contextMenu.groupId && !contextMenu.selectionNodeIds ? (
             <>
           <button role="menuitem" className="flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none" onClick={() => { setContextMenu(null); setNodeOptionsOpen(false); arrangeNodes(); }}>
             <Grid3X3 size={15} className="text-secondary" />
             <span>一键整理</span>
           </button>
             </>
-          )}
+          ) : null}
           </div>
           {nodeOptionsOpen && !contextMenu.pendingConnection && !contextMenu.nodeList ? (
             <div className={`fixed ${nodeOptionsPosition.side === 'right' ? 'pl-2' : 'pr-2'}`} style={{ left: nodeOptionsPosition.left, top: nodeOptionsPosition.top }} onPointerEnter={keepNodeOptionsOpen} onPointerLeave={scheduleCloseNodeOptions}>

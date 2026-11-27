@@ -70,7 +70,7 @@ export function GeneratedImageGallery({ id, data }: { id: string; data: Workflow
           <button type="button" className={navigationClass} aria-label="下一张图片" title="下一张" disabled={generating || selectedIndex === images.length - 1} onClick={(event) => { event.stopPropagation(); showImage(selectedIndex + 1); }}><ChevronRight size={18} aria-hidden="true" /></button>
         </div>
       ) : null}
-      {images.length > 0 && images.length !== (data.imageConfig?.count ?? 1) ? <p className="px-3 pb-2 pt-1 text-center text-[10px] text-muted">本次返回 {images.length} / {data.imageConfig?.count ?? 1} 张</p> : null}
+      {data.generatedImages?.length && images.length !== (data.imageConfig?.count ?? 1) ? <p className="px-3 pb-2 pt-1 text-center text-[10px] text-muted">本次返回 {images.length} / {data.imageConfig?.count ?? 1} 张</p> : null}
     </section>
   );
 }

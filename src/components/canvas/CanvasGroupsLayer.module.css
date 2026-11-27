@@ -1,0 +1,9 @@
+.canvas {
+  :global(.react-flow__nodes) {
+    z-index: 2;
+  }
+
+  :global(.react-flow__viewport-portal) {
+    z-index: 1;
+  }
+}

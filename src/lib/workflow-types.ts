@@ -66,11 +66,15 @@ export type DrawingMark = {
 /** Crop bounds relative to the original image, preserving editable marks. */
 export type DrawingCrop = { x: number; y: number; width: number; height: number };
 
+export type WorkflowGroupBounds = { x: number; y: number; width: number; height: number };
+export type WorkflowGroupData = { id: string; name: string; bounds: WorkflowGroupBounds };
+
 export type WorkflowNodeData = {
   kind: WorkflowNodeKind;
   title: string;
   body: string;
   accent: string;
+  group?: WorkflowGroupData;
   configOpen?: boolean;
   referenceName?: string;
   referenceAssets?: NodeReferenceAsset[];

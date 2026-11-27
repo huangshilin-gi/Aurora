@@ -30,7 +30,10 @@ const build = () => buildAgentImageWorkflow(plan, images(), [], [], 1);
 const fakeFlow = (built) => {
   let nodes = structuredClone(built.nodes);
   let edges = structuredClone(built.edges);
-  return { getNodes: () => nodes, getEdges: () => edges, setNodes: (next) => { nodes = next; }, setEdges: (next) => { edges = next; },
+  return { getNodes: () => nodes, getEdges: () => edges,
+    setNodes: (next) => { nodes = typeof next === 'function' ? next(nodes) : next; },
+    setEdges: (next) => { edges = typeof next === 'function' ? next(edges) : next; },
+    addEdges: (added) => { edges = [...edges, ...added]; },
     updateNodeData: (id, data) => { nodes = nodes.map((node) => node.id === id ? { ...node, data: { ...node.data, ...data } } : node); } };
 };
 
@@ -193,7 +196,7 @@ test('manual generation still merges linked prompt nodes and checks their refere
   assert.ok(config.prompt.includes(plan.prompt));
 });
 
-test('three-image plans use one output node and one confirmed request, keeping every image reusable', async (t) => {
+test('three-image plans use one request then split into independent grouped result nodes with copied inputs', async (t) => {
   const threePlan = { ...plan, count: 3, aspectRatio: '9:16' };
   const built = buildAgentImageWorkflow(threePlan, images(), [], [], 1);
   assert.equal(built.nodes.filter((node) => node.data.kind === 'image').length, 1);
@@ -214,15 +217,17 @@ test('three-image plans use one output node and one confirmed request, keeping e
   });
   await runImageNodeGeneration(built.task.imageNodeId, flow);
   assert.equal(calls, 1);
-  const output = flow.getNodes().at(-1);
-  assert.deepEqual(output.data.generatedImages, returned);
-  assert.deepEqual(output.data.media, returned[0]);
+  const outputs = flow.getNodes().filter((node) => node.data.kind === 'image');
+  assert.equal(outputs.length, 3);
+  assert.deepEqual(outputs.map((node) => node.data.media.name), returned.map((image) => image.name));
+  assert.ok(outputs.every((node) => node.data.generatedImages === undefined));
+  assert.ok(outputs.every((node) => node.data.group?.id === outputs[0].data.group?.id));
+  assert.ok(outputs.every((node) => node.data.imageConfig.count === 3 && node.data.imageConfig.size === '2K'));
+  assert.notEqual(outputs[0].data.imageConfig, outputs[1].data.imageConfig);
+  assert.equal(flow.getEdges().filter((edge) => outputs.some((node) => node.id === edge.target)).length, 6);
   const catalogue = collectAgentImages(flow.getNodes(), [], []);
   assert.equal(catalogue.length, 5, 'selected image is not duplicated in the catalogue');
-  const aliases = Object.fromEntries(catalogue.map((asset) => [imageAssetKey(asset.media), asset.referenceName]));
-  flow.updateNodeData(output.id, { media: returned[2] });
-  const afterSelect = collectAgentImages(flow.getNodes(), [], [], aliases);
-  assert.deepEqual(Object.fromEntries(afterSelect.map((asset) => [imageAssetKey(asset.media), asset.referenceName])), aliases);
+  assert.equal(new Set(outputs.map((node) => node.data.referenceName)).size, 3);
 });
 
 test('partial image responses preserve actual results without issuing more requests; old plans default to one', async (t) => {
@@ -238,7 +243,10 @@ test('partial image responses preserve actual results without issuing more reque
   });
   await runImageNodeGeneration(built.task.imageNodeId, flow);
   assert.equal(calls, 1);
-  assert.equal(flow.getNodes().at(-1).data.generatedImages.length, 2);
+  const outputs = flow.getNodes().filter((node) => node.data.kind === 'image');
+  assert.equal(outputs.length, 2);
+  assert.deepEqual(outputs.map((node) => node.data.media.name), ['partial1.png', 'partial2.png']);
+  assert.ok(outputs.every((node) => node.data.group?.id === outputs[0].data.group?.id));
   assert.equal(getAgentTaskStatus(built.task, flow.getNodes(), flow.getEdges()), 'succeeded');
   for (const count of [0, 11, 1.5, '3', NaN]) {
     const invalid = fakeFlow(buildAgentImageWorkflow({ ...plan, count }, images(), [], [], 1));

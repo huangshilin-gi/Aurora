@@ -146,12 +146,19 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
 
   const handleGenerate = async () => {
     if (isGenerating) return;
+    const shouldDistribute = !flow.getNode(id)?.data.media && config.count > 1;
     setNotice('正在生成图像，请稍候…');
     setIsGenerating(true);
     try {
       const images = await runImageNodeGeneration(id, flow, { config });
       const actual = images.length;
-      setNotice(actual === config.count ? `${actual} 张图片已生成，并显示在画布节点中。` : `本次返回 ${actual} / ${config.count} 张图片，已保留所有结果。`);
+      if (shouldDistribute && actual > 1) {
+        setNotice(actual === config.count ? actual + ' 张图片已拆分为独立节点并自动编组。'
+          : '本次返回 ' + actual + ' / ' + config.count + ' 张图片，已按实际结果创建节点并编组。');
+      } else {
+        setNotice(actual === config.count ? actual + ' 张图片已生成，并显示在画布节点中。'
+          : '本次返回 ' + actual + ' / ' + config.count + ' 张图片，已保留所有结果。');
+      }
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : '图像生成失败，请稍后重试。');
     } finally {

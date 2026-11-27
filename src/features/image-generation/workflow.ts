@@ -5,6 +5,7 @@ import { createUniqueReferenceName, extractMentionedReferenceNames, getSupported
 import { isImageCount } from './count';
 import { getUploadedReferenceNodes, withUploadedReferenceMentions } from '@/features/node-references/references';
 import { getImagePresetLabel, getPresetReferencePrompt, isPromptSkillPreset, withImagePresetTag } from './presets';
+import { distributeImageBatchResults } from './batch-results';
 
 export type ImageReferenceCandidate = {
   nodeId: string;
@@ -80,6 +81,9 @@ type ImageGenerationFlow = {
   getNodes: () => WorkflowNode[];
   getEdges: () => WorkflowEdge[];
   updateNodeData: (id: string, data: Partial<WorkflowNode['data']>) => void;
+  setNodes?: (update: (nodes: WorkflowNode[]) => WorkflowNode[]) => void;
+  addEdges?: (edges: WorkflowEdge[]) => void;
+  fitView?: (options: { nodes: WorkflowNode[]; padding: number; duration: number }) => Promise<boolean>;
 };
 
 const activeGenerations = new Set<string>();
@@ -144,11 +148,37 @@ export async function runImageNodeGeneration(id: string, flow: ImageGenerationFl
     if (!response.ok || !returned.length || returned.some((image) => !image.url)) throw new Error(result.error || '图像生成失败，请稍后重试。');
     const generatedImages: WorkflowMediaAsset[] = returned.map((image) => ({ ...image, storageUrl: image.url, kind: 'image' }));
     const media = generatedImages[0];
-    const existingNames = flow.getNodes().flatMap((item) => [item.id !== id ? item.data.referenceName ?? '' : '',
+    const currentNodes = flow.getNodes();
+    const currentNode = currentNodes.find((item) => item.id === id);
+    const generatedAt = Date.now();
+    if (!node.data.media && config.count > 1 && generatedImages.length > 1 && flow.setNodes && flow.addEdges) {
+      const batch = distributeImageBatchResults(id, generatedImages, currentNodes, flow.getEdges(), {
+        title: currentNode?.data.title ?? node.data.title,
+        body: config.prompt,
+        imageConfig: config,
+        imagePresetId,
+        linkedPromptSnapshot: node.data.linkedPromptSnapshot,
+        referenceAssets: node.data.referenceAssets,
+        referenceName: currentNode?.data.referenceName,
+        generatedAt,
+      });
+      if (batch) {
+        flow.setNodes((items) => items.some((item) => item.id === id) ? [
+          ...items.map((item) => item.id === id ? { ...item, selected: false, data: batch.firstNode.data } : item),
+          ...batch.addedNodes,
+        ] : items);
+        flow.addEdges(batch.addedEdges);
+        if (flow.fitView) requestAnimationFrame(() => {
+          void flow.fitView!({ nodes: [batch.firstNode, ...batch.addedNodes], padding: 0.22, duration: 360 });
+        });
+        return generatedImages;
+      }
+    }
+    const existingNames = currentNodes.flatMap((item) => [item.id !== id ? item.data.referenceName ?? '' : '',
       ...(item.data.referenceAssets ?? []).map((asset) => asset.referenceName),
       ...(item.data.storyboardFrames ?? []).map((frame) => frame.referenceName)]);
     flow.updateNodeData(id, { body: config.prompt, imageConfig: config, media, generatedImages,
-      generationId: crypto.randomUUID(), generatedAt: Date.now(),
+      generationId: crypto.randomUUID(), generatedAt,
       referenceName: node.data.referenceName || createUniqueReferenceName('生成图', existingNames), imageGenerationStatus: 'succeeded', imageError: undefined });
     return generatedImages;
   } catch (cause) {

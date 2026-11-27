@@ -161,6 +161,7 @@ export function duplicateWorkflowSelection(nodes: WorkflowNode[], edges: Workflo
       data.motionCaptureError = '已复制节点，请重新处理视频。';
     }
     data.configOpen = false;
+    delete data.group;
     if (data.imageGenerationStatus === 'generating') data.imageGenerationStatus = undefined;
     if (data.videoGenerationStatus === 'generating') data.videoGenerationStatus = undefined;
     data.videoTaskId = undefined;
