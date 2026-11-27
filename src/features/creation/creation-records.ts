@@ -114,3 +114,14 @@ export async function updateCreationGeneration(node: WorkflowNode): Promise<void
   notifyCreationChange();
 }
 
+export async function deleteCreationGeneration(id: string): Promise<void> {
+  const database = await openDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = database.transaction(storeName, 'readwrite');
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error ?? new Error('删除创作记录失败。'));
+    transaction.objectStore(storeName).delete(id);
+  });
+  notifyCreationChange();
+}
+

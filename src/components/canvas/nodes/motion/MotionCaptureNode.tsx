@@ -1,9 +1,10 @@
 'use client';
 
 import { NodeToolbar, Position, useReactFlow, useStore } from '@xyflow/react';
-import { ArrowRight, CircleAlert, LoaderCircle, ScanLine } from 'lucide-react';
+import { ArrowRight, CircleAlert, ScanLine } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { shallow } from 'zustand/shallow';
+import { GenerationLoading } from '@/components/workspace/GenerationLoading';
 import { referenceNamePattern } from '@/features/image-generation/references';
 import { cancelMotionNode, runMotionNode } from '@/features/motion-capture/workflow';
 import { captureMotion, checkMotionCaptureSupport } from '@/features/motion-capture/client';
@@ -97,13 +98,9 @@ export function MotionCaptureNode({ id, data, capture = captureMotion }: { id: s
         </NodeToolbar>
       ) : null}
       <div className="relative">
-        {data.media?.kind === 'video' ? <video className="nowheel block h-auto w-full cursor-grab object-contain active:cursor-grabbing" src={data.media.url} controls preload="metadata" draggable={false} aria-label="动作捕捉处理结果" />
-          : <div className="flex aspect-video flex-col items-center justify-center gap-2 text-secondary"><ScanLine size={24} strokeWidth={1.5} aria-hidden="true" /><span className="text-[11px]">连接视频素材，生成深度视频</span></div>}
-        {processing ? <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center" role="status">
-          <div className="flex items-center gap-2 text-xs text-white"><LoaderCircle size={17} className="animate-spin" aria-hidden="true" />{stage}</div>
-          <progress className="h-1.5 w-full accent-white" value={progress} max={100} aria-label="动作捕捉处理进度" />
-          <span className="text-[11px] tabular-nums text-secondary">{progress}%</span>
-        </div> : null}
+        {data.media?.kind === 'video' ? <video inert={processing} className="nowheel block h-auto w-full cursor-grab object-contain active:cursor-grabbing" src={data.media.url} controls preload="metadata" draggable={false} aria-label="动作捕捉处理结果" />
+          : <div aria-hidden={processing || undefined} className="flex aspect-video flex-col items-center justify-center gap-2 text-secondary"><ScanLine size={24} strokeWidth={1.5} aria-hidden="true" /><span className="text-[11px]">连接视频素材，生成深度视频</span></div>}
+        {processing ? <GenerationLoading kind="depth" label={stage} progress={progress} /> : null}
       </div>
       {data.motionCaptureError ? <p role="alert" className="flex items-start gap-1.5 px-3 py-2 text-[11px] leading-5 text-red-200"><CircleAlert size={13} className="mt-1 shrink-0" aria-hidden="true" />{data.motionCaptureError}</p> : null}
       {data.media && data.motionCaptureOutputMode !== 'depth' ? <p className="px-3 pt-2 text-[11px] leading-5 text-secondary">这是旧版遮罩结果，重新处理后生成深度视频。</p> : null}

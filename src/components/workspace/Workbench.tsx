@@ -198,7 +198,6 @@ export function Workbench() {
                     <div className={styles.cardText}>
                       <h3 className={styles.cardName} title={canvas.title}>{canvas.title}</h3>
                       <div className={styles.cardTime}>
-                        <span>{canvas.nodeCount} 个节点 · {canvas.edgeCount} 条连线 · </span>
                         <time dateTime={new Date(canvas.updatedAt).toISOString()}>编辑于 {dateFormatter.format(canvas.updatedAt)}</time>
                       </div>
                     </div>

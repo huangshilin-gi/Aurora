@@ -162,7 +162,8 @@ export async function POST(request: Request) {
     const generated = await generateImage(input);
     const batchId = crypto.randomUUID();
     const images = await Promise.all(generated.map(async (image, index) => {
-      const name = `generated-image-${batchId}-${index + 1}.png`;
+      const extension = image.mimeType === 'image/jpeg' ? 'jpg' : image.mimeType === 'image/webp' ? 'webp' : 'png';
+      const name = `generated-image-${batchId}-${index + 1}.${extension}`;
       const stored = await uploadToTos({
         kind: 'image', fileName: name, mimeType: image.mimeType,
         bytes: Buffer.from(image.base64, 'base64'),

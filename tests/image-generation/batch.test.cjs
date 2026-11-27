@@ -113,6 +113,37 @@ test('omitted count defaults to one for existing single-image and panorama calle
   assert.equal(calls, 1);
 });
 
+test('URL image results are downloaded, format-checked, and saved to TOS', async (t) => {
+  const { POST, stored } = fixtureRoute();
+  const imageUrl = 'https://images.example/generated-image.png';
+  let generationCalls = 0;
+  let imageDownloadCalls = 0;
+  t.mock.method(global, 'fetch', async (input, options) => {
+    if (input === 'data:,') return new Response('');
+    const outgoing = input instanceof Request ? input : new Request(String(input), options);
+    if (outgoing.url === 'https://fixture.invalid/v1/images/generations') {
+      generationCalls++;
+      return Response.json({ data: [{ url: imageUrl }] });
+    }
+    if (outgoing.url === imageUrl) {
+      imageDownloadCalls++;
+      return new Response(png, { headers: { 'content-type': 'image/png' } });
+    }
+    throw new Error(`Unexpected image request: ${outgoing.url}`);
+  });
+
+  const response = await POST(request(1));
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(generationCalls, 1);
+  assert.equal(imageDownloadCalls, 1);
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].mimeType, 'image/png');
+  assert.deepEqual(stored[0].bytes, Buffer.from(png));
+  assert.match(stored[0].fileName, /\.png$/);
+  assert.equal(result.images[0].mimeType, 'image/png');
+});
+
 test('multi-angle preset optimizes user intent with the fixed Skill and selected references', async (t) => {
   const { POST, stored } = fixtureRoute();
   let calls = 0;

@@ -132,4 +132,7 @@ test('creation history upgrades the canvas database with a separate store and pe
   assert.ok(stores.has('creationGenerations'));
 
   assert.equal(changeEvents, 2);
+  await api.deleteCreationGeneration(id);
+  assert.deepEqual(await api.listCreationGenerations(), []);
+  assert.equal(changeEvents, 3);
 });

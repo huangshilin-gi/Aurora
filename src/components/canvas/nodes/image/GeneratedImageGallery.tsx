@@ -2,7 +2,8 @@
 
 import { useRef } from 'react';
 import { useReactFlow } from '@xyflow/react';
-import { ChevronLeft, ChevronRight, ImagePlus, LoaderCircle } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ImagePlus } from 'lucide-react';
+import { GenerationLoading } from '@/components/workspace/GenerationLoading';
 import { getWorkflowMediaUrl } from '@/lib/media-url';
 import type { WorkflowNode } from '@/lib/workflow-types';
 
@@ -47,9 +48,9 @@ export function GeneratedImageGallery({ id, data }: { id: string; data: Workflow
           const dy = event.changedTouches[0].clientY - start.y;
           if (Math.abs(dx) >= 40 && Math.abs(dx) > Math.abs(dy) * 1.2) showImage(selectedIndex + (dx < 0 ? 1 : -1));
         }}>
-        <span className="pointer-events-none absolute right-2 top-2 z-10 rounded-[7px] border border-line-strong bg-black/70 px-2.5 py-1.5 text-[10px] font-medium text-ink">{data.imageConfig?.aspectRatio ?? '16:9'} {data.imageConfig?.size ?? '2K'}</span>
+        <span className="pointer-events-none absolute right-2 top-2 z-20 rounded-[7px] border border-line-strong bg-black/70 px-2.5 py-1.5 text-[10px] font-medium text-ink">{data.imageConfig?.aspectRatio ?? '16:9'} {data.imageConfig?.size ?? '2K'}</span>
         {images.length ? (
-          <div className={`flex w-full transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${multiple ? 'absolute inset-0' : ''}`}
+          <div aria-hidden={generating || undefined} className={`flex w-full transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${multiple ? 'absolute inset-0' : ''}`}
             style={{ transform: `translateX(-${selectedIndex * 100}%)` }}>
             {images.map((image, index) => (
               <div key={`${image.storageUrl ?? image.url}-${index}`} className="w-full min-w-full shrink-0" role="group" aria-roledescription="幻灯片"
@@ -58,8 +59,8 @@ export function GeneratedImageGallery({ id, data }: { id: string; data: Workflow
               </div>
             ))}
           </div>
-        ) : <div className="flex h-full flex-col items-center justify-center gap-2 text-muted"><ImagePlus size={22} strokeWidth={1.5} /><span className="text-[10px]">生成结果预览</span></div>}
-        {generating ? <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 bg-black/65 text-xs text-ink"><LoaderCircle className="animate-spin" size={17} />正在生成 {data.imageConfig?.count ?? 1} 张图片</div> : null}
+        ) : !generating ? <div className="flex h-full flex-col items-center justify-center gap-2 text-muted"><ImagePlus size={22} strokeWidth={1.5} /><span className="text-[10px]">生成结果预览</span></div> : null}
+        {generating ? <GenerationLoading kind="image" label={`正在生成 ${data.imageConfig?.count ?? 1} 张图片`} /> : null}
         {data.imageGenerationStatus === 'failed' ? <div role="alert" className="absolute inset-x-2 bottom-2 z-10 rounded-md bg-black/75 px-2 py-1.5 text-[10px] text-danger">生成失败：{data.imageError}</div> : null}
       </div>
       {multiple ? (

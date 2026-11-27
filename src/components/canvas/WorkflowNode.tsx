@@ -1,7 +1,7 @@
 'use client';
 
 import { NodeToolbar, Position, useReactFlow, useStore, type NodeProps } from '@xyflow/react';
-import { Bot, BrainCircuit, FileImage, Grid2X2, ImagePlus, LoaderCircle, MessageSquare, Orbit, Pencil, Plus, ScanLine, Sparkles, Video } from 'lucide-react';
+import { Bot, BrainCircuit, FileImage, Grid2X2, ImagePlus, MessageSquare, Orbit, Pencil, Plus, ScanLine, Sparkles, Video } from 'lucide-react';
 import { useContext, useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { shallow } from 'zustand/shallow';
 import { ConfigSelect } from '@/components/canvas/nodes/shared/ConfigSelect';
@@ -18,6 +18,7 @@ import { StoryboardToolbar } from '@/components/canvas/nodes/storyboard/Storyboa
 import { VideoGenerationToolbar } from '@/components/canvas/nodes/video/VideoGenerationToolbar';
 import { WorkflowNodeSurface } from '@/components/canvas/WorkflowNodeSurface';
 import { WorkflowNodeName } from '@/components/canvas/WorkflowNodeName';
+import { GenerationLoading } from '@/components/workspace/GenerationLoading';
 import { findDuplicateReferenceNames, getSupportedImageMimeType, referenceNamePattern } from '@/features/image-generation/references';
 import { getWorkflowMediaUrl } from '@/lib/media-url';
 import { useVideoTask } from '@/features/video-generation/use-video-task';
@@ -127,6 +128,8 @@ export function WorkflowNodeCard({ id, data, selected }: NodeProps<WorkflowNode>
   const Icon = nodeIcons[data.kind];
   const isMaterial = data.kind === 'material';
   const isEmptyMaterial = isMaterial && !data.media;
+  const generatingPanorama = data.kind === 'panorama' && data.imageGenerationStatus === 'generating';
+  const generatingVideo = data.kind === 'video' && data.videoGenerationStatus === 'generating';
   const isWideNode = isMaterial || data.kind === 'image' || data.kind === 'panorama' || data.kind === 'draw' || data.kind === 'storyboard' || data.kind === 'motion' || data.kind === 'video';
   const storyboardFrames = data.kind === 'storyboard'
     ? [...(data.storyboardFrames ?? [])].sort((a, b) => a.row - b.row || a.column - b.column)
@@ -239,12 +242,12 @@ export function WorkflowNodeCard({ id, data, selected }: NodeProps<WorkflowNode>
             ) : data.kind === 'panorama' ? (
               <div className="relative">
                 {data.media?.kind === 'image' ? (
-                  <PanoramaViewer src={getWorkflowMediaUrl(data.media)} name={data.media.name} />
+                  <PanoramaViewer src={getWorkflowMediaUrl(data.media)} name={data.media.name} interactive={!generatingPanorama} />
                 ) : (
-                  <div className="flex aspect-video flex-col items-center justify-center gap-2 text-[#a7a7a7]"><Orbit size={23} strokeWidth={1.5} /><span className="text-[10px]">生成后可拖动环视</span></div>
+                  <div aria-hidden={generatingPanorama || undefined} className="flex aspect-video flex-col items-center justify-center gap-2 text-[#a7a7a7]"><Orbit size={23} strokeWidth={1.5} /><span className="text-[10px]">生成后可拖动环视</span></div>
                 )}
-                <span className="absolute left-2 top-2 rounded-[7px] border border-white/[.13] bg-black/75 px-2 py-1 text-[10px] font-medium text-white">{data.referenceName ? `@${data.referenceName}` : '2:1 全景'}</span>
-                {data.imageGenerationStatus === 'generating' ? <div className="absolute inset-0 flex items-center justify-center gap-2 bg-black/65 text-xs text-white"><LoaderCircle className="animate-spin" size={17} />正在生成全景</div> : null}
+                <span className="absolute left-2 top-2 z-20 rounded-[7px] border border-white/[.13] bg-black/75 px-2 py-1 text-[10px] font-medium text-white">{data.referenceName ? `@${data.referenceName}` : '2:1 全景'}</span>
+                {generatingPanorama ? <GenerationLoading kind="panorama" label="正在生成全景" /> : null}
                 {data.imageGenerationStatus === 'failed' ? <div className="absolute inset-x-2 bottom-2 rounded-md bg-black/75 px-2 py-1.5 text-[10px] text-red-200">生成失败：{data.imageError}</div> : null}
               </div>
             ) : data.kind === 'image' ? (
@@ -252,13 +255,13 @@ export function WorkflowNodeCard({ id, data, selected }: NodeProps<WorkflowNode>
             ) : data.kind === 'motion' ? <MotionCaptureNode id={id} data={data} /> : data.kind === 'video' ? (
               <>
                 <div className="relative" style={data.media?.kind === 'video' ? undefined : { aspectRatio: (data.videoConfig?.aspectRatio ?? '16:9').replace(':', ' / ') }}>
-                  <span className="absolute right-2 top-2 rounded-[7px] border border-white/[.13] bg-black/70 px-2.5 py-1.5 text-[10px] font-medium text-[#ededed]">video</span>
+                  <span className="absolute right-2 top-2 z-20 rounded-[7px] border border-white/[.13] bg-black/70 px-2.5 py-1.5 text-[10px] font-medium text-[#ededed]">video</span>
                   {data.media?.kind === 'video' ? (
-                    <video className="nowheel block h-auto w-full cursor-grab object-contain active:cursor-grabbing" src={data.media.url} controls preload="metadata" draggable={false} aria-label={data.media.name} onLoadedMetadata={saveMediaDuration} />
-                  ) : (
+                    <video inert={generatingVideo} className="nowheel block h-auto w-full cursor-grab object-contain active:cursor-grabbing" src={data.media.url} controls preload="metadata" draggable={false} aria-label={data.media.name} onLoadedMetadata={saveMediaDuration} />
+                  ) : !generatingVideo ? (
                     <div className="flex h-full flex-col items-center justify-center gap-2 text-[#a7a7a7]"><Video size={22} strokeWidth={1.5} /><span className="text-[10px]">生成结果预览</span></div>
-                  )}
-                  {data.videoGenerationStatus === 'generating' ? <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 bg-black/60 text-xs text-white"><LoaderCircle className="animate-spin" size={17} />{data.videoGenerationStage || '正在生成视频'}</div> : null}
+                  ) : null}
+                  {generatingVideo ? <GenerationLoading kind="video" label={data.videoGenerationStage || '正在生成视频'} /> : null}
                   {data.videoGenerationStatus === 'failed' ? <div className="absolute inset-x-2 bottom-2 rounded-md bg-black/75 px-2 py-1.5 text-[10px] text-red-200">生成失败：{data.videoError}</div> : null}
                 </div>
                 {data.body ? <p className="line-clamp-2 px-3 py-2 text-[11px] leading-[1.55] text-secondary">{data.body}</p> : null}

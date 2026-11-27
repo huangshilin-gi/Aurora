@@ -193,7 +193,7 @@ function PanoramaCanvas({
   );
 }
 
-export function PanoramaViewer({ src, name }: { src: string; name: string }) {
+export function PanoramaViewer({ src, name, interactive = true }: { src: string; name: string; interactive?: boolean }) {
   const [look, setLook] = useState<PanoramaLook>({ yaw: 0, pitch: 0, fov: 1.15 });
   const [isExpanded, setIsExpanded] = useState(false);
   const [hasPanoramaRatio, setHasPanoramaRatio] = useState<boolean | null>(null);
@@ -252,7 +252,7 @@ export function PanoramaViewer({ src, name }: { src: string; name: string }) {
 
   return (
     <>
-      <div className="relative aspect-video overflow-hidden">
+      <div inert={!interactive} className="relative aspect-video overflow-hidden">
         <PanoramaCanvas src={src} look={look} onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp} onWheel={handleWheel} onDoubleClick={handleDoubleClick} className="h-full w-full" />
         <div className="pointer-events-none absolute inset-x-2 top-2 flex items-start justify-between gap-2">
           <span className="rounded-[7px] border border-white/15 bg-black/60 px-2 py-1 text-[9px] text-white/85">拖动环视 · 滚轮缩放 · 双击重置</span>
@@ -260,7 +260,7 @@ export function PanoramaViewer({ src, name }: { src: string; name: string }) {
         </div>
         {hasPanoramaRatio === false ? <span className="pointer-events-none absolute bottom-2 left-2 rounded-[7px] border border-amber-100/20 bg-black/75 px-2 py-1 text-[9px] text-amber-100/90">非 2:1 全景比例，环视会变形</span> : null}
       </div>
-      {isExpanded ? createPortal(
+      {isExpanded && interactive ? createPortal(
         <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/95 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsExpanded(false); }}>
           <section className="flex max-h-full w-full max-w-[1440px] flex-col overflow-hidden rounded-[16px] border border-white/15 bg-[#101010] shadow-[0_24px_100px_rgba(0,0,0,.75)]" role="dialog" aria-modal="true" aria-label={`全景查看：${name}`}>
             <header className="flex h-12 shrink-0 items-center gap-3 border-b border-white/10 px-4">
