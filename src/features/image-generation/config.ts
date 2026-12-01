@@ -1,32 +1,30 @@
-import { getImageProvider } from './providers/registry';
+import type { ImageGenerationProvider } from './providers/image-generation-provider';
+import { imageProviders } from './providers/registry';
 import type { ImageProviderCredentials, PublicImageProviderConfig } from './types';
 
-export type ImageRuntimeConfig = ImageProviderCredentials & { provider: string };
-
-export function getImageRuntimeConfig(): ImageRuntimeConfig {
+export function getImageProviderCredentials(provider: ImageGenerationProvider): Omit<ImageProviderCredentials, 'model'> {
   return {
-    provider: process.env.IMAGE_PROVIDER?.trim() || 'openai',
-    model: process.env.IMAGE_MODEL?.trim() || 'gpt-image-2',
-    apiKey: process.env.IMAGE_API_KEY?.trim() || '',
-    ...(process.env.IMAGE_BASE_URL?.trim() ? { baseUrl: process.env.IMAGE_BASE_URL.trim() } : {}),
+    apiKey: process.env[provider.apiKeyEnv]?.trim() || '',
+    baseUrl: process.env[provider.baseUrlEnv]?.trim() || undefined,
   };
 }
 
 export function getPublicImageProviderConfig(): PublicImageProviderConfig {
-  const config = getImageRuntimeConfig();
-  const provider = getImageProvider(config.provider);
-  const models = provider ? [...provider.models] : [];
-  // 只将服务端已登记的模型暴露给界面，未知环境值回退到该 provider 的首个模型。
-  const configuredModel = models.some((model) => model.value === config.model)
-    ? config.model
-    : models[0]?.value ?? config.model;
+  const preferredId = process.env.IMAGE_PROVIDER?.trim() || 'openai';
+  const preferredProvider = imageProviders.find((provider) => provider.id === preferredId);
+  const configuredProviders = imageProviders.filter((provider) => getImageProviderCredentials(provider).apiKey);
+  const provider = configuredProviders.find(({ id }) => id === preferredId) ?? configuredProviders[0] ?? preferredProvider;
+  const visibleProviders = configuredProviders.length ? configuredProviders : provider ? [provider] : [];
+  const models = visibleProviders.flatMap(({ label, models }) => models.map((model) => ({ ...model, providerLabel: label })));
+  const preferredModel = process.env.IMAGE_MODEL?.trim();
+  const model = provider?.models.find(({ value }) => value === preferredModel) ?? provider?.models[0];
 
   return {
-    provider: config.provider,
-    providerLabel: provider?.label ?? config.provider,
-    model: configuredModel,
+    provider: provider?.id ?? preferredId,
+    providerLabel: provider?.label ?? preferredId,
+    model: model?.value ?? preferredModel ?? '',
     models,
-    apiKeyConfigured: Boolean(config.apiKey),
-    supported: Boolean(provider && models.length > 0),
+    apiKeyConfigured: configuredProviders.length > 0,
+    supported: models.length > 0,
   };
 }

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { Grid3X3 } from 'lucide-react';
+import { Iconfont } from '@/components/Iconfont';
 import { ViewportPortal, useReactFlow, useViewport } from '@xyflow/react';
 import type { WorkflowGroupBounds, WorkflowGroupData, WorkflowNode } from '@/lib/workflow-types';
 import { resizeWorkflowGroupBounds, type WorkflowGroupResizeHandle } from '@/lib/workflow-groups';
@@ -254,7 +254,7 @@ export function CanvasGroupsLayer({ groups, zoom, selectedGroupId, editingGroupI
                         color: '#f4f4f5', padding: '0 ' + 10 / zoom + 'px', fontSize: 13 / zoom,
                         boxShadow: '0 8px 22px rgba(0,0,0,.28)', cursor: 'pointer' }}
                     >
-                      <Grid3X3 aria-hidden="true" style={{ width: 16 / zoom, height: 16 / zoom, flexShrink: 0 }} />
+                      <Iconfont name="icon-bianzu" size={16 / zoom} />
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{group.name}</span>
                     </button>
                   )}

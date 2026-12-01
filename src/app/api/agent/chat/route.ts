@@ -8,6 +8,7 @@ import { getVideoModelProfile } from '@/features/video-generation/models';
 import { getPublicImageProviderConfig } from '@/features/image-generation/config';
 import { extractMentionedReferenceNames } from '@/features/image-generation/references';
 import { parseAgentGenerationSelection } from '@/features/agent/generation-settings';
+import { requirePointsUser } from '@/lib/points';
 
 export const runtime = 'nodejs';
 
@@ -30,6 +31,9 @@ function sendEvent(controller: ReadableStreamDefaultController<Uint8Array>, data
 }
 
 export async function POST(request: Request) {
+  const user = await requirePointsUser();
+  if (user instanceof Response) return user;
+
   let body: unknown;
   try {
     body = await request.json();

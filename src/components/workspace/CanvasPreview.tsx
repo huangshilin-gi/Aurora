@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { LayoutDashboard } from 'lucide-react';
+import { Iconfont } from '@/components/Iconfont';
 import type { WorkflowMediaAsset } from '@/lib/workflow-types';
 import { CanvasMediaSession } from '@/features/workspaces/canvas-repository';
 import type { CanvasPreviewMedia, CanvasSummary } from '@/features/workspaces/types';
@@ -84,7 +84,7 @@ export function CanvasPreview({ preview, previewMedia }: {
 
   if (!preview.nodes.length) return (
     <div className="flex h-full items-center justify-center gap-2 text-sm text-muted">
-      <LayoutDashboard size={18} aria-hidden="true" />空白画布
+      <Iconfont name="icon-huabu" size={18} />空白画布
     </div>
   );
 

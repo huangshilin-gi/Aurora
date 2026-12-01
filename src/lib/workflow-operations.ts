@@ -1,10 +1,10 @@
 import { createUniqueReferenceName } from '../features/image-generation/references';
-import type { WorkflowEdge, WorkflowNode, WorkflowNodeKind, WorkflowSnapshot } from './workflow-types';
+import type { WorkflowEdge, WorkflowGroupData, WorkflowNode, WorkflowNodeKind, WorkflowSnapshot } from './workflow-types';
 
 const columnGap = 120;
 const rowGap = 72;
 const fallbackSize: Record<WorkflowNodeKind, { width: number; height: number }> = {
-  prompt: { width: 320, height: 176 },
+  prompt: { width: 360, height: 220 },
   material: { width: 360, height: 220 },
   llm: { width: 320, height: 148 },
   image: { width: 360, height: 246 },
@@ -38,19 +38,68 @@ export function getWorkflowBounds(nodes: WorkflowNode[]) {
 /** 局部排版只计算区域内的连线，并保留区域原先的位置。 */
 export function arrangeWorkflowNodes(nodes: WorkflowNode[], edges: WorkflowEdge[], nodeIds?: readonly string[]): WorkflowNode[] {
   const selectedIds = nodeIds ? new Set(nodeIds) : null;
-  const targets = selectedIds ? nodes.filter((node) => selectedIds.has(node.id)) : nodes;
-  if (!targets.length) return nodes;
-  const targetIds = new Set(targets.map((node) => node.id));
-  const incoming = new Map(targets.map((node) => [node.id, 0]));
+  const selectedNodes = selectedIds ? nodes.filter((node) => selectedIds.has(node.id)) : nodes;
+  if (!selectedNodes.length) return nodes;
+
+  const includedGroups = new Set(selectedNodes.flatMap((node) => node.data.group ? [node.data.group.id] : []));
+  const targets = selectedIds
+    ? nodes.filter((node) => selectedIds.has(node.id) || (node.data.group && includedGroups.has(node.data.group.id)))
+    : nodes;
+
+  const items = new Map<string, { x: number; y: number; width: number; height: number; group?: WorkflowGroupData }>();
+  const itemIdsByNodeId = new Map<string, string>();
+  for (const node of targets) {
+    const group = node.data.group;
+    if (group) {
+      const itemId = `group:${group.id}`;
+      const size = getNodeSize(node);
+      const right = node.position.x + size.width;
+      const bottom = node.position.y + size.height;
+      const existing = items.get(itemId);
+      if (existing) {
+        const x = Math.min(existing.x, node.position.x);
+        const y = Math.min(existing.y, node.position.y);
+        existing.width = Math.max(existing.x + existing.width, right) - x;
+        existing.height = Math.max(existing.y + existing.height, bottom) - y;
+        existing.x = x;
+        existing.y = y;
+      } else {
+        const x = Math.min(group.bounds.x, node.position.x);
+        const y = Math.min(group.bounds.y, node.position.y);
+        items.set(itemId, {
+          x,
+          y,
+          width: Math.max(group.bounds.x + group.bounds.width, right) - x,
+          height: Math.max(group.bounds.y + group.bounds.height, bottom) - y,
+          group,
+        });
+      }
+      itemIdsByNodeId.set(node.id, itemId);
+      continue;
+    }
+
+    const itemId = `node:${node.id}`;
+    const size = getNodeSize(node);
+    items.set(itemId, { ...node.position, ...size });
+    itemIdsByNodeId.set(node.id, itemId);
+  }
+
+  const incoming = new Map([...items.keys()].map((id) => [id, 0]));
   const outgoing = new Map<string, string[]>();
+  const layoutEdges = new Set<string>();
   for (const edge of edges) {
-    if (!targetIds.has(edge.source) || !targetIds.has(edge.target)) continue;
-    incoming.set(edge.target, incoming.get(edge.target)! + 1);
-    outgoing.set(edge.source, [...(outgoing.get(edge.source) ?? []), edge.target]);
+    const source = itemIdsByNodeId.get(edge.source);
+    const target = itemIdsByNodeId.get(edge.target);
+    if (!source || !target || source === target) continue;
+    const key = `${source}\0${target}`;
+    if (layoutEdges.has(key)) continue;
+    layoutEdges.add(key);
+    incoming.set(target, incoming.get(target)! + 1);
+    outgoing.set(source, [...(outgoing.get(source) ?? []), target]);
   }
 
   const layers: string[][] = [];
-  let queue = targets.filter((node) => incoming.get(node.id) === 0).map((node) => node.id);
+  let queue = [...items.keys()].filter((id) => incoming.get(id) === 0);
   const placed = new Set<string>();
   while (queue.length) {
     const layer = queue;
@@ -65,24 +114,49 @@ export function arrangeWorkflowNodes(nodes: WorkflowNode[], edges: WorkflowEdge[
       }
     }
   }
-  const unplaced = targets.filter((node) => !placed.has(node.id)).map((node) => node.id);
+  const unplaced = [...items.keys()].filter((id) => !placed.has(id));
   if (unplaced.length) layers.push(unplaced);
 
-  const bounds = getWorkflowBounds(targets);
-  const sizes = new Map(targets.map((node) => [node.id, getNodeSize(node)]));
+  const itemValues = [...items.values()];
+  const bounds = {
+    x: Math.min(...itemValues.map((item) => item.x)),
+    y: Math.min(...itemValues.map((item) => item.y)),
+    width: Math.max(...itemValues.map((item) => item.x + item.width)) - Math.min(...itemValues.map((item) => item.x)),
+    height: Math.max(...itemValues.map((item) => item.y + item.height)) - Math.min(...itemValues.map((item) => item.y)),
+  };
   const positions = new Map<string, { x: number; y: number }>();
   const centerY = selectedIds ? bounds.y + bounds.height / 2 : 300;
   let x = selectedIds ? bounds.x : 120;
   for (const layer of layers) {
-    const totalHeight = layer.reduce((sum, id) => sum + sizes.get(id)!.height, 0) + (layer.length - 1) * rowGap;
+    const totalHeight = layer.reduce((sum, id) => sum + items.get(id)!.height, 0) + (layer.length - 1) * rowGap;
     let y = centerY - totalHeight / 2;
     for (const id of layer) {
       positions.set(id, { x, y });
-      y += sizes.get(id)!.height + rowGap;
+      y += items.get(id)!.height + rowGap;
     }
-    x += Math.max(...layer.map((id) => sizes.get(id)!.width)) + columnGap;
+    x += Math.max(...layer.map((id) => items.get(id)!.width)) + columnGap;
   }
-  return nodes.map((node) => positions.has(node.id) ? { ...node, position: positions.get(node.id)! } : node);
+
+  return nodes.map((node) => {
+    const itemId = itemIdsByNodeId.get(node.id);
+    const nextPosition = itemId ? positions.get(itemId) : undefined;
+    const item = itemId ? items.get(itemId) : undefined;
+    if (!itemId || !nextPosition || !item) return node;
+    if (!item.group) return { ...node, position: nextPosition };
+
+    const delta = { x: nextPosition.x - item.x, y: nextPosition.y - item.y };
+    return {
+      ...node,
+      position: { x: node.position.x + delta.x, y: node.position.y + delta.y },
+      data: {
+        ...node.data,
+        group: {
+          ...item.group,
+          bounds: { ...item.group.bounds, x: item.group.bounds.x + delta.x, y: item.group.bounds.y + delta.y },
+        },
+      },
+    };
+  });
 }
 
 function getReferenceName(node: WorkflowNode) {

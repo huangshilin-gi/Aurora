@@ -4,6 +4,8 @@ import { getVideoModelProfile } from '@/features/video-generation/models';
 import { VideoGenerationServiceError, createVideoTask } from '@/features/video-generation/service';
 import type { CreateVideoInput, VideoReferenceFile } from '@/features/video-generation/types';
 import type { VideoAspectRatio, VideoResolution } from '@/lib/workflow-types';
+import { getVideoPointsCost } from '@/features/points/pricing';
+import { refundPoints, requirePointsUser, reserveGenerationPoints } from '@/lib/points';
 import { isTosPublicObjectUrl, isTosStorageConfigured, TosStorageError, uploadToTos, type TosMediaKind } from '@/lib/tos-storage';
 
 export const runtime = 'nodejs';
@@ -159,6 +161,8 @@ async function parseInput(formData: FormData): Promise<CreateVideoInput | null> 
 }
 
 export async function POST(request: Request) {
+  const user = await requirePointsUser();
+  if (user instanceof Response) return user;
   if (!isTosStorageConfigured()) {
     return Response.json({ error: '请在 .env.local 配置 TOS_ACCESS_KEY 和 TOS_SECRET_KEY，视频引用素材需要先上传到 TOS。' }, { status: 503 });
   }
@@ -166,12 +170,13 @@ export async function POST(request: Request) {
   if (!runtimeConfig.baseUrl) return Response.json({ error: '请在 .env.local 配置中转服务提供的 HTTPS VIDEO_BASE_URL。' }, { status: 503 });
   if (!runtimeConfig.model) return Response.json({ error: '请在 .env.local 配置 VIDEO_MODEL。' }, { status: 503 });
   if (!runtimeConfig.apiKey) return Response.json({ error: '请在 .env.local 配置 VIDEO_API_KEY。' }, { status: 503 });
+  const cost = getVideoPointsCost(runtimeConfig.model);
+  if (cost === undefined) return Response.json({ error: '当前视频模型暂无积分定价。' }, { status: 400 });
 
   const contentLength = Number(request.headers.get('content-length') ?? 0);
   if (contentLength > maxTotalReferenceBytes + 2 * 1024 * 1024) {
     return Response.json({ error: '连接素材总大小不能超过 200 MB。' }, { status: 413 });
   }
-
   let formData: FormData;
   try {
     formData = await request.formData();
@@ -187,11 +192,15 @@ export async function POST(request: Request) {
     return Response.json({ error: error instanceof Error ? error.message : '连接素材无效，请检查格式和大小。' }, { status: 400 });
   }
   if (!input) return Response.json({ error: '提示词、引用素材或视频参数无效，请检查后重试。' }, { status: 400 });
+  const reservationError = await reserveGenerationPoints(user.id, cost);
+  if (reservationError) return reservationError;
 
   try {
     const task = await createVideoTask(input);
+    if (task.status === 'failed') await refundPoints(user.id, cost);
     return Response.json({ task: { id: task.id, status: task.status, videoUrl: task.videoUrl, error: task.error } });
   } catch (error) {
+    await refundPoints(user.id, cost);
     if (error instanceof TosStorageError) return Response.json({ error: error.message }, { status: error.status });
     if (error instanceof VideoGenerationServiceError) return Response.json({ error: error.message }, { status: error.status });
     return Response.json({ error: '视频生成任务创建失败，请稍后重试。' }, { status: 500 });

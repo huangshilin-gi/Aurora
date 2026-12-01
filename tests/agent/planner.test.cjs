@@ -27,7 +27,7 @@ function configureModel(t, provider = 'openai', strict = 'true', baseUrl = 'http
 }
 
 test('real LangChain schema output supports workflows, chat and clarification; invalid output never reaches the canvas', async (t) => {
-  const plan = { title: '小狗合成', summary: '我会连接两张素材并设置 2K 方形图片，等待你确认生成。', prompt: '以 @image1 为背景，@image2 小狗坐在中央仰望天空。', referenceNames: ['image1', 'image2'], aspectRatio: '1:1', size: '2K', model: 'gpt-image-2', count: 1 };
+  const plan = { title: '小狗合成', summary: '我会连接两张素材并设置 2K 方形图片，提交后自动生成。', prompt: '以 @image1 为背景，@image2 小狗坐在中央仰望天空。', referenceNames: ['image1', 'image2'], aspectRatio: '1:1', size: '2K', model: 'gpt-image-2', count: 1 };
   const envelope = { kind: 'image_workflow', message: null, plan };
   const images = [{ referenceName: 'image1', fileName: 'background.png' }, { referenceName: 'image2', fileName: 'dog.png' }];
   const calls = [];
@@ -164,7 +164,7 @@ test('compatible DeepSeek adapter still forces and validates the schema when nat
 test('DeepSeek through the OpenAI-compatible endpoint can plan the cat edit without explicit size or quality', async (t) => {
   configureModel(t, 'openai', 'false', 'https://api.deepseek.com');
   const text = '@images 给这个猫咪加一双墨镜，然后猫咪邪魅一笑；';
-  const plan = { title: '猫咪戴墨镜', summary: '连接猫咪素材并设置默认 2K、16:9，等待确认生成。', prompt: text, referenceNames: ['images'], aspectRatio: '16:9', size: '2K', model: 'gpt-image-2', count: 1 };
+  const plan = { title: '猫咪戴墨镜', summary: '连接猫咪素材并设置默认 2K、16:9，提交后自动生成。', prompt: text, referenceNames: ['images'], aspectRatio: '16:9', size: '2K', model: 'gpt-image-2', count: 1 };
   let rejectParameters = false;
   let calls = 0;
   t.mock.method(console, 'error', () => {});
@@ -205,7 +205,7 @@ test('video planner route validates the video schema, includes model defaults, a
   const previous = Object.fromEntries(Object.keys(videoSettings).map((key) => [key, process.env[key]]));
   Object.assign(process.env, videoSettings);
   t.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
-  const plan = { kind: 'video', title: '动作复刻', summary: '连接参考视频、深度捕捉与视频节点，等待立即生成。', prompt: '保留 @video1 的人物动作，人物改为白衣女孩，背景为海边。', referenceNames: ['video1'], useDepth: true, sourceVideoName: 'video1', model: 'minimax-h3', resolution: '768p', aspectRatio: '16:9', duration: 15 };
+  const plan = { kind: 'video', title: '动作复刻', summary: '连接参考视频，提交后自动执行深度捕捉和视频生成。', prompt: '保留 @video1 的人物动作，人物改为白衣女孩，背景为海边。', referenceNames: ['video1'], useDepth: true, sourceVideoName: 'video1', model: 'minimax-h3', resolution: '768p', aspectRatio: '16:9', duration: 15 };
   const calls = [];
   t.mock.method(global, 'fetch', async (input, options) => {
     const url = input instanceof Request ? input.url : String(input);
@@ -240,8 +240,8 @@ test('the selected panel specifications override prompt and model values before 
   t.mock.method(console, 'error', () => {});
   const imageSelection = { kind: 'image', model: 'gpt-image-2', aspectRatio: '9:16', size: '2K', count: 3 };
   const videoSelection = { kind: 'video', model: 'minimax-h3', aspectRatio: '9:16', resolution: '768p', duration: 10 };
-  const imagePlan = { title: '海边小狗', summary: '准备图片流程，等待立即生成。', prompt: '海边的小狗，真实质感。', referenceNames: [], model: 'wrong-model-from-text', aspectRatio: '100:1', size: '8K', count: 100 };
-  const videoPlan = { kind: 'video', title: '海边小狗', summary: '准备视频流程，等待立即生成。', prompt: '小狗在海边奔跑。', referenceNames: [], model: 'wrong-model-from-text', aspectRatio: '100:1', resolution: '8K', duration: 100, useDepth: false, sourceVideoName: null };
+  const imagePlan = { title: '海边小狗', summary: '准备图片流程并自动生成。', prompt: '海边的小狗，真实质感。', referenceNames: [], model: 'wrong-model-from-text', aspectRatio: '100:1', size: '8K', count: 100 };
+  const videoPlan = { kind: 'video', title: '海边小狗', summary: '准备视频流程并自动生成。', prompt: '小狗在海边奔跑。', referenceNames: [], model: 'wrong-model-from-text', aspectRatio: '100:1', resolution: '8K', duration: 100, useDepth: false, sourceVideoName: null };
   let envelope = { kind: 'image_workflow', message: null, plan: imagePlan };
   const requests = [];
   t.mock.method(global, 'fetch', async (input, options) => {

@@ -22,7 +22,7 @@ export const imagePlanSchema = {
   required: ['title', 'summary', 'prompt', 'referenceNames', 'aspectRatio', 'size', 'model', 'count'],
   properties: {
     title: { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S', description: '简短的方案名称' },
-    summary: { type: 'string', minLength: 1, maxLength: 2000, pattern: '\\S', description: '用中文解释将如何连接素材、填写提示词和设置参数，然后等待用户确认。不要声称已完成生图' },
+    summary: { type: 'string', minLength: 1, maxLength: 2000, pattern: '\\S', description: '用中文简要说明如何连接素材、填写提示词和设置参数，并说明方案提交后会自动生成。不要声称生成已完成' },
     prompt: { type: 'string', minLength: 1, maxLength: 12_000, pattern: '\\S', description: '生图节点的完整提示词。保留用户的主体、背景、动作与构图要求；修改需合并上一版提示词。@引用必须使用给定素材名' },
     referenceNames: { type: 'array', items: { type: 'string', pattern: referenceNamePattern.source }, maxItems: 16, description: '提示词中所有唯一@引用，按首次出现顺序排列；保留用户本轮全部显式引用' },
     aspectRatio: { type: 'string', enum: imagePlanAspectRatios },

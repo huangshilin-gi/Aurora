@@ -19,6 +19,7 @@ function load(file) {
 
 const { createWorkflowGroup, getNextWorkflowGroupName, moveWorkflowGroup, renameWorkflowGroup, resizeWorkflowGroup, resizeWorkflowGroupBounds, syncWorkflowGroupMembership, ungroupWorkflow } =
   load(path.join(root, 'src/lib/workflow-groups.ts'));
+const { arrangeWorkflowNodes } = load(path.join(root, 'src/lib/workflow-operations.ts'));
 const node = (id, x, y) => ({ id, position: { x, y }, width: 120, height: 80, data: { kind: 'image', title: id, body: '', accent: '' } });
 
 test('groups can be named, resized proportionally, and ungrouped without moving nodes', () => {
@@ -67,4 +68,58 @@ test('moving a group moves every member with its container bounds', () => {
   assert.deepEqual(moved[1].position, { x: 380, y: -15 });
   assert.deepEqual(moved[2].position, { x: 900, y: 30 });
   assert.deepEqual(moved[0].data.group.bounds, { ...created.group.bounds, x: created.group.bounds.x + 120, y: created.group.bounds.y - 45 });
+});
+
+test('arranging a workflow treats each group as one connected layout item', () => {
+  const created = createWorkflowGroup([
+    node('start', 700, 500),
+    node('first', 120, 70),
+    node('second', 430, 200),
+    node('end', 50, 850),
+  ], ['first', 'second']);
+  assert.ok(created);
+  const edges = [
+    { id: 'start-first', source: 'start', target: 'first' },
+    { id: 'first-second', source: 'first', target: 'second' },
+    { id: 'second-end', source: 'second', target: 'end' },
+  ];
+  const previous = new Map(created.nodes.map((item) => [item.id, item.position]));
+  const previousGroupBounds = created.group.bounds;
+  const arranged = arrangeWorkflowNodes(created.nodes, edges);
+  const first = arranged.find((item) => item.id === 'first');
+  const second = arranged.find((item) => item.id === 'second');
+  const start = arranged.find((item) => item.id === 'start');
+  const end = arranged.find((item) => item.id === 'end');
+
+  const firstDelta = { x: first.position.x - previous.get('first').x, y: first.position.y - previous.get('first').y };
+  const secondDelta = { x: second.position.x - previous.get('second').x, y: second.position.y - previous.get('second').y };
+  assert.deepEqual(secondDelta, firstDelta);
+  assert.deepEqual({
+    x: second.position.x - first.position.x,
+    y: second.position.y - first.position.y,
+  }, {
+    x: previous.get('second').x - previous.get('first').x,
+    y: previous.get('second').y - previous.get('first').y,
+  });
+  assert.equal(first.data.group.bounds.width, previousGroupBounds.width);
+  assert.equal(first.data.group.bounds.height, previousGroupBounds.height);
+  assert.ok(start.position.x < first.data.group.bounds.x);
+  assert.ok(first.data.group.bounds.x + first.data.group.bounds.width < end.position.x);
+});
+
+test('arranging a selected group member moves its full group without touching outside nodes', () => {
+  const created = createWorkflowGroup([
+    node('first', 40, 60),
+    node('second', 260, 100),
+    node('outside', 900, 300),
+  ], ['first', 'second']);
+  assert.ok(created);
+  const previous = new Map(created.nodes.map((item) => [item.id, item.position]));
+  const arranged = arrangeWorkflowNodes(created.nodes, [], ['first']);
+  const first = arranged.find((item) => item.id === 'first');
+  const second = arranged.find((item) => item.id === 'second');
+  const groupDelta = { x: first.position.x - previous.get('first').x, y: first.position.y - previous.get('first').y };
+
+  assert.deepEqual({ x: second.position.x - previous.get('second').x, y: second.position.y - previous.get('second').y }, groupDelta);
+  assert.deepEqual(arranged.find((item) => item.id === 'outside').position, previous.get('outside'));
 });

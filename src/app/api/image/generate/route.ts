@@ -2,7 +2,9 @@ import { ImageGenerationServiceError, generateImage } from '@/features/image-gen
 import { extractMentionedReferenceNames, referenceNamePattern } from '@/features/image-generation/references';
 import type { GenerateImageInput } from '@/features/image-generation/types';
 import { isImageCount } from '@/features/image-generation/count';
-import { isPromptSkillPreset } from '@/features/image-generation/presets';
+import { getFixedImagePresetAspectRatio, isPromptSkillPreset } from '@/features/image-generation/presets';
+import { getImagePointsCost } from '@/features/points/pricing';
+import { refundPoints, requirePointsUser, reserveGenerationPoints } from '@/lib/points';
 import { downloadFromTos, isTosStorageConfigured, TosStorageError, uploadToTos } from '@/lib/tos-storage';
 
 export const runtime = 'nodejs';
@@ -46,11 +48,12 @@ async function parseInput(formData: FormData): Promise<GenerateImageInput | null
   const imagePresetId = imagePresetValue === null || imagePresetValue === '' ? undefined
     : typeof imagePresetValue === 'string' && isPromptSkillPreset(imagePresetValue) ? imagePresetValue : null;
   if (imagePresetId === null) return null;
-  const prompt = promptValue.trim();
+  const prompt = imagePresetId ? promptValue.replaceAll('\r\n', '\n') : promptValue.trim();
   if ((!prompt && !imagePresetId) || prompt.length > maxPromptLength || modelValue.length > 120) return null;
   if (isPromptSkillPreset(imagePresetId) && extractMentionedReferenceNames(prompt).length === 0) return null;
   if (!aspectRatios.includes(aspectRatioValue as (typeof aspectRatios)[number])) return null;
-  if (isPromptSkillPreset(imagePresetId) && aspectRatioValue !== '16:9') return null;
+  const fixedAspectRatio = getFixedImagePresetAspectRatio(imagePresetId);
+  if (fixedAspectRatio && aspectRatioValue !== fixedAspectRatio) return null;
   if (!sizes.includes(sizeValue as (typeof sizes)[number])) return null;
 
   const referenceNames = parseReferenceNames(formData.get('referenceNames'));
@@ -131,6 +134,8 @@ function matchesImageSignature(bytes: Uint8Array, mimeType: string): boolean {
 }
 
 export async function POST(request: Request) {
+  const user = await requirePointsUser();
+  if (user instanceof Response) return user;
   if (!isTosStorageConfigured()) {
     return Response.json({ error: '请先在 .env.local 配置 TOS_ACCESS_KEY 和 TOS_SECRET_KEY，生成结果需要保存到火山 TOS。' }, { status: 503 });
   }
@@ -138,7 +143,6 @@ export async function POST(request: Request) {
   if (contentLength > maxTotalImageBytes + 2 * 1024 * 1024) {
     return Response.json({ error: '引用图片总大小不能超过 50 MB。' }, { status: 413 });
   }
-
   let formData: FormData;
   try {
     formData = await request.formData();
@@ -157,6 +161,10 @@ export async function POST(request: Request) {
     return Response.json({ error: '引用图片仅支持 PNG、JPEG 或 WebP，单张不超过 20 MB。' }, { status: 400 });
   }
   if (!input) return Response.json({ error: '提示词、引用名称、图片文件或图像参数无效，请检查后重试。' }, { status: 400 });
+  const cost = getImagePointsCost(input.model, input.count);
+  if (cost === undefined) return Response.json({ error: '该图像模型暂无积分定价。' }, { status: 400 });
+  const reservationError = await reserveGenerationPoints(user.id, cost);
+  if (reservationError) return reservationError;
 
   try {
     const generated = await generateImage(input);
@@ -170,9 +178,13 @@ export async function POST(request: Request) {
       });
       return { name, mimeType: image.mimeType, url: stored.url };
     }));
+    if (images.length < input.count) {
+      await refundPoints(user.id, cost - getImagePointsCost(input.model, images.length)!);
+    }
     // Keep the first-result field for single-image callers such as panorama generation.
     return Response.json({ image: images[0], images });
   } catch (error) {
+    await refundPoints(user.id, cost);
     if (error instanceof TosStorageError) return Response.json({ error: error.message }, { status: error.status });
     if (error instanceof ImageGenerationServiceError) {
       if (error.status >= 500) console.error('[image] 图像生成服务不可用', { status: error.status });

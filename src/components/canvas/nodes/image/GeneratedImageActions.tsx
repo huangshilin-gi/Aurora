@@ -2,13 +2,12 @@
 
 import { Download, Expand, LoaderCircle, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { captureDialogTrigger, ElasticDialog, type DialogTrigger } from '@/components/ElasticDialog';
 import { getWorkflowMediaUrl } from '@/lib/media-url';
 import type { WorkflowMediaAsset } from '@/lib/workflow-types';
 
-export function GeneratedImageActions({ media, images, title = '生成图片', selected }: { media: WorkflowMediaAsset; images?: WorkflowMediaAsset[]; title?: string; selected: boolean }) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+export function GeneratedImageActions({ id, media, images, title = '生成图片', selected }: { id: string; media: WorkflowMediaAsset; images?: WorkflowMediaAsset[]; title?: string; selected: boolean }) {
+  const [previewTrigger, setPreviewTrigger] = useState<DialogTrigger | null>(null);
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState('');
   const downloadOperation = useRef<AbortController | null>(null);
@@ -39,15 +38,6 @@ export function GeneratedImageActions({ media, images, title = '生成图片', s
     }
   };
 
-  // 使用原生 dialog 的模态焦点管理，并将预览放在 body 顶层，避免被画布缩放或裁切。
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (isPreviewOpen && dialog && !dialog.open) dialog.showModal();
-    return () => {
-      if (dialog?.open) dialog.close();
-    };
-  }, [isPreviewOpen]);
-
   return (
     <>
       <div
@@ -63,11 +53,12 @@ export function GeneratedImageActions({ media, images, title = '生成图片', s
         >
           {isDownloading ? <LoaderCircle className="animate-spin" size={16} aria-hidden="true" /> : <Download size={16} aria-hidden="true" />}
         </button>
-        {downloadError && !isPreviewOpen ? <p role="alert" className="nodrag nopan absolute right-0 top-10 z-50 w-60 rounded-[9px] border border-line-strong bg-panel px-3 py-2 text-[11px] leading-relaxed text-danger">{downloadError}</p> : null}
+        {downloadError && !previewTrigger ? <p role="alert" className="nodrag nopan absolute right-0 top-10 z-50 w-60 rounded-[9px] border border-line-strong bg-panel px-3 py-2 text-[11px] leading-relaxed text-danger">{downloadError}</p> : null}
         <button
           type="button"
+          data-canvas-preview-button={id}
           className="nodrag nopan grid h-8 w-8 place-items-center rounded-[9px] border border-white/25 bg-black text-white transition-colors hover:bg-white/10 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-          onClick={() => setIsPreviewOpen(true)}
+          onClick={(event) => setPreviewTrigger(captureDialogTrigger(event.currentTarget))}
           aria-label="放大查看生成的图片"
           title="放大查看"
         >
@@ -75,43 +66,41 @@ export function GeneratedImageActions({ media, images, title = '生成图片', s
         </button>
       </div>
 
-      {isPreviewOpen ? createPortal(
-        <dialog
-          ref={dialogRef}
-          className="fixed inset-0 m-auto h-[min(92vh,1000px)] w-[min(94vw,1440px)] max-w-none overflow-hidden rounded-[18px] border border-white/20 bg-[#101010] p-0 text-white shadow-[0_24px_100px_rgba(0,0,0,.7)] backdrop:bg-black/85"
-          aria-label={`图片预览：${media.name}`}
-          onClose={() => setIsPreviewOpen(false)}
-        >
-          <div className="flex h-full min-h-0 flex-col">
-            <div className="flex min-h-14 items-center gap-3 border-b border-white/10 px-4">
-              <span className="min-w-0 flex-1 truncate text-xs text-[#e7e9eb]" title={media.name}>{media.name}</span>
-              <button
-                type="button"
-                className="grid h-9 w-9 place-items-center rounded-[10px] border border-white/25 bg-black text-white transition-colors hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:cursor-wait"
-                onClick={() => void download()} disabled={isDownloading} aria-busy={isDownloading}
-                aria-label={isDownloading ? '正在准备图片下载' : downloadLabel}
-                title={allImages.length > 1 ? `下载全部 ${allImages.length} 张图片（ZIP）` : '下载图片'}
-              >
-                {isDownloading ? <LoaderCircle className="animate-spin" size={17} aria-hidden="true" /> : <Download size={17} aria-hidden="true" />}
-              </button>
-              <button
-                type="button"
-                className="grid h-9 w-9 place-items-center rounded-[10px] border border-white/25 bg-black text-white transition-colors hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-                onClick={() => dialogRef.current?.close()}
-                aria-label="关闭图片预览"
-                title="关闭预览"
-              >
-                <X size={17} aria-hidden="true" />
-              </button>
-            </div>
-            {downloadError ? <p role="alert" className="px-4 py-2 text-xs text-danger">{downloadError}</p> : null}
-            <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-black/50 p-4">
-              <img className="max-h-full max-w-full object-contain" src={getWorkflowMediaUrl(media)} alt={media.name} />
-            </div>
+      <ElasticDialog
+        trigger={previewTrigger}
+        className="h-[min(92dvh,1000px)] w-[min(94vw,1440px)] max-w-none overflow-hidden rounded-[18px] border border-white/20 bg-[#101010] p-0 text-white shadow-[0_24px_100px_rgba(0,0,0,.7)]"
+        aria-label={`图片预览：${media.name}`}
+        backdrop="image"
+        onDismiss={() => setPreviewTrigger(null)}
+      >
+        <div className="flex h-full min-h-0 flex-col">
+          <div className="flex min-h-14 items-center gap-3 border-b border-white/10 px-4">
+            <span className="min-w-0 flex-1 truncate text-xs text-[#e7e9eb]" title={media.name}>{media.name}</span>
+            <button
+              type="button"
+              className="grid h-9 w-9 place-items-center rounded-[10px] border border-white/25 bg-black text-white transition-colors hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:cursor-wait"
+              onClick={() => void download()} disabled={isDownloading} aria-busy={isDownloading}
+              aria-label={isDownloading ? '正在准备图片下载' : downloadLabel}
+              title={allImages.length > 1 ? `下载全部 ${allImages.length} 张图片（ZIP）` : '下载图片'}
+            >
+              {isDownloading ? <LoaderCircle className="animate-spin" size={17} aria-hidden="true" /> : <Download size={17} aria-hidden="true" />}
+            </button>
+            <button
+              type="button"
+              className="grid h-9 w-9 place-items-center rounded-[10px] border border-white/25 bg-black text-white transition-colors hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              data-dialog-focus onClick={() => setPreviewTrigger(null)}
+              aria-label="关闭图片预览"
+              title="关闭预览"
+            >
+              <X size={17} aria-hidden="true" />
+            </button>
           </div>
-        </dialog>,
-        document.body,
-      ) : null}
+          {downloadError ? <p role="alert" className="px-4 py-2 text-xs text-danger">{downloadError}</p> : null}
+          <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-black/50 p-4">
+            <img className="max-h-full max-w-full object-contain" src={getWorkflowMediaUrl(media)} alt={media.name} />
+          </div>
+        </div>
+      </ElasticDialog>
     </>
   );
 }

@@ -4,8 +4,10 @@ import { getWorkflowMediaUrl } from '@/lib/media-url';
 import { createUniqueReferenceName, extractMentionedReferenceNames, getSupportedImageMimeType, referenceNamePattern } from './references';
 import { isImageCount } from './count';
 import { getUploadedReferenceNodes, withUploadedReferenceMentions } from '@/features/node-references/references';
-import { getImagePresetLabel, getPresetReferencePrompt, isPromptSkillPreset, withImagePresetTag } from './presets';
+import { getFixedImagePresetAspectRatio, getImagePresetLabel, getPresetReferencePrompt, isPromptSkillPreset, withImagePresetTag } from './presets';
 import { distributeImageBatchResults } from './batch-results';
+import { resizeWorkflowGroup } from '@/lib/workflow-groups';
+import { fetchWithPointsUpdate } from '@/features/points/balance';
 
 export type ImageReferenceCandidate = {
   nodeId: string;
@@ -88,6 +90,33 @@ type ImageGenerationFlow = {
 
 const activeGenerations = new Set<string>();
 
+function placeImageBatch(flow: ImageGenerationFlow, batch: NonNullable<ReturnType<typeof distributeImageBatchResults>>): boolean {
+  if (!flow.setNodes || !flow.addEdges) return false;
+  const { firstNode, addedNodes, addedEdges, group } = batch;
+  flow.setNodes((items) => {
+    if (!items.some((item) => item.id === firstNode.id)) return items;
+    const updated = resizeWorkflowGroup(items, group.id, group.bounds);
+    return [...updated.map((item) => item.id === firstNode.id ? { ...item, selected: false, data: firstNode.data } : item), ...addedNodes];
+  });
+  flow.addEdges(addedEdges);
+  if (flow.fitView) requestAnimationFrame(() => {
+    void flow.fitView!({ nodes: [firstNode, ...addedNodes], padding: 0.22, duration: 360 });
+  });
+  return true;
+}
+
+export function prepareMissingImageNodes(id: string, flow: ImageGenerationFlow): void {
+  const nodes = flow.getNodes();
+  const node = nodes.find((item) => item.id === id && item.data.kind === 'image');
+  const { generatedImages, imageConfig } = node?.data ?? {};
+  if (!node || activeGenerations.has(id) || node.data.imageGenerationStatus !== 'succeeded'
+    || !generatedImages?.length || !imageConfig || !isImageCount(imageConfig.count) || generatedImages.length >= imageConfig.count) return;
+  const batch = distributeImageBatchResults(id, generatedImages, nodes, flow.getEdges(), {
+    ...node.data, imageConfig, generatedAt: node.data.generatedAt ?? Date.now(),
+  });
+  if (batch) placeImageBatch(flow, batch);
+}
+
 /** Both the node toolbar and Agent call this runner; nothing calls it merely by creating a node. */
 export async function runImageNodeGeneration(id: string, flow: ImageGenerationFlow, options: {
   config?: ImageNodeConfig;
@@ -99,7 +128,7 @@ export async function runImageNodeGeneration(id: string, flow: ImageGenerationFl
   const requestedConfig = options.config ?? getImageNodeConfig(node, flow.getNodes(), flow.getEdges());
   const usesPromptSkill = isPromptSkillPreset(node.data.imagePresetId);
   const config = { ...defaultImageNodeConfig, ...requestedConfig,
-    aspectRatio: usesPromptSkill ? '16:9' as const : requestedConfig.aspectRatio,
+    aspectRatio: getFixedImagePresetAspectRatio(node.data.imagePresetId) ?? requestedConfig.aspectRatio,
     prompt: withImagePresetTag(requestedConfig.prompt, node.data.imagePresetId) };
   if (!config.prompt.trim() || config.prompt.length > 32_000) throw new Error('提示词不能为空，且不能超过 32,000 个字符。');
   if (!isImageCount(config.count)) throw new Error('生成张数必须是 1–10 之间的整数。');
@@ -122,7 +151,7 @@ export async function runImageNodeGeneration(id: string, flow: ImageGenerationFl
     if (!provider.supported || !provider.apiKeyConfigured) throw new Error('图片服务尚未配置，请检查图片 API 设置。');
     if (!provider.models.some((model) => model.value === config.model)) throw new Error('所选图片模型不可用，请在节点中重新选择。');
     const form = new FormData();
-    form.set('prompt', generationPrompt.trim());
+    form.set('prompt', usesPromptSkill ? generationPrompt : generationPrompt.trim());
     if (usesPromptSkill && imagePresetId) form.set('imagePresetId', imagePresetId);
     form.set('aspectRatio', config.aspectRatio);
     form.set('size', config.size);
@@ -141,7 +170,7 @@ export async function runImageNodeGeneration(id: string, flow: ImageGenerationFl
     form.set('referenceUrls', JSON.stringify(uploads.map((upload) => upload.remoteUrl ?? null)));
     uploads.forEach((upload) => { if (upload.blob) form.append('images', upload.blob, upload.ref.fileName); });
     await options.beforeSubmit?.();
-    const response = await fetch('/api/image/generate', { method: 'POST', body: form });
+    const response = await fetchWithPointsUpdate('/api/image/generate', { method: 'POST', body: form });
     type ImageResult = { name: string; mimeType: string; url: string };
     const result = await response.json() as { image?: ImageResult; images?: ImageResult[]; error?: string };
     const returned = result.images ?? (result.image ? [result.image] : []);
@@ -151,7 +180,7 @@ export async function runImageNodeGeneration(id: string, flow: ImageGenerationFl
     const currentNodes = flow.getNodes();
     const currentNode = currentNodes.find((item) => item.id === id);
     const generatedAt = Date.now();
-    if (!node.data.media && config.count > 1 && generatedImages.length > 1 && flow.setNodes && flow.addEdges) {
+    if (config.count > 1 && flow.setNodes && flow.addEdges) {
       const batch = distributeImageBatchResults(id, generatedImages, currentNodes, flow.getEdges(), {
         title: currentNode?.data.title ?? node.data.title,
         body: config.prompt,
@@ -162,17 +191,7 @@ export async function runImageNodeGeneration(id: string, flow: ImageGenerationFl
         referenceName: currentNode?.data.referenceName,
         generatedAt,
       });
-      if (batch) {
-        flow.setNodes((items) => items.some((item) => item.id === id) ? [
-          ...items.map((item) => item.id === id ? { ...item, selected: false, data: batch.firstNode.data } : item),
-          ...batch.addedNodes,
-        ] : items);
-        flow.addEdges(batch.addedEdges);
-        if (flow.fitView) requestAnimationFrame(() => {
-          void flow.fitView!({ nodes: [batch.firstNode, ...batch.addedNodes], padding: 0.22, duration: 360 });
-        });
-        return generatedImages;
-      }
+      if (batch && placeImageBatch(flow, batch)) return generatedImages;
     }
     const existingNames = currentNodes.flatMap((item) => [item.id !== id ? item.data.referenceName ?? '' : '',
       ...(item.data.referenceAssets ?? []).map((asset) => asset.referenceName),

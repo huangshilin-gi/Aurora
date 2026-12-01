@@ -4,7 +4,7 @@ const path = require('node:path');
 const test = require('node:test');
 const ts = require('typescript');
 
-function loadRepository(indexedDB, session = { account: 'admin' }) {
+function loadRepository(indexedDB, session = { account: 'person@example.com' }) {
   const window = new EventTarget();
   window.localStorage = { getItem: (key) => key === 'aurora:account' ? session.account : null };
   function loadTypeScript(file) {
@@ -97,7 +97,7 @@ function memoryDatabase(canvases, summaries) {
   };
 }
 
-test('admin claims legacy canvases in place, while signed-out access and other owners stay blocked', async () => {
+test('the first authenticated account claims legacy canvases, while signed-out access and other owners stay blocked', async () => {
   const legacy = {
     id: 'legacy', title: '已有画布', createdAt: 1, updatedAt: 2,
     nodes: [], edges: [], messages: [], viewport: { x: 20, y: 30, zoom: 1 },
@@ -117,9 +117,12 @@ test('admin claims legacy canvases in place, while signed-out access and other o
   await assert.rejects(repository.createCanvas(), { name: 'WorkspaceAuthenticationError' });
   await assert.rejects(repository.loadCanvas(legacy.id, media), { name: 'WorkspaceAuthenticationError' });
 
-  session.account = 'admin';
-  await Promise.all([repository.claimLegacyCanvasesForAdmin(), repository.claimLegacyCanvasesForAdmin()]);
-  assert.deepEqual((await repository.listCanvases()).map(({ id, ownerId }) => [id, ownerId]), [[legacy.id, 'admin']]);
+  session.account = 'person@example.com';
+  await Promise.all([
+    repository.claimLegacyCanvasesForAccount(session.account),
+    repository.claimLegacyCanvasesForAccount(session.account),
+  ]);
+  assert.deepEqual((await repository.listCanvases()).map(({ id, ownerId }) => [id, ownerId]), [[legacy.id, 'person@example.com']]);
   const restored = await repository.loadCanvas(legacy.id, media);
   assert.equal(restored.agentPrompt, legacy.agentPrompt);
   assert.deepEqual(restored.viewport, legacy.viewport);
@@ -135,7 +138,7 @@ test('admin claims legacy canvases in place, while signed-out access and other o
   await assert.rejects(repository.duplicateCanvas(legacy.id), { name: 'WorkspaceAuthenticationError' });
   await assert.rejects(repository.deleteCanvas(legacy.id), { name: 'WorkspaceAuthenticationError' });
 
-  session.account = 'admin';
+  session.account = 'person@example.com';
   const reopened = loadRepository(indexedDB, session);
   const reopenedMedia = new reopened.CanvasMediaSession();
   assert.equal((await reopened.loadCanvas(created.id, reopenedMedia)).agentPrompt, '来自首页的草稿');
@@ -185,7 +188,7 @@ test('workbench summaries use the latest generated history image or video', asyn
   const videoNode = { id: 'video', type: 'workflow', position: { x: 0, y: 0 }, data: {
     kind: 'video', title: '视频生成', body: '', accent: '', media: video,
   } };
-  const videoCanvas = { id: 'video-history', ownerId: 'admin', title: '视频历史', createdAt: 1, updatedAt: 2,
+  const videoCanvas = { id: 'video-history', ownerId: 'person@example.com', title: '视频历史', createdAt: 1, updatedAt: 2,
     nodes: [], edges: [], messages: [], agentPrompt: '', agentOpen: false, viewport: { x: 0, y: 0, zoom: 1 },
     generationHistory: [
       { id: 'image-entry', createdAt: 100, kind: 'image', model: 'image-model', node: imageNode },

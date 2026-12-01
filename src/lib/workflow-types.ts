@@ -96,6 +96,9 @@ export type WorkflowNodeData = {
   motionCaptureStage?: string;
   motionCaptureSourceNodeId?: string;
   media?: WorkflowMediaAsset;
+  /** Media attached directly to a text node for multimodal analysis. */
+  attachments?: WorkflowMediaAsset[];
+  analysis?: string;
   generatedImages?: WorkflowMediaAsset[];
   generationId?: string;
   creationRecordId?: string;
@@ -167,3 +170,13 @@ export type AgentWorkflowTask = AgentWorkflowTaskBase & ({
 });
 
 export type AgentMessage = { id?: string; role: 'assistant' | 'user'; text: string; attachments?: AgentAttachment[]; workflow?: AgentWorkflowTask };
+
+export type AgentSession = {
+  id: string;
+  title: string;
+  messages: AgentMessage[];
+  agentPrompt: string;
+  agentAttachments?: AgentAttachment[];
+  agentImageAliases?: Record<string, string>;
+  agentGenerationSettings?: import('@/features/agent/generation-settings').AgentGenerationSettings;
+};

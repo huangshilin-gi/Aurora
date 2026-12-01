@@ -3,6 +3,7 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Box, Check, LoaderCircle, WandSparkles } from 'lucide-react';
+import { useElasticPopover } from '@/components/elastic-dialog-motion';
 import { GenerationOptions, moveOptionFocus, type GenerationOptionGroup } from '@/components/canvas/nodes/shared/GenerationControls';
 import { agentGenerationSummary, getAgentGenerationSelection, imagePlanAspectRatios, imagePlanSizes, type AgentGenerationSettings } from '@/features/agent/generation-settings';
 import { getVideoModelProfile } from '@/features/video-generation/models';
@@ -28,6 +29,7 @@ export function AgentGenerationPicker({ settings, onChange, imageConfig, videoCo
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
+  const panelPresent = useElasticPopover(open && !disabled, position !== null, panelRef, triggerRef);
   const selection = getAgentGenerationSelection(settings);
   const models = settings.kind === 'image' ? imageConfig?.models ?? [] : videoConfig?.model ? [{ value: videoConfig.model, label: videoConfig.model }] : [];
   const label = models.find((model) => model.value === selection.model)?.label || '选择模型';
@@ -62,7 +64,11 @@ export function AgentGenerationPicker({ settings, onChange, imageConfig, videoCo
       if (event.target instanceof Node && !panel.contains(event.target) && !trigger.contains(event.target)) setOpen(false);
     };
     const escape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.focus(); }
+      if (event.key !== 'Escape' || (event.target instanceof Element && event.target.closest('dialog[open]'))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      trigger.focus();
     };
     update();
     const focusFrame = requestAnimationFrame(() => panel.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true }));
@@ -93,12 +99,12 @@ export function AgentGenerationPicker({ settings, onChange, imageConfig, videoCo
   return <>
     <button ref={triggerRef} type="button" className={styles.trigger} disabled={disabled} aria-label={`选择生成模型与规格，当前${settings.kind === 'image' ? '图片' : '视频'}：${label}，${agentGenerationSummary(selection)}`}
       title="选择生成模型与规格" aria-haspopup="dialog" aria-expanded={open && !disabled} aria-controls={open && !disabled ? panelId : undefined}
-      onClick={() => { setPosition(null); setOpen((value) => !value); }}>
+      onClick={() => { if (!open && !panelPresent) setPosition(null); setOpen((value) => !value); }}>
       <span className={styles.triggerIcon}>
         {loading ? <LoaderCircle size={17} className="animate-spin" aria-hidden="true" /> : <WandSparkles size={17} aria-hidden="true" />}
       </span>
     </button>
-    {open && !disabled ? createPortal(<div ref={panelRef} id={panelId} role="dialog" aria-label="生成模型与规格" data-agent-generation-picker className={`nodrag nopan nowheel ${styles.panel}`}
+    {panelPresent ? createPortal(<div ref={panelRef} id={panelId} role="dialog" aria-label="生成模型与规格" data-agent-generation-picker inert={!open || disabled} className={`nodrag nopan nowheel ${styles.panel}`}
       style={position ?? { visibility: 'hidden', left: 0, top: 0, width: Math.min(620, window.innerWidth - 24) }} onKeyDown={(event) => event.stopPropagation()}>
       <div role="tablist" aria-label="生成类型" className={styles.tabs}>
         {(['video', 'image'] as const).map((kind) => <button key={kind} id={`${panelId}-${kind}-tab`} type="button" role="tab" data-kind={kind}

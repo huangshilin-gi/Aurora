@@ -34,7 +34,7 @@ export function LoginPage() {
       <LoginPanelBackground />
       <FloatingArtworkField geometry={geometry} paused={paused} />
       <div className="relative z-20 flex min-h-full items-center justify-center min-[1000px]:justify-end">
-        <section aria-label="登录" className="relative w-full max-w-[430px] shrink-0 px-6 py-14 min-[1000px]:mr-[var(--login-stage-margin)] min-[1000px]:w-[var(--login-card-width)] min-[1000px]:max-w-none min-[1000px]:px-0">
+        <section aria-label="登录或注册" className="relative w-full max-w-[430px] shrink-0 px-6 py-14 min-[1000px]:mr-[var(--login-stage-margin)] min-[1000px]:w-[var(--login-card-width)] min-[1000px]:max-w-none min-[1000px]:px-0">
           <LoginForm paused={paused} />
         </section>
       </div>

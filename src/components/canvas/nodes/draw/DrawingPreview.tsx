@@ -1,4 +1,4 @@
-import type { PointerEventHandler } from 'react';
+import type { PointerEventHandler, ReactNode } from 'react';
 import { drawingFontFamily, getDrawingTextSize, getDrawingViewport } from '@/features/layer-editing/drawing';
 import type { DrawingCrop, DrawingMark } from '@/lib/workflow-types';
 
@@ -30,13 +30,14 @@ type Props = {
   crop?: DrawingCrop;
   cropping: boolean;
   selection?: DrawingCrop;
+  children?: ReactNode;
   onPointerDown: PointerEventHandler<SVGSVGElement>;
   onPointerMove: PointerEventHandler<SVGSVGElement>;
   onPointerUp: PointerEventHandler<SVGSVGElement>;
   onPointerCancel: PointerEventHandler<SVGSVGElement>;
 };
 
-export function DrawingPreview({ url, sourceName, dimensions, marks, crop, cropping, selection, ...events }: Props) {
+export function DrawingPreview({ url, sourceName, dimensions, marks, crop, cropping, selection, children, ...events }: Props) {
   const viewport = getDrawingViewport(dimensions, cropping ? undefined : crop);
   const selected = selection ? getDrawingViewport(dimensions, selection) : undefined;
   return <div className="relative w-full touch-none select-none bg-black/30" style={{ aspectRatio: `${viewport.width} / ${viewport.height}` }}>
@@ -48,5 +49,6 @@ export function DrawingPreview({ url, sourceName, dimensions, marks, crop, cropp
         <rect x={selected.x} y={selected.y} width={selected.width} height={selected.height} fill="none" stroke="white" strokeWidth={1.5} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />
       </g> : null}
     </svg>
+    {children}
   </div>;
 }

@@ -1,5 +1,9 @@
 'use client';
 
+import { GenerationPointsCost } from '@/components/GenerationPointsCost';
+import { fetchWithPointsUpdate } from '@/features/points/balance';
+import { getImagePointsCost } from '@/features/points/pricing';
+
 import { AlertTriangle, ArrowRight, LoaderCircle, Orbit } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { NodeToolbar, Position, useReactFlow, useStore } from '@xyflow/react';
@@ -119,7 +123,7 @@ export function PanoramaGenerationToolbar({ id, data }: { id: string; data: Work
       return;
     }
     if (!providerConfig.apiKeyConfigured) {
-      setNotice('图片 API 尚未配置，请在项目根目录 .env.local 设置 IMAGE_API_KEY。');
+      setNotice('图片 API 尚未配置，请检查服务端环境变量。');
       return;
     }
     const invalidCandidate = referenceCandidates.find((candidate) => !candidate.canReference);
@@ -193,7 +197,7 @@ export function PanoramaGenerationToolbar({ id, data }: { id: string; data: Work
         formData.append('images', blob, `${candidate.referenceName}${extension}`);
       });
 
-      const response = await fetch('/api/image/generate', { method: 'POST', body: formData });
+      const response = await fetchWithPointsUpdate('/api/image/generate', { method: 'POST', body: formData });
       const result = await response.json() as { image?: { mimeType: string; name: string; url: string }; error?: string };
       if (!response.ok || !result.image?.url) throw new Error(result.error || '全景图生成失败，请稍后重试。');
       const media: WorkflowMediaAsset = {
@@ -217,6 +221,7 @@ export function PanoramaGenerationToolbar({ id, data }: { id: string; data: Work
   };
 
   const providerReady = Boolean(providerConfig?.supported && providerConfig.apiKeyConfigured);
+  const modelProviderLabel = providerConfig?.models.find((model) => model.value === config.model)?.providerLabel;
 
   return (
     <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(680px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">
@@ -258,11 +263,14 @@ export function PanoramaGenerationToolbar({ id, data }: { id: string; data: Work
         </div>
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/[.08] pt-3">
-          <span className="text-[10px] text-muted" role="status">{isCheckingProvider ? '正在检查图像服务…' : providerReady ? `${providerConfig?.providerLabel} · 2:1 全景输出` : '请配置 IMAGE_API_KEY 后生成'}</span>
-          <button type="submit" className="nodrag flex h-10 shrink-0 items-center gap-2 rounded-[12px] border border-white/[.08] bg-white/10 px-4 text-xs font-semibold text-white transition hover:bg-white/15 disabled:cursor-wait disabled:opacity-50" disabled={isGenerating || !providerReady}>
+          <span className="text-[10px] text-muted" role="status">{isCheckingProvider ? '正在检查图像服务…' : providerReady ? `${modelProviderLabel ? `${modelProviderLabel} · ` : ''}2:1 全景输出` : '请先配置图像服务'}</span>
+          <div className="ml-auto flex items-center gap-2">
+            <GenerationPointsCost points={getImagePointsCost(config.model, 1)} />
+            <button type="submit" className="nodrag flex h-10 shrink-0 items-center gap-2 rounded-[12px] border border-white/[.08] bg-white/10 px-4 text-xs font-semibold text-white transition hover:bg-white/15 disabled:cursor-wait disabled:opacity-50" disabled={isGenerating || !providerReady}>
             {isGenerating ? <LoaderCircle className="animate-spin" size={16} /> : <ArrowRight size={16} />}
             {isGenerating ? '生成中…' : '生成全景图'}
-          </button>
+            </button>
+          </div>
         </div>
         {notice ? <div className="mt-3 rounded-[9px] border border-white/[.12] bg-white/[.05] px-3 py-2 text-[11px] text-[#e1e4e6]" role="status">{notice}</div> : null}
       </form>

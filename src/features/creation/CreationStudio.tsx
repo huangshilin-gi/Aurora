@@ -1,7 +1,8 @@
 'use client';
 
-import { Download, Ellipsis, Film, Image as ImageIcon, LoaderCircle, Sparkles, Trash2 } from 'lucide-react';
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { Ellipsis, LoaderCircle, Sparkles } from 'lucide-react';
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
   deleteCreationGeneration,
   listCreationGenerations,
@@ -11,13 +12,39 @@ import {
 import type { WorkflowMediaAsset } from '@/lib/workflow-types';
 import { getWorkflowMediaUrl } from '@/lib/media-url';
 import { GenerationLoading } from '@/components/workspace/GenerationLoading';
+import { captureDialogTrigger, ElasticDialog, type DialogTrigger } from '@/components/ElasticDialog';
+import { Iconfont } from '@/components/Iconfont';
 import { CreationComposer } from './CreationComposer';
 import { useCreationSession } from './CreationSession';
 import styles from './CreationStudio.module.css';
 
 const creationDateFormatter = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
-function CreationResultCard({ record, onDelete }: { record: CreationGenerationRecord; onDelete: (record: CreationGenerationRecord) => void }) {
+type ImagePreview = {
+  src: string;
+  alt: string;
+  bounds: { left: number; top: number; width: number; height: number };
+};
+
+function getImagePreviewBounds(image: HTMLImageElement) {
+  const rect = image.getBoundingClientRect();
+  if (!rect.width || !rect.height || rect.right < 0 || rect.bottom < 0
+    || rect.left > window.innerWidth || rect.top > window.innerHeight) return null;
+
+  const padding = 16;
+  const maxWidth = Math.max(0, window.innerWidth - padding * 2);
+  const maxHeight = Math.max(0, window.innerHeight - padding * 2);
+  const scale = Math.min(2, maxWidth / rect.width, maxHeight / rect.height);
+  if (!scale) return null;
+
+  const width = rect.width * scale;
+  const height = rect.height * scale;
+  const left = Math.min(Math.max(rect.left + rect.width / 2 - width / 2, padding), window.innerWidth - padding - width);
+  const top = Math.min(Math.max(rect.top + rect.height / 2 - height / 2, padding), window.innerHeight - padding - height);
+  return { left, top, width, height };
+}
+
+function CreationResultCard({ record, onDelete }: { record: CreationGenerationRecord; onDelete: (record: CreationGenerationRecord, trigger: DialogTrigger) => void }) {
   const node = record.node;
   const images = node.data.generatedImages?.length
     ? node.data.generatedImages
@@ -28,6 +55,55 @@ function CreationResultCard({ record, onDelete }: { record: CreationGenerationRe
   const hasMedia = isImage ? images.length > 0 : Boolean(video);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState('');
+  const [imagePreview, setImagePreview] = useState<ImagePreview | null>(null);
+  const previewTarget = useRef<HTMLImageElement | null>(null);
+  const imagePreviewActive = imagePreview !== null;
+
+  useEffect(() => {
+    if (!imagePreviewActive) return;
+
+    let frame = 0;
+    const updatePreviewPosition = () => {
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        const target = previewTarget.current;
+        if (!target?.isConnected) {
+          setImagePreview(null);
+          return;
+        }
+        const bounds = getImagePreviewBounds(target);
+        if (!bounds) {
+          previewTarget.current = null;
+          setImagePreview(null);
+          return;
+        }
+        setImagePreview((current) => current && (current.bounds.left !== bounds.left || current.bounds.top !== bounds.top
+          || current.bounds.width !== bounds.width || current.bounds.height !== bounds.height) ? { ...current, bounds } : current);
+      });
+    };
+
+    window.addEventListener('resize', updatePreviewPosition);
+    window.addEventListener('scroll', updatePreviewPosition, true);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener('resize', updatePreviewPosition);
+      window.removeEventListener('scroll', updatePreviewPosition, true);
+    };
+  }, [imagePreviewActive]);
+
+  const showImagePreview = (image: HTMLImageElement, src: string, alt: string) => {
+    if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    const bounds = getImagePreviewBounds(image);
+    if (!bounds) return;
+    previewTarget.current = image;
+    setImagePreview({ src, alt, bounds });
+  };
+
+  const hideImagePreview = () => {
+    previewTarget.current = null;
+    setImagePreview(null);
+  };
 
   const downloadMedia = async () => {
     if (!hasMedia || downloading || record.status === 'generating') return;
@@ -61,7 +137,11 @@ function CreationResultCard({ record, onDelete }: { record: CreationGenerationRe
         </div>
       ) : isImage && images.length ? (
         <div className={`grid gap-1 bg-[#111111] ${images.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
-          {images.map((image) => <img key={image.storageUrl ?? image.url} className="aspect-square w-full max-h-[520px] object-contain" src={image.storageUrl ?? image.url} alt={image.name} loading="lazy" />)}
+          {images.map((image) => {
+            const src = image.storageUrl ?? image.url;
+            return <img key={src} className="aspect-square w-full max-h-[520px] object-contain" src={src} alt={image.name} loading="lazy"
+              onMouseEnter={(event) => showImagePreview(event.currentTarget, src, image.name)} onMouseLeave={hideImagePreview} />;
+          })}
         </div>
       ) : video ? (
         <CreationVideoPreview media={video} />
@@ -83,20 +163,32 @@ function CreationResultCard({ record, onDelete }: { record: CreationGenerationRe
             <button type="button" disabled={!hasMedia || record.status === 'generating' || downloading} onClick={(event) => {
               event.currentTarget.closest('details')?.removeAttribute('open');
               void downloadMedia();
-            }} className="flex min-h-[38px] items-center gap-2 rounded-md px-2.5 text-left text-[12px] text-[#ededed] transition-colors hover:bg-white/[.07] focus-visible:outline-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-45">
-              {downloading ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <Download size={14} aria-hidden="true" />}
+            }} className="min-h-[38px] rounded-md px-2.5 text-left text-[12px] text-[#ededed] transition-colors hover:bg-white/[.07] focus-visible:outline-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-45">
               {downloading ? '正在准备下载…' : '下载素材'}
             </button>
             <button type="button" disabled={record.status === 'generating'} onClick={(event) => {
-              event.currentTarget.closest('details')?.removeAttribute('open');
-              onDelete(record);
-            }} className="flex min-h-[38px] items-center gap-2 rounded-md px-2.5 text-left text-[12px] text-[#ffacb2] transition-colors hover:bg-white/[.07] focus-visible:outline-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-45">
-              <Trash2 size={14} aria-hidden="true" />删除
+              const menu = event.currentTarget.closest('details');
+              const trigger = captureDialogTrigger(event.currentTarget, menu?.querySelector('summary') ?? event.currentTarget);
+              menu?.removeAttribute('open');
+              onDelete(record, trigger);
+            }} className="min-h-[38px] rounded-md px-2.5 text-left text-[12px] text-[#ffacb2] transition-colors hover:bg-white/[.07] focus-visible:outline-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-45">
+              删除
             </button>
           </div>
         </details>
       </div>
       {downloadError ? <p role="alert" className="px-4 pb-3 text-[11px] leading-5 text-[#e8a6a6]">{downloadError}</p> : null}
+      {imagePreview ? createPortal(
+        <div className={styles.imagePreview} style={{
+          left: imagePreview.bounds.left,
+          top: imagePreview.bounds.top,
+          width: imagePreview.bounds.width,
+          height: imagePreview.bounds.height,
+        } satisfies CSSProperties} aria-hidden="true">
+          <img src={imagePreview.src} alt={imagePreview.alt} draggable={false} />
+        </div>,
+        document.body,
+      ) : null}
     </article>
   );
 }
@@ -131,7 +223,8 @@ export function CreationStudio() {
   const [deleteTarget, setDeleteTarget] = useState<CreationGenerationRecord | null>(null);
   const [deleteError, setDeleteError] = useState('');
   const [deleting, setDeleting] = useState(false);
-  const deleteDialog = useRef<HTMLDialogElement>(null);
+  const [deleteTrigger, setDeleteTrigger] = useState<DialogTrigger | null>(null);
+  const deleted = useRef(false);
   const historyHeading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => subscribeToCreationChanges(() => setRevision((current) => current + 1)), []);
@@ -154,11 +247,6 @@ export function CreationStudio() {
   }, [restorePendingGenerations, revision]);
 
   useEffect(() => {
-    if (deleteTarget) deleteDialog.current?.showModal();
-    else deleteDialog.current?.close();
-  }, [deleteTarget]);
-
-  useEffect(() => {
     const closeMenusOnOutsideClick = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (!target) return;
@@ -177,9 +265,8 @@ export function CreationStudio() {
     try {
       await deleteCreationGeneration(deleteTarget.id);
       setRecords((current) => current.filter((record) => record.id !== deleteTarget.id));
-      setDeleteTarget(null);
-      deleteDialog.current?.close();
-      historyHeading.current?.focus();
+      deleted.current = true;
+      setDeleteTrigger(null);
     } catch (cause) {
       setDeleteError(cause instanceof Error ? cause.message : '删除创作记录失败。');
     } finally {
@@ -218,30 +305,42 @@ export function CreationStudio() {
             <div className="flex min-h-32 items-center justify-center gap-2 text-[12px] text-[#888888]"><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />正在读取创作记录…</div>
           ) : records.length ? (
             <div className={styles.historyGrid}>
-              {records.map((record) => <CreationResultCard key={record.id} record={record} onDelete={(target) => { setDeleteError(''); setDeleteTarget(target); }} />)}
+              {records.map((record) => <CreationResultCard key={record.id} record={record} onDelete={(target, trigger) => {
+                setDeleteError('');
+                setDeleteTarget(target);
+                setDeleteTrigger(trigger);
+              }} />)}
             </div>
           ) : (
             <div className="flex min-h-36 flex-col items-center justify-center rounded-[18px] bg-white/[.025] text-center">
               <span className="mb-2 grid size-9 place-items-center rounded-full bg-white/[.05] text-[#929292]">
-                {activeTab === 'image' ? <ImageIcon size={17} aria-hidden="true" /> : <Film size={17} aria-hidden="true" />}
+                <Iconfont name={activeTab === 'image' ? 'icon-tuxiangshengcheng' : 'icon-shipinshengcheng'} size={17} />
               </span>
               <p className="text-[12px] text-[#979797]">生成的图片和视频会保存在这里</p>
             </div>
           )}
         </section>
       </main>
-      <dialog ref={deleteDialog} aria-labelledby="delete-creation-title" aria-describedby="delete-creation-description" className="workspace-delete-dialog m-auto w-[calc(100%-48px)] max-w-md rounded-2xl border-0 bg-[#1a1a1a] p-6 text-ink shadow-[0_24px_70px_rgba(0,0,0,.56)]" onClick={(event) => { if (event.target === event.currentTarget) event.preventDefault(); }} onCancel={(event) => { if (deleting) event.preventDefault(); else setDeleteTarget(null); }}>
+      <ElasticDialog trigger={deleteTrigger} aria-labelledby="delete-creation-title" aria-describedby="delete-creation-description"
+        className="workspace-delete-dialog w-[calc(100%-48px)] max-w-md rounded-2xl border-0 bg-[#1a1a1a] p-6 text-ink shadow-[0_24px_70px_rgba(0,0,0,.56)]"
+        dismissDisabled={deleting} onDismiss={() => setDeleteTrigger(null)} onAfterClose={() => {
+          setDeleteTarget(null);
+          if (deleted.current) {
+            deleted.current = false;
+            historyHeading.current?.focus({ preventScroll: true });
+          }
+        }}>
         <h2 id="delete-creation-title" className="text-xl font-semibold">删除这条生成记录？</h2>
         <p id="delete-creation-description" className="mt-3 break-words text-sm leading-6 text-secondary">删除后将无法从创作记录中恢复。</p>
         {deleteError ? <p role="alert" className="mt-4 text-sm text-danger">{deleteError}</p> : null}
         <div className="mt-6 flex justify-end gap-3">
-          <button type="button" autoFocus className="workspace-secondary" disabled={deleting} onClick={() => setDeleteTarget(null)}>取消</button>
+          <button type="button" data-dialog-focus className="workspace-secondary" disabled={deleting} onClick={() => setDeleteTrigger(null)}>取消</button>
           <button type="button" className="workspace-primary workspace-delete-button" disabled={deleting} onClick={() => { void confirmDelete(); }}>
-            {deleting ? <LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> : <Trash2 size={16} aria-hidden="true" />}
+            {deleting ? <LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> : <Iconfont name="icon-shanchu" size={16} />}
             {deleting ? '正在删除…' : '确认删除'}
           </button>
         </div>
-      </dialog>
+      </ElasticDialog>
     </>
   );
 }

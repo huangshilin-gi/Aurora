@@ -21,7 +21,7 @@ export async function POST(request: Request) {
   }
   const files = formData.getAll('files');
   if (files.length === 0 || files.length > maxUploadFileCount || !files.every((value) => value instanceof File)) {
-    return Response.json({ error: `请选择 1 到 ${maxUploadFileCount} 个图片、视频或音频文件。` }, { status: 400 });
+    return Response.json({ error: `请选择 1 到 ${maxUploadFileCount} 个图片、视频、音频或 Markdown 文件。` }, { status: 400 });
   }
   const uploads = files as File[];
   const totalBytes = uploads.reduce((total, file) => total + file.size, 0);

@@ -8,11 +8,16 @@ import {
   type Connection, type EdgeChange, type NodeChange, type OnConnectEnd, type Viewport,
 } from '@xyflow/react';
 import {
-  ArrowLeft, Check, ChevronRight, Copy, Grid3X3, LoaderCircle, Minus, PanelBottomClose, PanelBottomOpen, Plus, Redo2, Scan, Undo2,
+  ArrowLeft, Check, ChevronDown, ChevronRight, Copy, Grid3X3, LoaderCircle, Minus, Plus, Redo2, Scan, Undo2,
 } from 'lucide-react';
 import { AgentPanel } from '@/components/agent/AgentPanel';
+import { Iconfont } from '@/components/Iconfont';
+import { AccountControls } from '@/components/workspace/AccountControls';
+import { CanvasPreview } from '@/components/workspace/CanvasPreview';
+import { clearAuthenticatedAccount } from '@/features/auth/auth-store';
 import { createNodeData, nodePalette } from '@/components/canvas/node-palette';
 import { nodeTypes } from '@/components/canvas/WorkflowNode';
+import { WorkflowNodeIcon } from '@/components/canvas/WorkflowNodeIcon';
 import { WorkflowNodeRenameContext } from '@/components/canvas/WorkflowNodeName';
 import { renameWorkflowNode, replaceReferenceName } from '@/lib/workflow-node-names';
 import { WorkflowEdgeLine } from '@/components/canvas/WorkflowEdge';
@@ -29,10 +34,10 @@ import type { GenerationHistoryEntry } from '@/features/generation-history/types
 import { arrangeWorkflowNodes, duplicateWorkflowSelection, getWorkflowBounds } from '@/lib/workflow-operations';
 import { createWorkflowGroup, getWorkflowGroups, moveWorkflowGroup, renameWorkflowGroup, resizeWorkflowGroup, syncWorkflowGroupMembership, ungroupWorkflow } from '@/lib/workflow-groups';
 import { storageUploadAccept } from '@/lib/storage-upload-files';
-import type { AgentMessage, WorkflowEdge, WorkflowGroupBounds, WorkflowMediaAsset, WorkflowNode, WorkflowNodeKind, WorkflowSnapshot } from '@/lib/workflow-types';
-import type { CanvasDocument } from '@/features/workspaces/types';
-import { defaultCanvasTitle } from '@/features/workspaces/types';
-import type { CanvasMediaSession } from '@/features/workspaces/canvas-repository';
+import type { AgentMessage, AgentSession, WorkflowEdge, WorkflowGroupBounds, WorkflowMediaAsset, WorkflowNode, WorkflowNodeKind, WorkflowSnapshot } from '@/lib/workflow-types';
+import type { CanvasDocument, CanvasSummary } from '@/features/workspaces/types';
+import { createAgentSession, defaultCanvasTitle } from '@/features/workspaces/types';
+import { CanvasMediaSession, listCanvases, createCanvas } from '@/features/workspaces/canvas-repository';
 import { useCanvasAutosave } from '@/features/workspaces/use-canvas-autosave';
 import { useAgentMaterials } from '@/features/agent/use-agent-materials';
 import { getAgentTaskNodeIds } from '@/features/agent/workflows';
@@ -52,6 +57,8 @@ const hideNodeConfig = (items: WorkflowNode[]) => items.map((node) => node.data.
 const hideAndClearNodeSelection = (items: WorkflowNode[]) => hideNodeConfig(items).map((node) => node.selected
   ? { ...node, selected: false }
   : node);
+const isEditableShortcutTarget = (target: EventTarget | null) => target instanceof HTMLElement
+  && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
 const reactFlowClasses = [
   'h-full w-full bg-transparent',
   '[--xy-background-color:var(--color-canvas)]',
@@ -85,24 +92,54 @@ type MaterialPickerTarget = {
   connection?: CanvasContextMenu['pendingConnection'];
 };
 
-type CanvasEditorProps = { initialCanvas: CanvasDocument; mediaSession: CanvasMediaSession };
+type CanvasEditorProps = { account: string; initialCanvas: CanvasDocument; mediaSession: CanvasMediaSession };
 
-function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps) {
+const normalizeCanvasNodes = (items: WorkflowNode[]) => items.map((node) => node.data.kind === 'prompt'
+  ? { ...node, dragHandle: undefined, data: node.data.title === '提示词' ? { ...node.data, title: '文本' } : node.data }
+  : node);
+
+function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEditorProps) {
   const router = useRouter();
   const flow = useReactFlow<WorkflowNode>();
   const [viewport, setViewport] = useState<Viewport>(initialCanvas.viewport);
-  const [nodes, setNodes, onNodesChange] = useNodesState<WorkflowNode>(initialCanvas.nodes);
+  const [nodes, setNodes, onNodesChange] = useNodesState<WorkflowNode>(normalizeCanvasNodes(initialCanvas.nodes));
   const { entries: generationHistory, capture: captureGenerationHistory } = useGenerationHistory(nodes, initialCanvas.generationHistory);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialCanvas.edges);
   const [title, setTitle] = useState(initialCanvas.title);
+  const [canvasMenuOpen, setCanvasMenuOpen] = useState(false);
+  const [canvasSummaries, setCanvasSummaries] = useState<CanvasSummary[]>([]);
+  const [canvasListStatus, setCanvasListStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [canvasListAttempt, setCanvasListAttempt] = useState(0);
+  const [canvasSwitching, setCanvasSwitching] = useState(false);
+  const canvasMenuRef = useRef<HTMLDivElement>(null);
+  const canvasMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  const canvasTitleInputRef = useRef<HTMLInputElement>(null);
+  const [canvasTitleInputWidth, setCanvasTitleInputWidth] = useState(100);
   const [leaving, setLeaving] = useState(false);
-  const [navigationError, setNavigationError] = useState('');
+  const [navigationError, setNavigationError] = useState<'return' | 'signOut' | 'canvas' | null>(null);
+  const initialAgentSession = useMemo(() => initialCanvas.agentSessions?.find((session) => session.id === initialCanvas.activeAgentSessionId)
+    ?? initialCanvas.agentSessions?.[0] ?? createAgentSession(initialCanvas,
+      initialCanvas.messages.find((message) => message.workflow)?.workflow?.plan.title.trim() || '新会话'), [initialCanvas]);
+  const [agentSessions, setAgentSessions] = useState<AgentSession[]>(() => {
+    const savedSessions = initialCanvas.agentSessions ?? [];
+    const establishedSessions = savedSessions.filter((session) => session.messages.some((message) => message.role === 'user'));
+    if (savedSessions.length) return establishedSessions;
+    return initialAgentSession.messages.some((message) => message.role === 'user') ? [initialAgentSession] : [];
+  });
+  const [agentSessionDraft, setAgentSessionDraft] = useState<AgentSession | null>(() => {
+    const savedSessions = initialCanvas.agentSessions ?? [];
+    const activeSavedSession = savedSessions.find((session) => session.id === initialCanvas.activeAgentSessionId) ?? savedSessions[0];
+    if (activeSavedSession && !activeSavedSession.messages.some((message) => message.role === 'user')) return activeSavedSession;
+    if (savedSessions.length || initialAgentSession.messages.some((message) => message.role === 'user')) return null;
+    return initialAgentSession;
+  });
+  const [activeAgentSessionId, setActiveAgentSessionId] = useState(initialAgentSession.id);
   const [agentOpen, setAgentOpen] = useState(initialCanvas.agentOpen);
-  const [prompt, setPrompt] = useState(initialCanvas.agentPrompt);
-  const [messages, setMessages] = useState<AgentMessage[]>(initialCanvas.messages);
-  const agentGeneration = useAgentGenerationSettings(initialCanvas.agentGenerationSettings);
-  const agentMaterials = useAgentMaterials(initialCanvas.agentAttachments);
-  const [agentImageAliases, setAgentImageAliases] = useState<Record<string, string>>(initialCanvas.agentImageAliases ?? {});
+  const [prompt, setPrompt] = useState(initialAgentSession.agentPrompt);
+  const [messages, setMessages] = useState<AgentMessage[]>(initialAgentSession.messages);
+  const agentGeneration = useAgentGenerationSettings(initialAgentSession.agentGenerationSettings);
+  const agentMaterials = useAgentMaterials(initialAgentSession.agentAttachments);
+  const [agentImageAliases, setAgentImageAliases] = useState<Record<string, string>>(initialAgentSession.agentImageAliases ?? {});
   const agentImages = useMemo(() => collectAgentAssets(nodes, messages, agentMaterials.attachments, agentImageAliases), [nodes, messages, agentMaterials.attachments, agentImageAliases]);
   useEffect(() => {
     const added = agentImages.filter((image) => agentImageAliases[imageAssetKey(image.media)] !== image.referenceName);
@@ -114,25 +151,128 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
       setAgentImageAliases((current) => ({ ...current, ...Object.fromEntries(added.map((image) => [imageAssetKey(image.media), image.referenceName])) }));
     }
   }, [agentImages, agentImageAliases]);
-  const canvasDocument = useMemo<CanvasDocument>(() => ({ ...initialCanvas, title, nodes, edges, messages, generationHistory,
-    agentOpen, agentPrompt: prompt, agentAttachments: agentMaterials.attachments, agentImageAliases, agentGenerationSettings: agentGeneration.settings, viewport: { x: viewport.x, y: viewport.y, zoom: viewport.zoom } }),
-  [initialCanvas, title, nodes, edges, messages, generationHistory, agentOpen, prompt, agentMaterials.attachments, agentImageAliases, agentGeneration.settings, viewport.x, viewport.y, viewport.zoom]);
+  const canvasDocument = useMemo<CanvasDocument>(() => {
+    const sessions = agentSessions.map((session) => session.id === activeAgentSessionId ? {
+      ...session, messages, agentPrompt: prompt, agentAttachments: agentMaterials.attachments,
+      agentImageAliases, agentGenerationSettings: agentGeneration.settings,
+    } : session);
+    return { ...initialCanvas, title, nodes, edges, messages, generationHistory, agentOpen, agentPrompt: prompt,
+      agentAttachments: agentMaterials.attachments, agentImageAliases, agentGenerationSettings: agentGeneration.settings,
+      agentSessions: sessions, activeAgentSessionId, viewport: { x: viewport.x, y: viewport.y, zoom: viewport.zoom } };
+  }, [initialCanvas, title, nodes, edges, messages, generationHistory, agentOpen, prompt, agentMaterials.attachments, agentImageAliases, agentGeneration.settings, agentSessions, activeAgentSessionId, viewport.x, viewport.y, viewport.zoom]);
   const autosave = useCanvasAutosave(canvasDocument, mediaSession);
+  useLayoutEffect(() => {
+    const input = canvasTitleInputRef.current;
+    if (!input) return;
+    const context = document.createElement('canvas').getContext('2d');
+    if (!context) return;
+
+    const measureTitle = () => {
+      const styles = window.getComputedStyle(input);
+      context.font = `${styles.fontStyle} ${styles.fontWeight} ${styles.fontSize} ${styles.fontFamily}`;
+      const characters = Array.from(input.value || ' ');
+      const letterSpacing = Number.parseFloat(styles.letterSpacing);
+      const textWidth = context.measureText(input.value || ' ').width
+        + Math.max(0, characters.length - 1) * (Number.isFinite(letterSpacing) ? letterSpacing : 0);
+      const horizontalPadding = Number.parseFloat(styles.paddingLeft) + Number.parseFloat(styles.paddingRight);
+      const availableWidth = Math.max(48, (canvasMenuRef.current?.clientWidth ?? 360) - 56);
+      const nextWidth = Math.min(Math.ceil(textWidth + horizontalPadding), availableWidth);
+      setCanvasTitleInputWidth((currentWidth) => currentWidth === nextWidth ? currentWidth : nextWidth);
+    };
+
+    measureTitle();
+    const observer = new ResizeObserver(measureTitle);
+    if (canvasMenuRef.current) observer.observe(canvasMenuRef.current);
+    return () => observer.disconnect();
+  }, [title]);
+  useEffect(() => {
+    if (!canvasMenuOpen) return;
+    let active = true;
+    setCanvasListStatus('loading');
+    void listCanvases().then((items) => {
+      if (!active) return;
+      setCanvasSummaries(items);
+      setCanvasListStatus('ready');
+    }).catch(() => {
+      if (active) setCanvasListStatus('error');
+    });
+    const close = (event: PointerEvent) => {
+      if (event.target instanceof Node && !canvasMenuRef.current?.contains(event.target)) setCanvasMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', close, true);
+    return () => { active = false; document.removeEventListener('pointerdown', close, true); };
+  }, [canvasMenuOpen, canvasListAttempt]);
   const returnToWorkbench = async () => {
     if (leaving) return;
     setLeaving(true);
-    setNavigationError('');
+    setNavigationError(null);
     try {
       if (await autosave.flush()) router.push('/canvases');
     } catch {
-      setNavigationError('返回工作台失败，请重试。');
+      setNavigationError('return');
+    } finally {
+      setLeaving(false);
+    }
+  };
+  const switchCanvas = async (canvasId: string) => {
+    if (canvasId === initialCanvas.id) { setCanvasMenuOpen(false); return; }
+    if (canvasSwitching) return;
+    setCanvasSwitching(true);
+    try {
+      if (!(await autosave.flush())) return;
+      router.push(`/canvas/${canvasId}`);
+    } catch {
+      setNavigationError('canvas');
+    } finally {
+      setCanvasSwitching(false);
+      setCanvasMenuOpen(false);
+    }
+  };
+  const createNewCanvas = async () => {
+    if (canvasSwitching) return;
+    setCanvasSwitching(true);
+    try {
+      if (!(await autosave.flush())) return;
+      const canvas = await createCanvas();
+      router.push(`/canvas/${canvas.id}`);
+    } catch {
+      setNavigationError('canvas');
+    } finally {
+      setCanvasSwitching(false);
+      setCanvasMenuOpen(false);
+    }
+  };
+  const signOut = async () => {
+    if (leaving) return;
+    setLeaving(true);
+    setNavigationError(null);
+    try {
+      if (await autosave.flush()) {
+        await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+        clearAuthenticatedAccount();
+      }
+    } catch {
+      setNavigationError('signOut');
     } finally {
       setLeaving(false);
     }
   };
   const [history, setHistory] = useState<WorkflowSnapshot[]>([]);
   const [future, setFuture] = useState<WorkflowSnapshot[]>([]);
-  const [miniMapVisible, setMiniMapVisible] = useState(true);
+  const [miniMapVisible, setMiniMapVisible] = useState(false);
+  const miniMapContainer = useRef<HTMLDivElement>(null);
+  const [miniMapWidth, setMiniMapWidth] = useState(174);
+  useLayoutEffect(() => {
+    const container = miniMapContainer.current;
+    if (!container) return;
+    const updateSize = () => {
+      if (container.clientWidth > 2) setMiniMapWidth(container.clientWidth - 2);
+    };
+    updateSize();
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [miniMapVisible]);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
@@ -886,9 +1026,10 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
     setNodes(hideAndClearNodeSelection);
   }, [setNodes]);
 
-  const createGroupFromSelection = () => {
-    if (!contextMenu?.selectionNodeIds) return;
-    const result = createWorkflowGroup(flow.getNodes(), contextMenu.selectionNodeIds);
+  const createGroupFromSelection = (nodeIds?: string[]) => {
+    const selectionNodeIds = nodeIds ?? contextMenu?.selectionNodeIds ?? flow.getNodes().filter((node) => node.selected).map((node) => node.id);
+    if (selectionNodeIds.length < 2) return;
+    const result = createWorkflowGroup(flow.getNodes(), selectionNodeIds);
     if (!result) return;
     saveHistory();
     setSelectedNodeId(null);
@@ -936,24 +1077,150 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
   }, [setNodes]);
 
   const centerCanvas = useCallback(() => {
-    flow.fitView({ padding: 0.22, duration: 360 });
+    void flow.fitView({ padding: 0.22, duration: 360 });
   }, [flow]);
+
+  const activeGroupIdForShortcut = useCallback(() => {
+    if (selectedGroupId) return selectedGroupId;
+    const selectedGroupIds = new Set(flow.getNodes().filter((node) => node.selected)
+      .map((node) => node.data.group?.id).filter((id): id is string => Boolean(id)));
+    return selectedGroupIds.size === 1 ? [...selectedGroupIds][0] : undefined;
+  }, [flow, selectedGroupId]);
+
+  const setZoomAtCanvasCenter = useCallback((zoom: number) => {
+    const rect = canvasSectionRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const current = flow.getViewport();
+    const center = { x: rect.width / 2, y: rect.height / 2 };
+    const worldCenter = {
+      x: (center.x - current.x) / current.zoom,
+      y: (center.y - current.y) / current.zoom,
+    };
+    void flow.setViewport({ x: center.x - worldCenter.x * zoom, y: center.y - worldCenter.y * zoom, zoom }, { duration: 260 });
+  }, [flow]);
+
+  const fitSelectedNodes = useCallback(() => {
+    const currentNodes = flow.getNodes();
+    const selectedNodes = currentNodes.filter((node) => node.selected);
+    const targetNodes = selectedNodes.length ? selectedNodes
+      : selectedGroupId ? currentNodes.filter((node) => node.data.group?.id === selectedGroupId)
+        : selectedNodeId ? currentNodes.filter((node) => node.id === selectedNodeId) : [];
+    if (!targetNodes.length) return;
+    void flow.fitView({ nodes: targetNodes, padding: 0.22, duration: 360 });
+  }, [flow, selectedGroupId, selectedNodeId]);
+
+  const openSelectedImagePreview = useCallback(() => {
+    const currentNodes = flow.getNodes();
+    const selectedNodes = currentNodes.filter((node) => node.selected);
+    const node = selectedNodes.length === 1 ? selectedNodes[0]
+      : selectedNodeId ? currentNodes.find((item) => item.id === selectedNodeId) : undefined;
+    if (!node) return false;
+    const button = canvasSectionRef.current?.querySelector<HTMLElement>(`[data-canvas-preview-button="${CSS.escape(node.id)}"]`);
+    if (!button) return false;
+    button.click();
+    return true;
+  }, [flow, selectedNodeId]);
+
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      const modifier = event.metaKey || event.ctrlKey;
+      if (modifier && event.code === 'Slash' && !event.shiftKey) {
+        event.preventDefault();
+        setAgentOpen((open) => !open);
+        return;
+      }
+      if (isEditableShortcutTarget(event.target)) return;
+
+      if (modifier && event.code === 'KeyZ') {
+        event.preventDefault();
+        if (event.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (modifier && event.code === 'KeyY') {
+        event.preventDefault();
+        redo();
+        return;
+      }
+      if (modifier && event.code === 'KeyG') {
+        event.preventDefault();
+        if (event.shiftKey) {
+          const groupId = activeGroupIdForShortcut();
+          if (groupId) ungroup(groupId);
+        } else {
+          createGroupFromSelection();
+        }
+        return;
+      }
+      if (modifier && event.code === 'Equal') {
+        event.preventDefault();
+        void flow.zoomIn({ duration: 260 });
+        return;
+      }
+      if (modifier && event.code === 'Minus') {
+        event.preventDefault();
+        void flow.zoomOut({ duration: 260 });
+        return;
+      }
+      if (modifier && event.code === 'Digit1') {
+        event.preventDefault();
+        setZoomAtCanvasCenter(1);
+        return;
+      }
+      if (!modifier && event.shiftKey && event.code === 'Digit1') {
+        event.preventDefault();
+        centerCanvas();
+        return;
+      }
+      if (!modifier && event.shiftKey && event.code === 'Digit2') {
+        event.preventDefault();
+        fitSelectedNodes();
+        return;
+      }
+      if (!modifier && !event.altKey && event.code === 'KeyF' && openSelectedImagePreview()) {
+        event.preventDefault();
+      }
+    };
+
+    window.addEventListener('keydown', handleShortcut);
+    return () => window.removeEventListener('keydown', handleShortcut);
+  }, [activeGroupIdForShortcut, centerCanvas, createGroupFromSelection, fitSelectedNodes, flow, openSelectedImagePreview, redo, setZoomAtCanvasCenter, undo, ungroup]);
 
   const focusAgentNodes = useCallback((items: WorkflowNode[]) => {
     if (!items.length) return;
     const bounds = getWorkflowBounds(items);
     const left = 140;
-    const right = agentOpen ? 420 : 80;
+    const panel = document.querySelector<HTMLElement>('aside[data-canvas-overlay="right"]')?.getBoundingClientRect();
+    const right = panel ? window.innerWidth - panel.left + 20 : 80;
     const width = Math.max(200, window.innerWidth - left - right);
     const height = Math.max(240, window.innerHeight - 200);
     const zoom = Math.min(1, width / (bounds.width + 100), height / (bounds.height + 80));
     void flow.setViewport({ x: left + (width - bounds.width * zoom) / 2 - bounds.x * zoom,
       y: 90 + (height - bounds.height * zoom) / 2 - bounds.y * zoom, zoom }, { duration: 350 });
-  }, [agentOpen, flow]);
+  }, [flow]);
   const agent = useAgentController({ flow, messages, setMessages, prompt, setPrompt, images: agentImages,
     generation: agentGeneration.selection, generationReady: agentGeneration.ready,
     attachments: agentMaterials.attachments, isUploading: agentMaterials.isUploading, clearAttachments: agentMaterials.clear,
     saveHistory, onBeforeBuild: () => { setSelectedNodeId(null); setContextMenu(null); }, flush: autosave.flush, focusNodes: focusAgentNodes });
+  const sendAgentMessage = useCallback(() => {
+    if (!prompt.trim() && !agentMaterials.attachments.length) return;
+    if (agentSessionDraft?.id === activeAgentSessionId) {
+      setAgentSessions((current) => current.some((session) => session.id === agentSessionDraft.id)
+        ? current
+        : [...current, agentSessionDraft]);
+      setAgentSessionDraft(null);
+    }
+    void agent.send();
+  }, [activeAgentSessionId, agent, agentMaterials.attachments.length, agentSessionDraft, prompt]);
+  useEffect(() => {
+    const firstTask = messages.find((message) => message.workflow)?.workflow;
+    const sessionTitle = firstTask?.plan.title.trim();
+    if (!sessionTitle) return;
+    setAgentSessions((current) => current.map((session) => session.id === activeAgentSessionId && session.title !== sessionTitle
+      ? { ...session, title: sessionTitle }
+      : session));
+  }, [activeAgentSessionId, messages]);
   const focusAgentWorkflow = (id: string) => {
     const task = messages.find((message) => message.workflow?.id === id)?.workflow;
     if (!task) return;
@@ -962,32 +1229,122 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
       requestAnimationFrame(() => { void flow.fitView({ nodes: flow.getNodes().filter((node) => getAgentTaskNodeIds(task).includes(node.id)), padding: 0.25, duration: 350 }); });
     } else focusAgentNodes(flow.getNodes().filter((node) => getAgentTaskNodeIds(task).includes(node.id)));
   };
+  const saveActiveAgentSession = useCallback(() => {
+    const updateSession = (session: AgentSession) => ({ ...session, messages, agentPrompt: prompt,
+      title: messages.find((message) => message.workflow)?.workflow?.plan.title.trim() || (session.title === '默认会话' ? '新会话' : session.title),
+      agentAttachments: agentMaterials.attachments, agentImageAliases, agentGenerationSettings: agentGeneration.settings });
+    setAgentSessions((current) => {
+      const existing = current.some((session) => session.id === activeAgentSessionId);
+      if (existing) return current.map((session) => session.id === activeAgentSessionId ? updateSession(session) : session);
+      return current;
+    });
+  }, [activeAgentSessionId, agentGeneration.settings, agentImageAliases, agentMaterials.attachments, messages, prompt]);
+  const selectAgentSession = useCallback((sessionId: string) => {
+    if (sessionId === activeAgentSessionId) return;
+    const next = agentSessions.find((session) => session.id === sessionId);
+    if (!next) return;
+    if (agentSessionDraft?.id !== activeAgentSessionId) saveActiveAgentSession();
+    setActiveAgentSessionId(sessionId);
+    setMessages(next.messages);
+    setPrompt(next.agentPrompt);
+    setAgentSessionDraft(null);
+    agentMaterials.replace(next.agentAttachments ?? []);
+    setAgentImageAliases(next.agentImageAliases ?? {});
+    if (next.agentGenerationSettings) agentGeneration.setSettings(next.agentGenerationSettings);
+    setAgentSessionDraft(null);
+  }, [activeAgentSessionId, agentGeneration, agentMaterials, agentSessionDraft, agentSessions, saveActiveAgentSession]);
+  const newAgentSession = useCallback(() => {
+    if (agentSessions.length >= 20 || (agentSessionDraft && (prompt.trim() || agentMaterials.attachments.length))) return;
+    if (agentSessionDraft?.id !== activeAgentSessionId) saveActiveAgentSession();
+    const next = createAgentSession(undefined, '新会话');
+    setAgentSessionDraft(next);
+    setActiveAgentSessionId(next.id);
+    setMessages(next.messages);
+    setPrompt('');
+    agentMaterials.replace([]);
+    setAgentImageAliases({});
+  }, [activeAgentSessionId, agentMaterials, agentSessionDraft, agentSessions.length, prompt, saveActiveAgentSession]);
 
   const miniMapColor = useCallback((node: WorkflowNode) => node.data.accent, []);
   const nodeCountLabel = useMemo(() => `${nodes.length} NODES`, [nodes.length]);
   const edgeCountLabel = useMemo(() => `${edges.length} EDGES`, [edges.length]);
 
   return (
-    <main className="relative h-screen w-screen overflow-hidden bg-canvas text-ink">
+    <main className="relative h-screen w-screen overflow-hidden bg-canvas text-ink [--canvas-edge-gap:18px] [--canvas-agent-width:min(400px,calc(100%_-_424px))] max-[760px]:[--canvas-edge-gap:8px] max-[760px]:[--canvas-agent-width:min(400px,calc(100%_-_360px))] max-[600px]:[--canvas-agent-width:calc(100%_-_82px)]">
       <ToolRail onAddNode={addNode} onUploadMaterial={() => openMaterialFilePicker()} hideOnNarrow={nodes.some((node) => ['motion', 'image', 'video'].includes(node.data.kind) && node.data.configOpen)} />
       <button data-canvas-navigation type="button" onClick={returnToWorkbench} disabled={leaving} aria-label="返回工作台" title="返回工作台" className="absolute left-[26px] top-6 z-20 grid size-11 place-items-center rounded-xl border border-line-strong bg-panel text-ink transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink disabled:opacity-50 max-[760px]:left-[14px] max-[760px]:top-3">
         {leaving ? <LoaderCircle size={19} className="animate-spin" aria-hidden="true" /> : <ArrowLeft size={19} aria-hidden="true" />}
       </button>
-      <header data-canvas-overlay="top" className={`absolute left-[90px] top-[18px] z-10 flex h-[58px] items-center justify-between border-b border-white/[.06] px-5 ${agentOpen ? 'right-[438px]' : 'right-[98px]'} max-[760px]:left-[72px] max-[760px]:right-[82px] max-[760px]:top-2 max-[760px]:h-[54px] max-[760px]:px-2`}>
-        <div className="min-w-0 flex-1 pr-3">
-          <input aria-label="画布名称" value={title} maxLength={80} onChange={(event) => setTitle(event.target.value)} onBlur={() => setTitle((value) => value.trim() || defaultCanvasTitle)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} className="block h-7 w-full max-w-80 truncate rounded bg-transparent text-[15px] font-bold outline-none focus-visible:ring-1 focus-visible:ring-secondary max-[760px]:text-xs" />
-          <p role="status" className="flex items-center gap-1.5 text-[11px] text-secondary">
-            {autosave.status === 'saving' ? <LoaderCircle size={11} className="animate-spin" aria-hidden="true" /> : autosave.status === 'saved' ? <Check size={11} aria-hidden="true" /> : null}
-            {autosave.status === 'saving' ? '正在保存…' : autosave.status === 'deleted' ? '画布已删除' : autosave.status === 'error' ? '保存失败' : '已自动保存'}
-          </p>
+      <header data-canvas-overlay="top"
+        className={`absolute top-[18px] left-[90px] z-[35] flex h-[58px] items-center justify-between border-b border-white/[.06] pl-5 transition-[right] duration-220 ease-out motion-reduce:transition-none max-[760px]:top-2 max-[760px]:left-[72px] max-[760px]:h-[54px] max-[760px]:pl-2 ${agentOpen ? 'right-[calc(var(--canvas-agent-width)_+_var(--canvas-edge-gap)_+_16px)] max-[600px]:invisible max-[600px]:right-[var(--canvas-edge-gap)]' : 'right-[var(--canvas-edge-gap)]'}`}>
+        <div ref={canvasMenuRef} onKeyDown={(event) => {
+          if (event.key !== 'Escape' || !canvasMenuOpen) return;
+          event.stopPropagation();
+          setCanvasMenuOpen(false);
+          canvasMenuTriggerRef.current?.focus();
+        }} className="relative min-w-0 flex-1 pr-3">
+          <div className="inline-flex h-11 w-fit max-w-full items-center rounded-[12px] bg-transparent transition-colors hover:bg-white/[.08] focus-within:bg-white/[.08]">
+            <input ref={canvasTitleInputRef} aria-label="画布名称" value={title} maxLength={80} disabled={canvasSwitching}
+              onChange={(event) => setTitle(event.target.value)}
+              onBlur={() => setTitle((value) => value.trim() || defaultCanvasTitle)}
+              onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }}
+              style={{ width: canvasTitleInputWidth }}
+              className="h-full min-w-0 max-w-full overflow-hidden bg-transparent p-[10px] text-ellipsis text-[14px] font-semibold leading-5 text-ink outline-none caret-white selection:bg-[#52759f]/75 selection:text-white disabled:opacity-60" />
+            <button ref={canvasMenuTriggerRef} type="button" disabled={canvasSwitching} aria-expanded={canvasMenuOpen} aria-controls="canvas-selector-popover" aria-label="切换画布或新建画布"
+              onClick={() => setCanvasMenuOpen((open) => !open)} className="grid h-full w-11 shrink-0 place-items-center rounded-r-[12px] text-secondary transition-colors hover:bg-white/[.08] hover:text-ink focus-visible:outline-2 focus-visible:outline-white disabled:cursor-wait disabled:opacity-60">
+              {canvasSwitching ? <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />
+                : <ChevronDown size={17} className={`transition-transform ${canvasMenuOpen ? 'rotate-180' : ''}`} aria-hidden="true" />}
+            </button>
+          </div>
+          {canvasMenuOpen ? (
+            <div id="canvas-selector-popover" role="region" aria-label="画布列表" className="absolute left-0 top-[calc(100%+8px)] z-50 w-[320px] max-w-[calc(100vw-96px)] overflow-hidden rounded-[14px] border border-white/[.12] bg-[#242424] p-2 shadow-[0_18px_50px_rgba(0,0,0,.55)]">
+              <p className="px-2 pb-2 pt-1 text-[11px] font-medium uppercase tracking-[.12em] text-muted">画布</p>
+              <div className="grid max-h-[min(52vh,360px)] gap-1 overflow-y-auto pr-0.5">
+                {canvasListStatus === 'loading' ? <p role="status" className="px-3 py-3 text-sm text-secondary">正在加载画布…</p> : null}
+                {canvasListStatus === 'error' ? (
+                  <button type="button" onClick={() => setCanvasListAttempt((attempt) => attempt + 1)} className="w-full rounded-[10px] px-3 py-3 text-left text-sm text-secondary transition-colors hover:bg-white/[.08] hover:text-ink focus-visible:outline-2 focus-visible:outline-white">加载失败，点击重试</button>
+                ) : null}
+                {canvasListStatus === 'ready' && canvasSummaries.length === 0 ? <p className="px-3 py-3 text-sm text-secondary">暂无画布</p> : null}
+                {canvasListStatus === 'ready' ? canvasSummaries.map((canvas) => <button key={canvas.id} type="button" disabled={canvasSwitching}
+                  onClick={() => void switchCanvas(canvas.id)} className={`flex min-h-11 items-center gap-3 rounded-[10px] px-3 text-left transition-colors hover:bg-white/[.08] focus-visible:outline-2 focus-visible:outline-white ${canvas.id === initialCanvas.id ? 'bg-white/[.1]' : ''}`}>
+                  <span className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-[8px] bg-white/[.08] text-secondary">
+                    {canvas.previewMedia ? <CanvasPreview preview={canvas.preview} previewMedia={canvas.previewMedia} />
+                      : <Iconfont name="icon-huabu" size={17} />}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-sm text-ink">{canvas.title || defaultCanvasTitle}</span>
+                  {canvas.id === initialCanvas.id ? <Check size={18} className="shrink-0 text-ink" aria-label="当前画布" /> : null}
+                </button>) : null}
+              </div>
+              <div className="mt-2 border-t border-white/[.1] pt-2">
+                <button type="button" disabled={canvasSwitching} onClick={() => void createNewCanvas()}
+                  className="flex min-h-11 w-full items-center gap-3 rounded-[10px] px-3 text-left text-sm text-ink transition-colors hover:bg-white/[.08] focus-visible:outline-2 focus-visible:outline-white">
+                  <span className="grid size-7 shrink-0 place-items-center rounded-[8px] bg-white/[.08] text-secondary"><Plus size={17} aria-hidden="true" /></span>
+                  <span>新建画布</span>
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
         <div className="flex items-center gap-2 max-[760px]:gap-1">
           <GenerationHistory entries={generationHistory} nodes={nodes} onLocate={locateHistoryResult} onRestore={restoreHistoryResult} />
           <button className="grid h-9 w-9 place-items-center rounded-[10px] border border-line bg-white/[.035] text-ink transition-colors hover:border-line-strong hover:bg-white/[.09] disabled:opacity-35 max-[760px]:h-8 max-[760px]:w-8" onClick={undo} disabled={!history.length} aria-label="撤销" title="撤销"><Undo2 size={15} /></button>
           <button className="grid h-9 w-9 place-items-center rounded-[10px] border border-line bg-white/[.035] text-ink transition-colors hover:border-line-strong hover:bg-white/[.09] disabled:opacity-35 max-[760px]:h-8 max-[760px]:w-8" onClick={redo} disabled={!future.length} aria-label="重做" title="重做"><Redo2 size={15} /></button>
+          <AccountControls account={account} onSignOut={() => void signOut()} />
         </div>
       </header>
-      {autosave.error || navigationError ? <div role="alert" className="absolute left-32 top-24 z-30 max-w-[calc(100vw-160px)] rounded-xl border border-line-strong bg-panel px-4 py-3 text-sm text-ink max-[760px]:left-24 max-[760px]:max-w-[calc(100vw-112px)]"><p>{autosave.error || navigationError}</p><button className="mt-2 underline underline-offset-4" onClick={() => { if (navigationError || autosave.status === 'deleted') void returnToWorkbench(); else void autosave.flush(); }}>{autosave.status === 'deleted' ? '返回工作台' : navigationError ? '重试返回' : '重试保存'}</button></div> : null}
+      {autosave.error || navigationError ? (
+        <div role="alert" className="absolute left-32 top-24 z-30 max-w-[calc(100vw-160px)] rounded-xl border border-line-strong bg-panel px-4 py-3 text-sm text-ink max-[760px]:left-24 max-[760px]:max-w-[calc(100vw-112px)]">
+          <p>{autosave.error || (navigationError === 'signOut' ? '退出登录失败，请重试。' : navigationError === 'canvas' ? '切换画布失败，请重试。' : '返回工作台失败，请重试。')}</p>
+          <button type="button" className="mt-2 underline underline-offset-4" onClick={() => {
+            if (navigationError === 'signOut') void signOut();
+            else if (navigationError === 'canvas') setCanvasMenuOpen(true);
+            else if (navigationError === 'return' || autosave.status === 'deleted') void returnToWorkbench();
+            else void autosave.flush();
+          }}>
+            {navigationError === 'signOut' ? '重试退出登录' : navigationError === 'canvas' ? '重试打开画布列表' : autosave.status === 'deleted' ? '返回工作台' : navigationError ? '重试返回' : '重试保存'}
+          </button>
+        </div>
+      ) : null}
       <section
         ref={canvasSectionRef}
         className="absolute inset-0 z-0"
@@ -1055,16 +1412,6 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
             onRename={renameGroup}
             onCancelRename={() => setEditingGroupId(null)}
           />
-          {miniMapVisible && !selectedNodeId ? (
-            <MiniMap
-              pannable
-              zoomable
-              nodeColor={miniMapColor}
-              bgColor="rgba(23,23,23,.96)"
-              maskColor="rgba(0,0,0,.7)"
-              className="rounded-[10px] border border-white/[.12]"
-            />
-          ) : null}
         </ReactFlow>
         </WorkflowNodeRenameContext.Provider>
         </OpenMaterialPickerContext.Provider>
@@ -1119,9 +1466,9 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
           {contextMenu.pendingConnection || contextMenu.nodeList ? (
             <>
               <div className="px-3 py-2 text-xs text-secondary">{contextMenu.nodeList ? '添加节点' : contextMenu.pendingConnection?.handleType === 'source' ? '添加下游节点' : '添加上游节点'}</div>
-              {nodePalette.map(({ kind, label, icon: Icon }) => (
+              {nodePalette.map(({ kind, label }) => (
                 <button key={kind} role="menuitem" className="flex min-h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs text-ink transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none" onClick={() => addNodeFromMenu(kind)}>
-                  <Icon size={15} className="text-secondary" aria-hidden="true" />{label}
+                  <WorkflowNodeIcon kind={kind} size={15} className="text-secondary" />{label}
                 </button>
               ))}
             </>
@@ -1129,11 +1476,11 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
           {contextMenu.groupId ? (
             <>
               <button role="menuitem" className="flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none" onClick={() => { setSelectedGroupId(contextMenu.groupId!); setSelectedNodeId(null); setNodes(hideAndClearNodeSelection); setEditingGroupId(contextMenu.groupId!); setContextMenu(null); }}>
-                <Grid3X3 size={15} className="text-secondary" aria-hidden="true" />
+                <Iconfont name="icon-bianzu" size={15} className="text-secondary" />
                 <span>重命名编组</span>
               </button>
               <button role="menuitem" className="flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none" onClick={() => ungroup(contextMenu.groupId!)}>
-                <Grid3X3 size={15} className="text-secondary" aria-hidden="true" />
+                <Iconfont name="icon-bianzu" size={15} className="text-secondary" />
                 <span>取消编组</span>
               </button>
             </>
@@ -1141,8 +1488,8 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
           {contextMenu.selectionNodeIds ? (
             <>
               {contextMenu.selectionNodeIds.length > 1 ? (
-                <button role="menuitem" className="flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none" onClick={createGroupFromSelection}>
-                  <Grid3X3 size={15} className="text-secondary" aria-hidden="true" />
+                <button role="menuitem" className="flex h-10 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none" onClick={() => createGroupFromSelection()}>
+                  <Iconfont name="icon-bianzu" size={15} className="text-secondary" />
                   <span>编组</span>
                 </button>
               ) : null}
@@ -1168,9 +1515,9 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
           {nodeOptionsOpen && !contextMenu.pendingConnection && !contextMenu.nodeList ? (
             <div className={`fixed ${nodeOptionsPosition.side === 'right' ? 'pl-2' : 'pr-2'}`} style={{ left: nodeOptionsPosition.left, top: nodeOptionsPosition.top }} onPointerEnter={keepNodeOptionsOpen} onPointerLeave={scheduleCloseNodeOptions}>
               <div ref={nodeOptionsMenuRef} id="canvas-new-node-menu" role="menu" aria-label="新建节点类型" className="max-h-[calc(100dvh-16px)] w-[228px] overflow-y-auto overscroll-contain rounded-[14px] border border-white/[.14] bg-panel p-1.5 shadow-[0_16px_44px_rgba(0,0,0,.52)] [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin] max-[520px]:w-[calc((100vw-24px)/2)]">
-                {nodePalette.map(({ kind, label, icon: Icon }) => (
+                {nodePalette.map(({ kind, label }) => (
                   <button key={kind} type="button" role="menuitem" className="flex h-9 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none" onClick={() => addNodeFromMenu(kind)}>
-                    <Icon size={15} className="text-secondary" aria-hidden="true" />{label}
+                    <WorkflowNodeIcon kind={kind} size={15} className="text-secondary" />{label}
                   </button>
                 ))}
               </div>
@@ -1182,8 +1529,9 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
         generation={agentGeneration}
         attachments={agentMaterials.attachments} isUploading={agentMaterials.isUploading} uploadError={agentMaterials.error}
         onUpload={agentMaterials.upload} onRemoveAttachment={agentMaterials.remove}
-        imageCandidates={agentImages} nodes={nodes} edges={edges} onConfirmWorkflow={agent.confirm} onCancelWorkflow={agent.cancel} onFocusWorkflow={focusAgentWorkflow}
-        onSend={agent.send} onToggle={() => setAgentOpen((open) => !open)} />
+        imageCandidates={agentImages} nodes={nodes} edges={edges} onFocusWorkflow={focusAgentWorkflow}
+        onSend={sendAgentMessage} onToggle={() => setAgentOpen((open) => !open)} sessions={agentSessions} draftSession={agentSessionDraft} activeSessionId={activeAgentSessionId}
+        onSelectSession={selectAgentSession} onNewSession={newAgentSession} />
       <div data-canvas-controls role="group" className={`absolute bottom-5 left-[18px] z-[25] flex h-9 items-center gap-1 rounded-xl border border-white/[.13] bg-panel/80 px-[3px] shadow-[0_12px_34px_rgba(0,0,0,0.32)] backdrop-blur-lg max-[760px]:bottom-3 max-[760px]:left-2 max-[760px]:z-30 ${agentOpen ? 'max-[760px]:hidden' : ''}`} aria-label="画布操作">
         <button type="button" className={canvasControlButtonClasses} onClick={() => flow.zoomOut()} aria-label="缩小画布" title="缩小画布"><Minus size={14} aria-hidden="true" /></button>
         <span className="min-w-11 text-center font-mono text-xs tabular-nums text-[#f0f1f2]" aria-label={`缩放比例 ${Math.round(viewport.zoom * 100)}%`}>{Math.round(viewport.zoom * 100)}%</span>
@@ -1191,9 +1539,23 @@ function CanvasEditorContent({ initialCanvas, mediaSession }: CanvasEditorProps)
         <span className="mx-px h-4 w-px shrink-0 bg-white/15" aria-hidden="true" />
         <button type="button" className={canvasControlButtonClasses} onClick={() => arrangeNodes()} aria-label="自动排版" title="自动排版"><Grid3X3 size={14} aria-hidden="true" /></button>
         <button type="button" className={canvasControlButtonClasses} onClick={centerCanvas} aria-label="回到画布中心" title="回到画布中心"><Scan size={14} aria-hidden="true" /></button>
-        <button type="button" className={canvasControlButtonClasses} onClick={() => setMiniMapVisible((visible) => !visible)} aria-pressed={miniMapVisible} aria-label={miniMapVisible ? '隐藏小地图' : '显示小地图'} title={miniMapVisible ? '隐藏小地图' : '显示小地图'}>
-          {miniMapVisible ? <PanelBottomClose size={14} aria-hidden="true" /> : <PanelBottomOpen size={14} aria-hidden="true" />}
+        <button type="button" className={canvasControlButtonClasses + ' aria-pressed:bg-white/[.13]'} onClick={() => setMiniMapVisible((visible) => !visible)} aria-pressed={miniMapVisible} aria-controls={miniMapVisible ? 'canvas-minimap' : undefined} aria-label={miniMapVisible ? '隐藏小地图' : '显示小地图'} title={miniMapVisible ? '隐藏小地图' : '显示小地图'}>
+          <Iconfont name="icon-xiaoditu" size={14} />
         </button>
+        {miniMapVisible ? (
+          <div ref={miniMapContainer} id="canvas-minimap" className={`absolute -bottom-px left-full ml-1 w-[clamp(64px,calc(100vw_-_364px),176px)] max-[420px]:bottom-10 ${agentOpen ? 'max-[900px]:w-[clamp(64px,calc(100vw_-_668px),176px)]' : ''}`}>
+            <MiniMap
+              pannable
+              zoomable
+              ariaLabel="小地图"
+              nodeColor={miniMapColor}
+              bgColor="rgba(23,23,23,.96)"
+              maskColor="rgba(0,0,0,.7)"
+              style={{ position: 'static', margin: 0, width: miniMapWidth, height: Math.round(miniMapWidth * 0.75) }}
+              className="box-content rounded-[10px] border border-white/[.12]"
+            />
+          </div>
+        ) : null}
       </div>
     </main>
   );

@@ -4,25 +4,23 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
-import { CircleDollarSign, Coins, LogIn, LogOut, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, PenLine, Sparkles, UserRound } from 'lucide-react';
+import { LogIn, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { clearAuthenticatedAccount, getLoginHref, useAuthenticatedAccount } from '@/features/auth/auth-store';
-import { PointsRechargeDialog } from './PointsRechargeDialog';
+import { Iconfont } from '@/components/Iconfont';
+import { AccountControls } from './AccountControls';
 import styles from './AppShell.module.css';
 
-const demoPointsBalance = 101;
-
 const navigation = [
-  { href: '/create', label: '创作', Icon: PenLine },
-  { href: '/canvases', label: '画布', Icon: PanelsTopLeft },
-  { href: '/ai-tools', label: 'AI 工具', Icon: Sparkles },
-];
+  { href: '/create', label: '创作', icon: 'icon-chuangzuo' },
+  { href: '/canvases', label: '画布', icon: 'icon-huabu' },
+  { href: '/ai-tools', label: 'AI 工具', icon: 'icon-aigongju' },
+] as const;
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const account = useAuthenticatedAccount();
   const [collapsed, setCollapsed] = useState(false);
-  const [rechargeOpen, setRechargeOpen] = useState(false);
   const [pointerInsidePage, setPointerInsidePage] = useState(false);
   const [scrollbarFocused, setScrollbarFocused] = useState(false);
   const [scrollbarDragging, setScrollbarDragging] = useState(false);
@@ -34,8 +32,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const dragStartRef = useRef<{ pointerY: number; scrollTop: number } | null>(null);
 
   const signOut = () => {
-    clearAuthenticatedAccount();
-    router.replace('/');
+    void fetch('/api/auth/logout', { method: 'POST' }).catch(() => {}).finally(() => {
+      clearAuthenticatedAccount();
+      router.replace('/');
+    });
   };
 
   useEffect(() => {
@@ -149,11 +149,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
 
         <nav className={styles.navigation} aria-label="主导航">
-          {navigation.map(({ href, label, Icon }) => {
+          {navigation.map(({ href, label, icon }) => {
             const active = pathname === href || (pathname === '/' && href === '/canvases');
             return (
               <Link key={href} href={href} className={`${styles.navItem} ${active ? styles.navActive : ''}`} aria-current={active ? 'page' : undefined} aria-label={label} title={label}>
-                <Icon size={17} strokeWidth={1.7} aria-hidden="true" />
+                <Iconfont name={icon} size={17} />
                 <span>{label}</span>
               </Link>
             );
@@ -172,32 +172,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <header className={styles.topbar}>
           <div className={styles.headerControls}>
             {account ? (
-              <>
-                <button type="button" className={styles.rechargeButton} onClick={() => setRechargeOpen(true)}>
-                  <CircleDollarSign size={14} strokeWidth={1.8} aria-hidden="true" />积分充值
-                </button>
-                <div className={styles.points} title="当前积分" aria-label={`当前积分 ${demoPointsBalance}`}>
-                  <Coins size={15} strokeWidth={1.7} aria-hidden="true" />
-                  <span>{demoPointsBalance}</span>
-                </div>
-              </>
-            ) : null}
-            <div className={styles.accountArea}>
-            {account ? (
-              <details className={styles.accountMenuWrap} key={pathname}>
-                <summary className={styles.avatar} aria-label="账号菜单">
-                  <UserRound size={17} aria-hidden="true" />
-                  <span className={styles.onlineDot} />
-                </summary>
-                <div className={styles.accountMenu}>
-                  <span className={styles.accountName}>{account}</span>
-                  <button type="button" onClick={signOut}><LogOut size={15} aria-hidden="true" />退出登录</button>
-                </div>
-              </details>
+              <AccountControls key={pathname} account={account} onSignOut={signOut} rechargeButtonClassName={styles.rechargeButton} />
             ) : (
               <Link className={styles.loginLink} href={getLoginHref(pathname)}><LogIn size={15} aria-hidden="true" />Go登录</Link>
             )}
-            </div>
           </div>
         </header>
         <div ref={pageContentRef} className={styles.pageContent}>{children}</div>
@@ -224,7 +202,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div ref={scrollbarThumbRef} className={styles.scrollbarThumb} />
         </div>
       </div>
-      <PointsRechargeDialog open={rechargeOpen && Boolean(account)} points={demoPointsBalance} onClose={() => setRechargeOpen(false)} />
     </div>
   );
 }

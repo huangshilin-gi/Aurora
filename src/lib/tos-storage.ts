@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 
-export type TosMediaKind = 'audio' | 'image' | 'video';
+export type TosMediaKind = 'audio' | 'image' | 'video' | 'file';
 
 type TosConfig = {
   accessKey: string;
@@ -14,6 +14,7 @@ const prefixes: Record<TosMediaKind, string> = {
   audio: 'llm-auto',
   image: 'llm-image',
   video: 'llm-video',
+  file: 'llm-file',
 };
 
 export class TosStorageError extends Error {

@@ -11,7 +11,22 @@
   color: var(--color-ink);
 }
 
+.panelExpanded {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  max-height: none;
+  flex-direction: column;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 12px 10px 0;
+  box-shadow: none;
+}
+
 .footer { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.panelExpanded .footer { margin-top: auto; padding-top: 16px; }
 .controls { display: flex; min-width: 0; flex: 0 1 auto; flex-wrap: wrap; align-items: center; gap: 2px; }
 .trigger {
   display: inline-flex;
@@ -117,6 +132,7 @@
 
 @media (max-width: 600px) {
   .panel { border-radius: 20px; padding: 14px 14px 12px; }
+  .panelExpanded { padding: 8px 3px 0; }
   .footer { flex-wrap: wrap; gap: 4px; }
   .controls { flex: 1 1 100%; }
   .referenceButton { margin-left: auto; }

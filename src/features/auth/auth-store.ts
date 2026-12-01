@@ -1,29 +1,55 @@
 'use client';
 
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 
-export const ADMIN_ACCOUNT_ID = 'admin';
-export const ADMIN_PASSWORD = '123456';
 const accountKey = 'aurora:account';
 const authChangedEvent = 'aurora:auth-changed';
+let sessionRefresh: Promise<void> | undefined;
+
+function publishAuthenticatedAccount(account: string | null) {
+  try {
+    if (account) window.localStorage.setItem(accountKey, account);
+    else window.localStorage.removeItem(accountKey);
+  } catch {
+    // The server-side session cookie remains authoritative when local storage is unavailable.
+  }
+  window.dispatchEvent(new Event(authChangedEvent));
+}
 
 export function getAuthenticatedAccount(): string | null {
   if (typeof window === 'undefined') return null;
   try {
-    return window.localStorage.getItem(accountKey) === ADMIN_ACCOUNT_ID ? ADMIN_ACCOUNT_ID : null;
+    const account = window.localStorage.getItem(accountKey);
+    return account && account !== 'admin' ? account : null;
   } catch {
     return null;
   }
 }
 
-export function setAuthenticatedAccount() {
-  window.localStorage.setItem(accountKey, ADMIN_ACCOUNT_ID);
-  window.dispatchEvent(new Event(authChangedEvent));
+export function setAuthenticatedAccount(account: string) {
+  sessionRefresh = Promise.resolve();
+  publishAuthenticatedAccount(account);
 }
 
 export function clearAuthenticatedAccount() {
-  window.localStorage.removeItem(accountKey);
-  window.dispatchEvent(new Event(authChangedEvent));
+  sessionRefresh = Promise.resolve();
+  publishAuthenticatedAccount(null);
+}
+
+async function refreshAuthenticatedAccount() {
+  if (sessionRefresh) return sessionRefresh;
+  sessionRefresh = (async () => {
+    try {
+      const response = await fetch('/api/auth/session', { cache: 'no-store' });
+      if (!response.ok) return;
+      const result = await response.json() as { user?: { account?: unknown } | null };
+      const account = typeof result.user?.account === 'string' ? result.user.account : null;
+      publishAuthenticatedAccount(account);
+    } catch {
+      // Keep the cached account available through transient network failures.
+    }
+  })();
+  return sessionRefresh;
 }
 
 export function subscribeToAuthentication(listener: () => void) {
@@ -36,7 +62,9 @@ export function subscribeToAuthentication(listener: () => void) {
 }
 
 export function useAuthenticatedAccount() {
-  return useSyncExternalStore(subscribeToAuthentication, getAuthenticatedAccount, () => undefined);
+  const account = useSyncExternalStore(subscribeToAuthentication, getAuthenticatedAccount, () => undefined);
+  useEffect(() => { void refreshAuthenticatedAccount(); }, []);
+  return account;
 }
 
 export function getLoginHref(returnTo: string) {

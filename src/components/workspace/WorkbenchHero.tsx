@@ -1,19 +1,12 @@
-import { useState, type FormEvent } from 'react';
-import { ArrowUp, LoaderCircle, Plus } from 'lucide-react';
+import { LoaderCircle, Plus } from 'lucide-react';
+import { captureDialogTrigger, type DialogTrigger } from '@/components/ElasticDialog';
 import styles from './Workbench.module.css';
 
-export function WorkbenchHero({ busy, onCreate }: { busy: boolean; onCreate: (prompt?: string) => void }) {
-  const [idea, setIdea] = useState('');
-
-  function submitIdea(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (idea.trim()) onCreate(idea.trim());
-  }
-
+export function WorkbenchHero({ busy, onCreate }: { busy: boolean; onCreate: (trigger: DialogTrigger) => void }) {
   return (
     <section className={styles.hero} aria-labelledby="home-title">
       <h1 id="home-title">你好，今天想要创作什么？</h1>
-      <button type="button" className={styles.newCanvas} disabled={busy} onClick={() => onCreate()}>
+      <button type="button" className={styles.newCanvas} disabled={busy} onClick={(event) => onCreate(captureDialogTrigger(event.currentTarget))}>
         <span className={styles.plus}>
           {busy ? <LoaderCircle size={20} className="animate-spin" aria-hidden="true" /> : <Plus size={21} aria-hidden="true" />}
         </span>

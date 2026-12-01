@@ -12,7 +12,7 @@ export function prepareMaterialFiles(selectedFiles: File[]) {
     const details = describeUploadFile(file);
     return details ? [{ file, ...details }] : [];
   });
-  if (!materials.length) throw new Error('请选择支持的图片、视频或音频素材。');
+  if (!materials.length) throw new Error('请选择支持的图片、视频、音频或 Markdown 文件。');
   if (materials.length > maxUploadFileCount) throw new Error(`每次最多上传 ${maxUploadFileCount} 个素材，请分批选择。`);
   if (materials.some(({ file }) => file.size === 0 || file.size > maxUploadFileBytes)) {
     throw new Error('单个素材需大于 0 字节且不超过 200 MB。');

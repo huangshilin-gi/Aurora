@@ -6,6 +6,9 @@ import type { GenerateImageInput, GeneratedImage, ImageModelOption, ImageProvide
 export interface ImageGenerationProvider {
   readonly id: string;
   readonly label: string;
+  readonly apiKeyEnv: string;
+  readonly baseUrlEnv: string;
   readonly models: readonly ImageModelOption[];
+  validateInput?(input: GenerateImageInput): string | undefined;
   generate(input: GenerateImageInput, credentials: ImageProviderCredentials): Promise<GeneratedImage[]>;
 }

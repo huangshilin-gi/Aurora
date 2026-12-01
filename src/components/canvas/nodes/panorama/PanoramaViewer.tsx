@@ -2,7 +2,7 @@
 
 import { Expand, RotateCcw, X } from 'lucide-react';
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from 'react';
-import { createPortal } from 'react-dom';
+import { captureDialogTrigger, ElasticDialog, type DialogTrigger } from '@/components/ElasticDialog';
 
 type PanoramaLook = { yaw: number; pitch: number; fov: number };
 
@@ -195,7 +195,7 @@ function PanoramaCanvas({
 
 export function PanoramaViewer({ src, name, interactive = true }: { src: string; name: string; interactive?: boolean }) {
   const [look, setLook] = useState<PanoramaLook>({ yaw: 0, pitch: 0, fov: 1.15 });
-  const [isExpanded, setIsExpanded] = useState(false);
+  const [previewTrigger, setPreviewTrigger] = useState<DialogTrigger | null>(null);
   const [hasPanoramaRatio, setHasPanoramaRatio] = useState<boolean | null>(null);
   const pointer = useRef<{ id: number; x: number; y: number } | null>(null);
   const reset = () => setLook({ yaw: 0, pitch: 0, fov: 1.15 });
@@ -207,15 +207,6 @@ export function PanoramaViewer({ src, name, interactive = true }: { src: string;
     image.src = src;
     return () => { image.onload = null; image.onerror = null; };
   }, [src]);
-
-  useEffect(() => {
-    if (!isExpanded) return;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setIsExpanded(false);
-    };
-    window.addEventListener('keydown', closeOnEscape);
-    return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [isExpanded]);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     if (event.button !== 0) return;
@@ -243,9 +234,9 @@ export function PanoramaViewer({ src, name, interactive = true }: { src: string;
     <div className="flex items-center gap-1.5">
       <button type="button" className="nodrag grid h-8 w-8 place-items-center rounded-[8px] border border-white/20 bg-black/55 text-white hover:bg-white/10" onClick={reset} title="重置视角" aria-label="重置全景视角"><RotateCcw size={14} /></button>
       {expanded ? (
-        <button type="button" className="nodrag grid h-8 w-8 place-items-center rounded-[8px] border border-white/20 bg-black/55 text-white hover:bg-white/10" onClick={() => setIsExpanded(false)} title="关闭全景预览" aria-label="关闭全景预览"><X size={15} /></button>
+        <button type="button" className="nodrag grid h-8 w-8 place-items-center rounded-[8px] border border-white/20 bg-black/55 text-white hover:bg-white/10" data-dialog-focus onClick={() => setPreviewTrigger(null)} title="关闭全景预览" aria-label="关闭全景预览"><X size={15} /></button>
       ) : (
-        <button type="button" className="nodrag grid h-8 w-8 place-items-center rounded-[8px] border border-white/20 bg-black/55 text-white hover:bg-white/10" onClick={() => setIsExpanded(true)} title="放大全景预览" aria-label="放大全景预览"><Expand size={14} /></button>
+        <button type="button" className="nodrag grid h-8 w-8 place-items-center rounded-[8px] border border-white/20 bg-black/55 text-white hover:bg-white/10" onClick={(event) => setPreviewTrigger(captureDialogTrigger(event.currentTarget))} title="放大全景预览" aria-label="放大全景预览"><Expand size={14} /></button>
       )}
     </div>
   );
@@ -260,21 +251,20 @@ export function PanoramaViewer({ src, name, interactive = true }: { src: string;
         </div>
         {hasPanoramaRatio === false ? <span className="pointer-events-none absolute bottom-2 left-2 rounded-[7px] border border-amber-100/20 bg-black/75 px-2 py-1 text-[9px] text-amber-100/90">非 2:1 全景比例，环视会变形</span> : null}
       </div>
-      {isExpanded && interactive ? createPortal(
-        <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/95 p-4" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setIsExpanded(false); }}>
-          <section className="flex max-h-full w-full max-w-[1440px] flex-col overflow-hidden rounded-[16px] border border-white/15 bg-[#101010] shadow-[0_24px_100px_rgba(0,0,0,.75)]" role="dialog" aria-modal="true" aria-label={`全景查看：${name}`}>
-            <header className="flex h-12 shrink-0 items-center gap-3 border-b border-white/10 px-4">
-              <span className="min-w-0 flex-1 truncate text-xs text-white" title={name}>{name}</span>
-              {controls(true)}
-            </header>
-            <div className="min-h-0 flex-1">
-              <PanoramaCanvas src={src} look={look} onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp} onWheel={handleWheel} onDoubleClick={handleDoubleClick} className="h-full min-h-[min(65vh,720px)] w-full" />
-            </div>
-            <footer className="shrink-0 border-t border-white/10 px-4 py-2 text-center text-[10px] text-white/55">{hasPanoramaRatio === false ? '此图片不是标准 2:1 等距柱状全景，球面环视会产生变形。' : '拖动旋转视角 · 滚轮缩放 · 双击重置'}</footer>
-          </section>
-        </div>,
-        document.body,
-      ) : null}
+      <ElasticDialog trigger={interactive ? previewTrigger : null} backdrop="panorama" onDismiss={() => setPreviewTrigger(null)}
+        onAfterClose={() => setPreviewTrigger(null)} aria-label={`全景查看：${name}`}
+        className="w-[calc(100%-32px)] max-w-[1440px] overflow-hidden rounded-[16px] border border-white/15 bg-[#101010] p-0 shadow-[0_24px_100px_rgba(0,0,0,.75)]">
+        <section className="flex max-h-[calc(100dvh-34px)] flex-col">
+          <header className="flex h-12 shrink-0 items-center gap-3 border-b border-white/10 px-4">
+            <span className="min-w-0 flex-1 truncate text-xs text-white" title={name}>{name}</span>
+            {controls(true)}
+          </header>
+          <div className="min-h-0 flex-1">
+            <PanoramaCanvas src={src} look={look} onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp} onWheel={handleWheel} onDoubleClick={handleDoubleClick} className="h-full min-h-[min(65dvh,720px,calc(100dvh-130px))] w-full" />
+          </div>
+          <footer className="shrink-0 border-t border-white/10 px-4 py-2 text-center text-[10px] text-white/55">{hasPanoramaRatio === false ? '此图片不是标准 2:1 等距柱状全景，球面环视会产生变形。' : '拖动旋转视角 · 滚轮缩放 · 双击重置'}</footer>
+        </section>
+      </ElasticDialog>
     </>
   );
 }

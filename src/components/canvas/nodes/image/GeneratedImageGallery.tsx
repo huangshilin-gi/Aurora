@@ -2,9 +2,11 @@
 
 import { useRef } from 'react';
 import { useReactFlow } from '@xyflow/react';
-import { ChevronLeft, ChevronRight, ImagePlus } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { WorkflowNodeIcon } from '@/components/canvas/WorkflowNodeIcon';
 import { GenerationLoading } from '@/components/workspace/GenerationLoading';
 import { getWorkflowMediaUrl } from '@/lib/media-url';
+import { prepareMissingImageNodes } from '@/features/image-generation/workflow';
 import type { WorkflowNode } from '@/lib/workflow-types';
 
 const navigationClass = 'nodrag nopan grid size-11 place-items-center rounded-[9px] text-secondary transition-colors hover:bg-white/[.07] hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white disabled:cursor-default disabled:opacity-25 disabled:hover:bg-transparent';
@@ -16,6 +18,9 @@ export function GeneratedImageGallery({ id, data }: { id: string; data: Workflow
   const multiple = images.length > 1;
   const selectedIndex = Math.max(0, images.findIndex((image) => (image.storageUrl ?? image.url) === (data.media?.storageUrl ?? data.media?.url)));
   const generating = data.imageGenerationStatus === 'generating';
+  const requestedCount = data.imageConfig?.count ?? 1;
+  const missingCount = data.imageGenerationStatus === 'succeeded' && data.generatedImages?.length
+    ? Math.max(0, requestedCount - images.length) : 0;
   const showImage = (index: number) => {
     if (generating || index < 0 || index >= images.length || index === selectedIndex) return;
     flow.updateNodeData(id, { media: images[index] });
@@ -59,7 +64,7 @@ export function GeneratedImageGallery({ id, data }: { id: string; data: Workflow
               </div>
             ))}
           </div>
-        ) : !generating ? <div className="flex h-full flex-col items-center justify-center gap-2 text-muted"><ImagePlus size={22} strokeWidth={1.5} /><span className="text-[10px]">生成结果预览</span></div> : null}
+        ) : !generating ? <div className="flex h-full flex-col items-center justify-center gap-2 text-muted"><WorkflowNodeIcon kind="image" size={22} /><span className="text-[10px]">生成结果预览</span></div> : null}
         {generating ? <GenerationLoading kind="image" label={`正在生成 ${data.imageConfig?.count ?? 1} 张图片`} /> : null}
         {data.imageGenerationStatus === 'failed' ? <div role="alert" className="absolute inset-x-2 bottom-2 z-10 rounded-md bg-black/75 px-2 py-1.5 text-[10px] text-danger">生成失败：{data.imageError}</div> : null}
       </div>
@@ -70,7 +75,13 @@ export function GeneratedImageGallery({ id, data }: { id: string; data: Workflow
           <button type="button" className={navigationClass} aria-label="下一张图片" title="下一张" disabled={generating || selectedIndex === images.length - 1} onClick={(event) => { event.stopPropagation(); showImage(selectedIndex + 1); }}><ChevronRight size={18} aria-hidden="true" /></button>
         </div>
       ) : null}
-      {data.generatedImages?.length && images.length !== (data.imageConfig?.count ?? 1) ? <p className="px-3 pb-2 pt-1 text-center text-[10px] text-muted">本次返回 {images.length} / {data.imageConfig?.count ?? 1} 张</p> : null}
+      {missingCount > 0 ? (
+        <div className="flex flex-wrap items-center justify-center gap-x-2 px-3 text-[10px] text-muted">
+          <span>本次返回 {images.length} / {requestedCount} 张</span>
+          <button type="button" className="nodrag nopan min-h-9 px-1 text-secondary underline underline-offset-4 hover:text-ink focus-visible:rounded focus-visible:outline-2"
+            onClick={(event) => { event.stopPropagation(); prepareMissingImageNodes(id, flow); }}>添加 {missingCount} 个补生成节点</button>
+        </div>
+      ) : null}
     </section>
   );
 }

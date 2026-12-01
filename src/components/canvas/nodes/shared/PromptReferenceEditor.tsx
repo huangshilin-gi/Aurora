@@ -2,6 +2,7 @@
 
 import { useCallback, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CompositionEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
+import type { IconfontName } from '@/components/Iconfont';
 import type { WorkflowMediaAsset } from '@/lib/workflow-types';
 
 export type PromptReferenceCandidate = {
@@ -28,9 +29,11 @@ type PromptReferenceEditorProps = {
   integrated?: boolean;
   menuPlacement?: 'top' | 'bottom';
   emptyHint?: string;
+  expanded?: boolean;
   onSubmit?: () => void;
   footer?: ReactNode;
   fixedPrefix?: string;
+  fixedPrefixIcon?: IconfontName;
 };
 
 type MentionRange = { node: Text; start: number; end: number; query: string };
@@ -89,14 +92,23 @@ function createReferenceChip(candidate: PromptReferenceCandidate): HTMLElement {
   return chip;
 }
 
-/** 把纯文本中的 @别名还原成可视标签，同时保留普通提示词文本。 */
-function createFixedPrefixChip(value: string): HTMLElement {
+function createFixedPrefixChip(value: string, iconName?: IconfontName): HTMLElement {
   const chip = document.createElement('span');
   chip.contentEditable = 'false';
   chip.dataset.promptFixedPrefix = value;
-  chip.className = 'mx-0.5 inline-flex shrink-0 items-center rounded-[7px] border border-white/[.2] bg-white/[.1] px-2 py-1 align-baseline text-[11px] font-medium leading-none text-[#ededed]';
-  chip.textContent = value;
+  chip.className = 'mx-0.5 inline-flex shrink-0 items-center gap-1 rounded-[7px] border border-white/[.2] bg-white/[.1] px-2 py-1 align-baseline text-[11px] font-medium leading-none text-[#ededed]';
   chip.setAttribute('aria-label', value);
+  if (iconName) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.classList.add('iconfont', 'text-[13px]');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    const use = document.createElementNS(svg.namespaceURI, 'use');
+    use.setAttribute('href', `#${iconName}`);
+    svg.append(use);
+    chip.append(svg);
+  }
+  chip.append(document.createTextNode(value));
   return chip;
 }
 
@@ -106,11 +118,11 @@ function hasFixedPrefixChip(editor: HTMLElement, fixedPrefix?: string): boolean 
   )));
 }
 
-function renderPromptValue(editor: HTMLDivElement, value: string, candidates: PromptReferenceCandidate[], fixedPrefix?: string) {
+function renderPromptValue(editor: HTMLDivElement, value: string, candidates: PromptReferenceCandidate[], fixedPrefix?: string, fixedPrefixIcon?: IconfontName) {
   const fragment = document.createDocumentFragment();
   let editableValue = value;
   if (fixedPrefix) {
-    fragment.append(createFixedPrefixChip(fixedPrefix), document.createTextNode(' '));
+    fragment.append(createFixedPrefixChip(fixedPrefix, fixedPrefixIcon), document.createTextNode(' '));
     editableValue = value.startsWith(fixedPrefix) ? value.slice(fixedPrefix.length).trimStart() : value;
   }
   const candidateByName = new Map(candidates
@@ -211,9 +223,11 @@ export function PromptReferenceEditor({
   integrated = false,
   menuPlacement = 'top',
   emptyHint = '没有匹配的已连接素材',
+  expanded = false,
   onSubmit,
   footer,
   fixedPrefix,
+  fixedPrefixIcon,
 }: PromptReferenceEditorProps) {
   const listId = useId();
   const editorRef = useRef<HTMLDivElement>(null);
@@ -279,10 +293,15 @@ export function PromptReferenceEditor({
   useLayoutEffect(() => {
     const editor = editorRef.current;
     if (!editor) return;
-    const hasFixedPrefix = Array.from(editor.children).some((child) => child instanceof HTMLElement && child.dataset.promptFixedPrefix === fixedPrefix);
-    if (serializePromptNode(editor) === value && (!fixedPrefix || hasFixedPrefix)) return;
-    renderPromptValue(editor, value, candidates, fixedPrefix);
-  }, [value, candidates, fixedPrefix]);
+    const prefixChip = editor.querySelector('[data-prompt-fixed-prefix]');
+    const iconHref = prefixChip?.querySelector('use')?.getAttribute('href') ?? undefined;
+    const expectedIconHref = fixedPrefixIcon ? `#${fixedPrefixIcon}` : undefined;
+    const prefixMatches = fixedPrefix
+      ? prefixChip?.getAttribute('data-prompt-fixed-prefix') === fixedPrefix && iconHref === expectedIconHref
+      : !prefixChip;
+    if (serializePromptNode(editor) === value && prefixMatches) return;
+    renderPromptValue(editor, value, candidates, fixedPrefix, fixedPrefixIcon);
+  }, [value, candidates, fixedPrefix, fixedPrefixIcon]);
 
   const refreshMention = useCallback(() => {
     const editor = editorRef.current;
@@ -414,10 +433,10 @@ export function PromptReferenceEditor({
   };
 
   return (
-    <div className={`relative ${footer ? 'rounded-[14px] border border-white/[.13] bg-black/30 transition-[border-color,box-shadow] focus-within:border-white/35 focus-within:ring-2 focus-within:ring-white/[.06]' : ''}`}>
+    <div className={`relative ${expanded ? 'flex min-h-0 flex-1 flex-col' : ''} ${footer ? 'rounded-[14px] bg-black/30 transition-colors focus-within:bg-black/45' : ''}`}>
       <div
         ref={editorRef}
-        className={`nodrag nowheel w-full overflow-y-auto whitespace-pre-wrap break-words leading-[1.75] text-[#e5e5e5] outline-none empty:before:content-[attr(data-placeholder)] empty:before:text-muted ${integrated ? 'min-h-[112px] max-h-52 bg-transparent px-0 py-2 text-[13px]' : `px-3 py-2.5 text-[12px] ${footer ? 'min-h-28 max-h-48 rounded-t-[13px]' : `rounded-[11px] border border-white/[.13] bg-black/30 transition focus:border-white/45 focus:ring-2 focus:ring-white/[.08] ${compact ? 'min-h-20 max-h-36' : 'min-h-[112px]'}`}`}`}
+        className={`nodrag nowheel w-full overflow-y-auto whitespace-pre-wrap break-words leading-[1.75] text-[#e5e5e5] outline-none empty:before:content-[attr(data-placeholder)] empty:before:text-muted ${integrated ? `${expanded ? 'min-h-[min(320px,45dvh)] max-h-none flex-1' : 'min-h-[112px] max-h-52'} bg-transparent px-0 py-2 text-[13px]` : `px-3 py-2.5 text-[12px] ${footer ? 'min-h-28 max-h-48 rounded-t-[13px]' : `rounded-[11px] border border-white/[.13] bg-black/30 transition focus:border-white/45 focus:ring-2 focus:ring-white/[.08] ${compact ? 'min-h-20 max-h-36' : 'min-h-[112px]'}`}`}`}
         contentEditable={!disabled}
         suppressContentEditableWarning
         role="textbox"

@@ -28,13 +28,13 @@ export function CanvasWorkspace({ canvasId }: { canvasId: string }) {
     setError('');
     void loadCanvas(canvasId, mediaSession).then((canvas) => {
       if (!active) { mediaSession.dispose(); return; }
-      if (!canvas) { setError('找不到这张画布。请在创建它的浏览器中打开，或返回工作台新建画布。'); return; }
+      if (!canvas) { setError('找不到这张画布，请返回工作台新建画布。'); return; }
       setLoaded({ canvas, mediaSession });
     }).catch((cause: unknown) => { if (active) setError(describeStorageError(cause)); });
     return () => { active = false; mediaSession.dispose(); };
   }, [account, canvasId, attempt, router]);
 
-  if (account && loaded) return <CanvasEditor key={canvasId} initialCanvas={loaded.canvas} mediaSession={loaded.mediaSession} />;
+  if (account && loaded) return <CanvasEditor key={canvasId} account={account} initialCanvas={loaded.canvas} mediaSession={loaded.mediaSession} />;
   return (
     <main className="workbench flex min-h-dvh flex-col items-center justify-center gap-5 bg-canvas px-6 text-center text-ink">
       {error ? <>

@@ -3,6 +3,7 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Clock3, Crosshair, Image as ImageIcon, Play, Plus, X } from 'lucide-react';
+import { useElasticPopover } from '@/components/elastic-dialog-motion';
 import { findHistoryNode, historyMedia } from '@/features/generation-history/history';
 import type { GenerationHistoryEntry } from '@/features/generation-history/types';
 import type { WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
@@ -44,6 +45,7 @@ export function GenerationHistory({ entries, nodes, onLocate, onRestore }: Props
   const rootRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLElement>(null);
   const panelId = useId();
+  const panelPresent = useElasticPopover(open, position !== null, panelRef, triggerRef);
   const visible = useMemo(() => entries.filter((entry) => filter === 'all' || entry.kind === filter)
     .toSorted((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)), [entries, filter]);
   const current = active ? entries.find((entry) => entry.id === active.id) : undefined;
@@ -76,10 +78,14 @@ export function GenerationHistory({ entries, nodes, onLocate, onRestore }: Props
       setPosition({ left, top, width, maxHeight, previewLeft, previewWidth });
     };
     const outside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !rootRef.current?.contains(event.target) && !trigger.contains(event.target)) { setOpen(false); setActive(null); }
+      if (event.target instanceof Node && !rootRef.current?.contains(event.target) && !trigger.contains(event.target)) setOpen(false);
     };
     const escape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); setActive(null); trigger.focus(); }
+      if (event.key !== 'Escape' || (event.target instanceof Element && event.target.closest('dialog[open]'))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      trigger.focus();
     };
     update();
     const focusFrame = requestAnimationFrame(() => panel.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true }));
@@ -109,7 +115,7 @@ export function GenerationHistory({ entries, nodes, onLocate, onRestore }: Props
       <span>{currentNode ? '已在画布中' : '已从画布中移除'}</span>
       <button type="button" className={styles.action} onClick={() => {
         if (currentNode) onLocate(current, active?.index ?? 0); else onRestore(current, active?.index ?? 0);
-        setOpen(false); setActive(null); triggerRef.current?.focus();
+        setOpen(false); triggerRef.current?.focus();
       }}>
         {currentNode ? <Crosshair size={14} aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}{currentNode ? '定位节点' : '重新添加'}
       </button>
@@ -121,11 +127,17 @@ export function GenerationHistory({ entries, nodes, onLocate, onRestore }: Props
 
   return <>
     <button ref={triggerRef} type="button" className={styles.trigger} title="生成历史" aria-label="生成历史" aria-expanded={open} aria-haspopup="dialog" aria-controls={open ? panelId : undefined}
-      onClick={() => { setPosition(null); setActive(null); setOpen((value) => !value); }}><Clock3 size={17} aria-hidden="true" /></button>
-    {open ? createPortal(<div ref={rootRef} className="nodrag nopan nowheel" onKeyDown={(event) => event.stopPropagation()}>
+      onClick={() => {
+        if (!open) {
+          if (!panelPresent) setPosition(null);
+          setActive(null);
+        }
+        setOpen(!open);
+      }}><Clock3 size={17} aria-hidden="true" /></button>
+    {panelPresent ? createPortal(<div ref={rootRef} inert={!open} className="nodrag nopan nowheel" onKeyDown={(event) => event.stopPropagation()}>
       <div ref={panelRef} id={panelId} data-generation-history role="dialog" aria-label="生成历史" className={styles.panel}
         style={position ? { left: position.left, top: position.top, width: position.width, maxHeight: position.maxHeight } : { visibility: 'hidden' }}>
-        <div className={styles.heading}><h2>生成历史</h2><button type="button" className={styles.close} aria-label="关闭生成历史" onClick={() => { setOpen(false); setActive(null); triggerRef.current?.focus(); }}><X size={16} aria-hidden="true" /></button></div>
+        <div className={styles.heading}><h2>生成历史</h2><button type="button" className={styles.close} aria-label="关闭生成历史" onClick={() => { setOpen(false); triggerRef.current?.focus(); }}><X size={16} aria-hidden="true" /></button></div>
         <div className={styles.tabs} role="tablist" aria-label="历史类型">
           {tabs.map((tab, index) => <button key={tab.value} id={`${panelId}-${tab.value}`} data-history-tab={tab.value} type="button" role="tab" aria-selected={filter === tab.value}
             aria-controls={`${panelId}-results`} tabIndex={filter === tab.value ? 0 : -1} onClick={() => changeFilter(tab.value)} onKeyDown={(event) => tabKeyDown(event, index)}>{tab.label}</button>)}

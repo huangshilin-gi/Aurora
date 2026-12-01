@@ -4,6 +4,7 @@ import { NodeToolbar, Position, useReactFlow, useStore } from '@xyflow/react';
 import { ArrowRight, CircleAlert, ScanLine } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { shallow } from 'zustand/shallow';
+import { NodeVideoPreview } from '@/components/canvas/nodes/shared/NodeVideoPreview';
 import { GenerationLoading } from '@/components/workspace/GenerationLoading';
 import { referenceNamePattern } from '@/features/image-generation/references';
 import { cancelMotionNode, runMotionNode } from '@/features/motion-capture/workflow';
@@ -98,7 +99,7 @@ export function MotionCaptureNode({ id, data, capture = captureMotion }: { id: s
         </NodeToolbar>
       ) : null}
       <div className="relative">
-        {data.media?.kind === 'video' ? <video inert={processing} className="nowheel block h-auto w-full cursor-grab object-contain active:cursor-grabbing" src={data.media.url} controls preload="metadata" draggable={false} aria-label="动作捕捉处理结果" />
+        {data.media?.kind === 'video' ? <NodeVideoPreview key={data.media.url} src={data.media.url} label="深度捕捉结果" disabled={processing} />
           : <div aria-hidden={processing || undefined} className="flex aspect-video flex-col items-center justify-center gap-2 text-secondary"><ScanLine size={24} strokeWidth={1.5} aria-hidden="true" /><span className="text-[11px]">连接视频素材，生成深度视频</span></div>}
         {processing ? <GenerationLoading kind="depth" label={stage} progress={progress} /> : null}
       </div>

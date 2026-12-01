@@ -31,7 +31,7 @@ export type PublicImageProviderConfig = {
   provider: string;
   providerLabel: string;
   model: string;
-  models: ImageModelOption[];
+  models: Array<ImageModelOption & { providerLabel: string }>;
   apiKeyConfigured: boolean;
   supported: boolean;
 };

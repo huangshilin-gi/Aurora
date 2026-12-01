@@ -1,5 +1,5 @@
 const desktopConfig = Object.freeze({
-  developmentUrl: 'http://127.0.0.1:3101',
+  developmentUrl: 'http://127.0.0.1:3000',
   // Fill this with the deployed website URL before creating a release package.
   productionUrl: '',
 });

@@ -4,6 +4,7 @@ import { Check, ChevronDown, LoaderCircle } from 'lucide-react';
 import { useStoreApi } from '@xyflow/react';
 import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { useElasticPopover } from '@/components/elastic-dialog-motion';
 import styles from './GenerationControls.module.css';
 
 type Option = { label: string; value: string };
@@ -124,8 +125,11 @@ export function GenerationControls({ model, groups, summary, disabled, loading =
   const settingsRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<'model' | 'settings' | null>(null);
+  const [lastMenu, setLastMenu] = useState<'model' | 'settings'>('settings');
   const [position, setPosition] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
   const selectedModel = model.options.find((option) => option.value === model.value)?.label || model.value || '未配置模型';
+  const shownMenu = open ?? lastMenu;
+  const popoverPresent = useElasticPopover(Boolean(open) && !disabled, position !== null, popoverRef, shownMenu === 'model' ? modelRef : settingsRef);
 
   useLayoutEffect(() => {
     if (!open || disabled) return;
@@ -146,12 +150,11 @@ export function GenerationControls({ model, groups, summary, disabled, loading =
       if (event.target instanceof Node && !rootRef.current?.contains(event.target) && !popover.contains(event.target)) setOpen(null);
     };
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        setOpen(null);
-        trigger.focus();
-      }
+      if (event.key !== 'Escape' || (event.target instanceof Element && event.target.closest('dialog[open]'))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(null);
+      trigger.focus();
     };
     updatePosition();
     popover.querySelector<HTMLButtonElement>('[aria-checked="true"], [aria-selected="true"], button')?.focus({ preventScroll: true });
@@ -175,8 +178,13 @@ export function GenerationControls({ model, groups, summary, disabled, loading =
   }, [open, disabled, flowStore]);
 
   const toggle = (menu: 'model' | 'settings') => {
-    setPosition(null);
-    setOpen((current) => current === menu ? null : menu);
+    if (open === menu) {
+      setOpen(null);
+      return;
+    }
+    if (!popoverPresent) setPosition(null);
+    setLastMenu(menu);
+    setOpen(menu);
   };
   const openFromKeyboard = (event: KeyboardEvent<HTMLButtonElement>, menu: 'model' | 'settings') => {
     if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
@@ -185,8 +193,7 @@ export function GenerationControls({ model, groups, summary, disabled, loading =
       popoverRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"], [aria-selected="true"], button')?.focus();
       return;
     }
-    setPosition(null);
-    setOpen(menu);
+    toggle(menu);
   };
 
   return (
@@ -203,12 +210,12 @@ export function GenerationControls({ model, groups, summary, disabled, loading =
         <span className={styles.summary}>{summary.map((value, index) => <span key={index}>{index > 0 ? <span className={styles.separator} aria-hidden="true">·</span> : null}{value}</span>)}</span>
         <ChevronDown size={14} className={open === 'settings' ? styles.expandedChevron : ''} aria-hidden="true" />
       </button>
-      {open && !disabled ? createPortal(
-        <div ref={popoverRef} id={menuId} data-generation-popover className={`nodrag nopan nowheel ${styles.popover} ${open === 'model' ? styles.modelPopover : ''}`}
-          role={open === 'settings' ? 'dialog' : 'listbox'} aria-label={open === 'settings' ? '生成参数' : '生成模型'}
-          style={position ?? { visibility: 'hidden', left: 0, top: 0, width: Math.min(open === 'settings' ? 560 : 280, window.innerWidth - 24) }}
+      {popoverPresent ? createPortal(
+        <div ref={popoverRef} id={menuId} data-generation-popover inert={!open || disabled} className={`nodrag nopan nowheel ${styles.popover} ${shownMenu === 'model' ? styles.modelPopover : ''}`}
+          role={shownMenu === 'settings' ? 'dialog' : 'listbox'} aria-label={shownMenu === 'settings' ? '生成参数' : '生成模型'}
+          style={position ?? { visibility: 'hidden', left: 0, top: 0, width: Math.min(shownMenu === 'settings' ? 560 : 280, window.innerWidth - 24) }}
           onKeyDown={moveOptionFocus}>
-          {open === 'model' ? <>
+          {shownMenu === 'model' ? <>
             {model.description ? <p className={styles.groupLabel}>{model.description}</p> : null}
             {model.options.map((option) => <button key={option.value} type="button" role="option" aria-selected={option.value === model.value}
               tabIndex={option.value === model.value ? 0 : -1}

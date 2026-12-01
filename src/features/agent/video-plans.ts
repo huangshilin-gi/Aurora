@@ -15,7 +15,7 @@ export function createVideoPlanSchema(context: AgentPlanningContext, model: stri
     properties: {
       kind: { type: 'string', enum: ['video'] },
       title: { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S' },
-      summary: { type: 'string', minLength: 1, maxLength: 2000, pattern: '\\S', description: '中文说明连线、深度处理和参数；等待立即生成，不声称已执行' },
+      summary: { type: 'string', minLength: 1, maxLength: 2000, pattern: '\\S', description: '中文简要说明素材连线、深度处理和视频参数，并说明提交方案后会自动执行。不要声称生成已完成' },
       prompt: { type: 'string', minLength: 1, maxLength: 12_000, pattern: '\\S', description: '完整视频提示词。人物、背景可以仅用文字描述。引用原素材名称；深度替换由程序执行' },
       referenceNames: { type: 'array', maxItems: Math.min(names.length, profile.maxReferences), uniqueItems: true,
         items: { type: 'string', pattern: referenceNamePattern.source, ...(names.length ? { enum: names } : {}) } },

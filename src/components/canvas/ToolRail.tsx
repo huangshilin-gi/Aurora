@@ -3,6 +3,7 @@
 import { useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { nodePalette, type ToolItem } from './node-palette';
+import { WorkflowNodeIcon } from './WorkflowNodeIcon';
 import type { WorkflowNodeKind } from '@/lib/workflow-types';
 
 const materialTool = nodePalette.find((tool) => tool.kind === 'material')!;
@@ -38,7 +39,7 @@ export function ToolRail({ onAddNode, onUploadMaterial, hideOnNarrow = false }: 
             onPointerEnter={(event) => { if (event.pointerType !== 'touch') showName(event.currentTarget, tool); }}
             onFocus={(event) => { if (event.currentTarget.matches(':focus-visible')) showName(event.currentTarget, tool); }}
             onBlur={() => setHint(null)} aria-label={`添加${tool.label}`}>
-            <tool.icon size={20} aria-hidden="true" />
+            <WorkflowNodeIcon kind={tool.kind} size={20} />
           </button>
         ))}
       </div>

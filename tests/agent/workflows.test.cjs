@@ -19,11 +19,12 @@ function load(file) {
 const { collectAgentImages, imageAssetKey } = load(path.join(root, 'src/features/agent/images.ts'));
 const { parseImagePlan, parsePlanningContext } = load(path.join(root, 'src/features/agent/plans.ts'));
 const { buildAgentImageWorkflow, getAgentTaskStatus } = load(path.join(root, 'src/features/agent/workflows.ts'));
-const { imageWorkflowSignature, runImageNodeGeneration, getImageNodeConfig } = load(path.join(root, 'src/features/image-generation/workflow.ts'));
+const { imageWorkflowSignature, runImageNodeGeneration, getImageNodeConfig, prepareMissingImageNodes } = load(path.join(root, 'src/features/image-generation/workflow.ts'));
+const { runAgentWorkflow } = load(path.join(root, 'src/features/agent/video-execution.ts'));
 
 const media = (name) => ({ kind: 'image', name: `${name}.png`, mimeType: 'image/png', url: `https://assets.example/${name}.png`, storageUrl: `https://assets.example/${name}.png` });
 const attachment = (name) => ({ id: name, ...media(name) });
-const plan = { title: '背景与小狗合成', summary: '连接两张素材，准备方形 2K 图片，等待确认。', prompt: '以 @image1 为背景，@image2 小狗坐在中央仰望天空。', referenceNames: ['image1', 'image2'], aspectRatio: '1:1', size: '2K', model: 'gpt-image-2', count: 1 };
+const plan = { title: '背景与小狗合成', summary: '连接两张素材，准备方形 2K 图片，提交后自动生成。', prompt: '以 @image1 为背景，@image2 小狗坐在中央仰望天空。', referenceNames: ['image1', 'image2'], aspectRatio: '1:1', size: '2K', model: 'gpt-image-2', count: 1 };
 const images = () => collectAgentImages([], [], [attachment('background'), attachment('dog')]);
 const context = () => ({ images: images().map(({ referenceName, fileName }) => ({ referenceName, fileName })) });
 const build = () => buildAgentImageWorkflow(plan, images(), [], [], 1);
@@ -126,7 +127,7 @@ test('canvas setup creates two material nodes and one configured image node with
   assert.equal(request.mock.callCount(), 0);
 });
 
-test('confirmation becomes stale when prompt, size, image or connection changes; moving a node is safe', () => {
+test('workflow signatures become stale when prompt, size, image or connection changes; moving a node is safe', () => {
   const built = build();
   assert.equal(getAgentTaskStatus(built.task, built.nodes, built.edges), 'ready');
   assert.equal(getAgentTaskStatus(built.task, built.nodes.map((node) => ({ ...node, position: { x: 999, y: 111 } })), built.edges), 'ready');
@@ -140,7 +141,7 @@ test('confirmation becomes stale when prompt, size, image or connection changes;
   assert.equal(getAgentTaskStatus({ ...built.task, status: 'cancelled' }, built.nodes, built.edges), 'cancelled');
 });
 
-test('shared generation runner waits for explicit approval and submits ordered references once, even with concurrent calls', async (t) => {
+test('shared generation runner checks its pre-submit guard and submits ordered references once', async (t) => {
   const built = build();
   const flow = fakeFlow(built);
   let approve;
@@ -169,7 +170,28 @@ test('shared generation runner waits for explicit approval and submits ordered r
   assert.equal(getAgentTaskStatus(built.task, flow.getNodes(), flow.getEdges()), 'succeeded');
 });
 
-test('failed approval, missing images and interrupted requests never auto-submit or auto-retry', async (t) => {
+test('Agent automatically submits a prepared image workflow after the canvas saves', async (t) => {
+  const built = build();
+  const flow = fakeFlow(built);
+  let saves = 0;
+  let submissions = 0;
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url === '/api/image/config') return Response.json({ supported: true, apiKeyConfigured: true, models: [{ value: plan.model }] });
+    assert.equal(url, '/api/image/generate');
+    submissions += 1;
+    assert.equal(options.body.get('prompt'), plan.prompt);
+    return Response.json({ image: media('automatic-image') });
+  });
+
+  await runAgentWorkflow(built.task, flow, { signal: new AbortController().signal, flush: async () => { saves += 1; return true; } });
+
+  assert.equal(saves, 1);
+  assert.equal(submissions, 1);
+  assert.equal(flow.getNodes().at(-1).data.imageGenerationStatus, 'succeeded');
+  assert.equal(getAgentTaskStatus(built.task, flow.getNodes(), flow.getEdges()), 'succeeded');
+});
+
+test('rejected pre-submit guards, missing images and interrupted requests never submit or retry', async (t) => {
   const built = build();
   const flow = fakeFlow(built);
   let paid = 0;
@@ -178,7 +200,7 @@ test('failed approval, missing images and interrupted requests never auto-submit
     paid++;
     throw new Error('network');
   });
-  await assert.rejects(runImageNodeGeneration(built.task.imageNodeId, flow, { beforeSubmit: async () => { throw new Error('not approved'); } }), /not approved/);
+  await assert.rejects(runImageNodeGeneration(built.task.imageNodeId, flow, { beforeSubmit: async () => { throw new Error('canvas changed'); } }), /canvas changed/);
   assert.equal(paid, 0);
   assert.equal(getAgentTaskStatus({ ...built.task, status: 'generating' }, flow.getNodes(), flow.getEdges()), 'failed');
   const missing = fakeFlow(built); missing.setEdges([]);
@@ -230,7 +252,7 @@ test('three-image plans use one request then split into independent grouped resu
   assert.equal(new Set(outputs.map((node) => node.data.referenceName)).size, 3);
 });
 
-test('partial image responses preserve actual results without issuing more requests; old plans default to one', async (t) => {
+test('partial image responses reserve an empty node for each missing result without resubmitting from the canvas', async (t) => {
   const { count: _count, ...legacy } = plan;
   assert.equal(parseImagePlan(legacy, context(), [plan.model]).count, 1);
   const built = buildAgentImageWorkflow({ ...plan, count: 3 }, images(), [], [], 1);
@@ -244,8 +266,12 @@ test('partial image responses preserve actual results without issuing more reque
   await runImageNodeGeneration(built.task.imageNodeId, flow);
   assert.equal(calls, 1);
   const outputs = flow.getNodes().filter((node) => node.data.kind === 'image');
-  assert.equal(outputs.length, 2);
-  assert.deepEqual(outputs.map((node) => node.data.media.name), ['partial1.png', 'partial2.png']);
+  assert.equal(outputs.length, 3);
+  assert.deepEqual(outputs.map((node) => node.data.media?.name), ['partial1.png', 'partial2.png', undefined]);
+  assert.equal(outputs[2].data.imageGenerationStatus, 'failed');
+  assert.equal(outputs[2].data.imageConfig.count, 1);
+  assert.equal(outputs[2].data.generationId, undefined);
+  assert.deepEqual(flow.getEdges().filter((edge) => edge.target === outputs[2].id).map((edge) => edge.source), built.edges.map((edge) => edge.source));
   assert.ok(outputs.every((node) => node.data.group?.id === outputs[0].data.group?.id));
   assert.equal(getAgentTaskStatus(built.task, flow.getNodes(), flow.getEdges()), 'succeeded');
   for (const count of [0, 11, 1.5, '3', NaN]) {
@@ -253,4 +279,35 @@ test('partial image responses preserve actual results without issuing more reque
     await assert.rejects(runImageNodeGeneration(invalid.getNodes().at(-1).id, invalid), /生成张数/);
   }
   assert.equal(calls, 1);
+});
+
+test('a saved one-of-two result can add and fill a second node without replacing the first image', async (t) => {
+  const built = buildAgentImageWorkflow({ ...plan, count: 2 }, images(), [], [], 1);
+  const flow = fakeFlow(built);
+  const id = built.task.imageNodeId;
+  const first = media('saved-first');
+  flow.updateNodeData(id, { media: first, generatedImages: [first], generationId: 'saved-generation', generatedAt: 100, imageGenerationStatus: 'succeeded' });
+  let submitted = 0;
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url === '/api/image/config') return Response.json({ supported: true, apiKeyConfigured: true, models: [{ value: plan.model }] });
+    assert.equal(url, '/api/image/generate');
+    assert.equal(options.body.get('count'), '1');
+    assert.deepEqual(JSON.parse(options.body.get('referenceNames')), ['image1', 'image2']);
+    submitted++;
+    return Response.json({ images: [media('saved-second')] });
+  });
+
+  prepareMissingImageNodes(id, flow);
+  prepareMissingImageNodes(id, flow);
+  const nodes = flow.getNodes().filter((node) => node.data.kind === 'image');
+  assert.equal(nodes.length, 2);
+  assert.equal(nodes[0].data.generationId, 'saved-generation');
+  assert.equal(nodes[0].data.generatedAt, 100);
+  assert.equal(nodes[1].data.media, undefined);
+  assert.equal(submitted, 0);
+  await runImageNodeGeneration(nodes[1].id, flow);
+  const results = flow.getNodes().filter((node) => node.data.kind === 'image');
+  assert.equal(submitted, 1);
+  assert.deepEqual(results.map((node) => node.data.media.name), ['saved-first.png', 'saved-second.png']);
+  assert.equal(results[0].data.group.id, results[1].data.group.id);
 });

@@ -1,9 +1,14 @@
 'use client';
 
-import { ArrowUp, AtSign, BriefcaseBusiness, CircleAlert, LoaderCircle } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { GenerationPointsCost } from '@/components/GenerationPointsCost';
+import { getImagePointsCost } from '@/features/points/pricing';
+
+import { ArrowUp, AtSign, CircleAlert, LoaderCircle, Maximize2, Minimize2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { NodeToolbar, Position, useReactFlow, useStore } from '@xyflow/react';
 import { shallow } from 'zustand/shallow';
+import { captureDialogTrigger, type DialogTrigger } from '@/components/ElasticDialog';
+import { Iconfont } from '@/components/Iconfont';
 import { defaultImageNodeConfig } from '@/components/canvas/node-palette';
 import { PromptReferenceEditor, type PromptReferenceCandidate } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
 import { GenerationControls } from '@/components/canvas/nodes/shared/GenerationControls';
@@ -15,10 +20,12 @@ import type { PublicImageProviderConfig } from '@/features/image-generation/type
 import type { ImageNodeConfig, WorkflowNode } from '@/lib/workflow-types';
 import { getImageReferences, runImageNodeGeneration, syncLinkedPrompt } from '@/features/image-generation/workflow';
 import { maxImageCount } from '@/features/image-generation/count';
-import { ImageToolbox } from './ImageToolbox';
-import toolboxStyles from './ImageToolbox.module.css';
-import { getImagePresetLabel, getPresetReferencePrompt, isPromptSkillPreset, updatePromptForImagePreset, withImagePresetTag } from '@/features/image-generation/presets';
+import { ImagePresetDialog } from './ImagePresetDialog';
+import { GenerationPanelDialog } from '../shared/GenerationPanelDialog';
+import { getFixedImagePresetAspectRatio, getImagePresetLabel, getPresetReferencePrompt, isPromptSkillPreset, updatePromptForImagePreset, withImagePresetTag } from '@/features/image-generation/presets';
 import { extractMentionedReferenceNames } from '@/features/image-generation/references';
+
+const imagePresetIcon = 'icon-yushewenti4';
 
 export function ImageGenerationToolbar({ id, data }: { id: string; data: WorkflowNode['data'] }) {
   const flow = useReactFlow<WorkflowNode>();
@@ -78,14 +85,8 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
   }, [config, data.linkedPromptSnapshot, flow, id, linkedPrompt]);
 
   const promptEditorRef = useRef<{ openReferences: () => void }>(null);
-  const toolboxTooltipId = useId();
-  const toolboxId = useId();
-  const toolboxButtonRef = useRef<HTMLButtonElement>(null);
-  const [toolboxOpen, setToolboxOpen] = useState(false);
-  const closeToolbox = () => {
-    setToolboxOpen(false);
-    toolboxButtonRef.current?.focus({ preventScroll: true });
-  };
+  const [presetTrigger, setPresetTrigger] = useState<DialogTrigger | null>(null);
+  const [panelTrigger, setPanelTrigger] = useState<DialogTrigger | null>(null);
   const [notice, setNotice] = useState('');
   const [providerConfig, setProviderConfig] = useState<PublicImageProviderConfig | null>(null);
   const [isCheckingProvider, setIsCheckingProvider] = useState(true);
@@ -126,7 +127,7 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
 
   const updatePreset = (presetId: WorkflowNode['data']['imagePresetId'], sourcePrompt = config.prompt) => {
     const prompt = updatePromptForImagePreset(sourcePrompt, data.imagePresetId, presetId);
-    const nextConfig = { ...config, prompt, ...(isPromptSkillPreset(presetId) ? { aspectRatio: '16:9' as const } : {}) };
+    const nextConfig = { ...config, prompt, aspectRatio: getFixedImagePresetAspectRatio(presetId) ?? config.aspectRatio };
     setConfig(nextConfig);
     flow.updateNodeData(id, { imagePresetId: presetId, imageConfig: nextConfig, body: prompt || '等待输入提示词' });
     setNotice('');
@@ -138,26 +139,27 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
     const usesPromptSkill = isPromptSkillPreset(data.imagePresetId);
     if (!usesPromptSkill) return;
     const prompt = withImagePresetTag(config.prompt, data.imagePresetId);
-    if (prompt === config.prompt && config.aspectRatio === '16:9') return;
-    const nextConfig = { ...config, prompt, aspectRatio: '16:9' as const };
+    const aspectRatio = getFixedImagePresetAspectRatio(data.imagePresetId) ?? config.aspectRatio;
+    if (prompt === config.prompt && aspectRatio === config.aspectRatio) return;
+    const nextConfig = { ...config, prompt, aspectRatio };
     setConfig(nextConfig);
     flow.updateNodeData(id, { imageConfig: nextConfig, body: prompt });
   }, [config, data.imagePresetId, flow, id]);
 
   const handleGenerate = async () => {
     if (isGenerating) return;
-    const shouldDistribute = !flow.getNode(id)?.data.media && config.count > 1;
+    const requestedCount = config.count;
     setNotice('正在生成图像，请稍候…');
     setIsGenerating(true);
     try {
       const images = await runImageNodeGeneration(id, flow, { config });
       const actual = images.length;
-      if (shouldDistribute && actual > 1) {
-        setNotice(actual === config.count ? actual + ' 张图片已拆分为独立节点并自动编组。'
-          : '本次返回 ' + actual + ' / ' + config.count + ' 张图片，已按实际结果创建节点并编组。');
+      if (requestedCount > 1) {
+        setNotice(actual === requestedCount ? actual + ' 张图片已拆分为独立节点并自动编组。'
+          : '本次返回 ' + actual + ' / ' + requestedCount + ' 张图片，可在空节点中补生成。');
       } else {
-        setNotice(actual === config.count ? actual + ' 张图片已生成，并显示在画布节点中。'
-          : '本次返回 ' + actual + ' / ' + config.count + ' 张图片，已保留所有结果。');
+        setNotice(actual === requestedCount ? actual + ' 张图片已生成，并显示在画布节点中。'
+          : '本次返回 ' + actual + ' / ' + requestedCount + ' 张图片，已保留所有结果。');
       }
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : '图像生成失败，请稍后重试。');
@@ -167,17 +169,14 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
   };
   const hasRequiredPresetReferences = !isPromptSkillPreset(data.imagePresetId)
     || extractMentionedReferenceNames(config.prompt).length > 0;
-  const usesPromptSkill = isPromptSkillPreset(data.imagePresetId);
-  const displayedAspectRatio = usesPromptSkill ? '16:9' : config.aspectRatio;
+  const fixedAspectRatio = getFixedImagePresetAspectRatio(data.imagePresetId);
+  const displayedAspectRatio = fixedAspectRatio ?? config.aspectRatio;
+  const expanded = panelTrigger !== null;
 
   const panel = (
-      <div data-node-config-panel className={`nodrag nowheel ${toolboxStyles.stack}`} onKeyDown={(event) => {
-        event.stopPropagation();
-        if (event.key === 'Escape' && toolboxOpen) { event.preventDefault(); closeToolbox(); }
-      }}>
-        <ImageToolbox id={toolboxId} open={toolboxOpen} onClose={closeToolbox} selectedPresetId={data.imagePresetId} disabled={isGenerating}
-          onSelectPreset={updatePreset} />
-        <form className={`${styles.panel} ${toolboxStyles.form}`} onSubmit={(event) => { event.preventDefault(); handleGenerate(); }}>
+      <>
+        <form data-node-config-panel className={`nodrag nowheel ${styles.panel} ${expanded ? styles.panelExpanded : ''}`} onKeyDown={(event) => event.stopPropagation()}
+          onSubmit={(event) => { event.preventDefault(); handleGenerate(); }}>
           <div className="flex items-start gap-3">
             <div className="min-w-0 flex-1">
               <ReferenceMediaPicker candidates={connectedMaterials} uploads={referenceAssets} accept={imageReferenceAccept} label="上传参考图片" disabled={isGenerating}
@@ -186,15 +185,21 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
                   if (prompt !== undefined) setConfig((current) => ({ ...current, prompt }));
                 }} />
             </div>
-            <div className="group/toolbox relative mt-1 shrink-0">
-              <button ref={toolboxButtonRef} type="button" aria-label="工具箱" aria-describedby={toolboxTooltipId} aria-controls={toolboxId} aria-expanded={toolboxOpen} onClick={() => setToolboxOpen((open) => !open)}
-                className="nodrag nopan grid size-9 cursor-pointer place-items-center rounded-[10px] text-secondary transition-colors duration-200 hover:bg-white/[.08] hover:text-ink aria-expanded:bg-white/[.1] aria-expanded:text-ink focus-visible:bg-white/[.08] focus-visible:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70 motion-reduce:transition-none">
-                <BriefcaseBusiness size={20} strokeWidth={1.7} aria-hidden="true"
-                  className="transition-transform duration-200 ease-out group-hover/toolbox:-translate-y-0.5 group-hover/toolbox:-rotate-6 group-hover/toolbox:scale-105 group-focus-within/toolbox:-translate-y-0.5 group-focus-within/toolbox:-rotate-6 group-focus-within/toolbox:scale-105 motion-reduce:transform-none motion-reduce:transition-none" />
-              </button>
-              <span id={toolboxTooltipId} role="tooltip" hidden={toolboxOpen}
-                className="pointer-events-none invisible absolute right-0 top-full z-50 mt-2 translate-y-1 whitespace-nowrap rounded-[7px] border border-white/[.14] bg-[#111111] px-2.5 py-1.5 text-[11px] leading-4 text-ink opacity-0 shadow-[0_4px_12px_rgba(0,0,0,.24)] transition-[opacity,transform,visibility] duration-150 ease-out group-hover/toolbox:visible group-hover/toolbox:translate-y-0 group-hover/toolbox:opacity-100 group-focus-within/toolbox:visible group-focus-within/toolbox:translate-y-0 group-focus-within/toolbox:opacity-100 motion-reduce:transform-none motion-reduce:transition-none">工具箱</span>
-            </div>
+            <button type="button" aria-haspopup="dialog" disabled={isGenerating}
+              className="nodrag nopan mt-1 inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[10px] bg-white/[.05] px-2.5 text-xs font-medium text-ink transition-colors hover:bg-white/[.1] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70 disabled:cursor-default disabled:opacity-50 motion-reduce:transition-none"
+              onClick={(event) => setPresetTrigger(captureDialogTrigger(event.currentTarget))}>
+              <Iconfont name={imagePresetIcon} size={16} />
+              <span>预设</span>
+            </button>
+            <button type="button" data-generation-panel-trigger={id} data-generation-panel-collapse={expanded ? '' : undefined}
+              onClick={(event) => {
+                if (expanded) setPanelTrigger(null);
+                else setPanelTrigger(captureDialogTrigger(event.currentTarget));
+              }}
+              className="nodrag nopan mt-1 grid size-9 shrink-0 place-items-center rounded-[10px] text-secondary transition-colors hover:bg-white/[.08] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              aria-label={expanded ? '收起生图面板' : '展开生图面板'} title={expanded ? '收起面板' : '展开面板'} aria-expanded={expanded}>
+              {expanded ? <Minimize2 size={17} aria-hidden="true" /> : <Maximize2 size={17} aria-hidden="true" />}
+            </button>
           </div>
           <PromptReferenceEditor
             ref={promptEditorRef}
@@ -206,9 +211,11 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
               else updateConfig('prompt', value);
             }}
             disabled={isGenerating}
+            expanded={expanded}
             ariaLabel="图像生成提示词"
             placeholder="上传参考图、输入文字或 @ 素材，描述你想生成的图片"
             fixedPrefix={getImagePresetLabel(data.imagePresetId)}
+            fixedPrefixIcon={imagePresetIcon}
             emptyHint="没有匹配的参考图片，可点击 ＋ 上传或连接素材节点"
           />
           <div className={styles.footer}>
@@ -216,10 +223,10 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
               disabled={isGenerating}
               loading={isCheckingProvider}
               model={{ value: config.model, options: providerConfig?.models ?? [{ label: 'GPT Image 2', value: 'gpt-image-2' }],
-                onChange: (value) => updateConfig('model', value), description: providerConfig?.providerLabel }}
+                onChange: (value) => updateConfig('model', value), description: providerConfig?.models.find((model) => model.value === config.model)?.providerLabel }}
               summary={[displayedAspectRatio, config.size, `${config.count}张`]}
               groups={[
-                ...(!usesPromptSkill ? [{ label: '画面比例', kind: 'ratio' as const, value: config.aspectRatio,
+                ...(!fixedAspectRatio ? [{ label: '画面比例', kind: 'ratio' as const, value: config.aspectRatio,
                   options: ['1:1', '3:4', '16:9', '4:3', '9:16', '2:3', '3:2', '21:9', '2:1'].map((value) => ({ label: value, value })),
                   onChange: (value: string) => updateConfig('aspectRatio', value as ImageNodeConfig['aspectRatio']) }] : []),
                 { label: '分辨率', value: config.size, options: ['1K', '2K', '4K'].map((value) => ({ label: value, value })),
@@ -231,15 +238,21 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
             />
             <button type="button" className={styles.referenceButton} aria-label="引用参考素材" title="引用参考素材" disabled={isGenerating}
               onMouseDown={(event) => event.preventDefault()} onClick={() => promptEditorRef.current?.openReferences()}><AtSign size={19} aria-hidden="true" /></button>
-          <button type="submit" className={styles.generateButton} aria-label={isGenerating ? '正在生成图像' : '生成图像'} title={isGenerating ? '正在生成图像' : '生成图像'} disabled={!config.prompt.trim() || !hasRequiredPresetReferences || isGenerating || hasUnavailableUploads}>
+            <GenerationPointsCost points={getImagePointsCost(config.model, config.count)} />
+            <button type="submit" className={styles.generateButton} aria-label={isGenerating ? '正在生成图像' : '生成图像'} title={isGenerating ? '正在生成图像' : '生成图像'} disabled={!config.prompt.trim() || !hasRequiredPresetReferences || isGenerating || hasUnavailableUploads}>
               {isGenerating ? <LoaderCircle className="animate-spin" size={19} aria-hidden="true" /> : <ArrowUp size={21} aria-hidden="true" />}
             </button>
           </div>
           {!isCheckingProvider && providerConfig && !providerConfig.apiKeyConfigured ? <p className="mt-2 text-[11px] text-danger" role="status">请先配置图像服务后再生成。</p> : null}
           {notice ? <div className="mt-3 flex items-start gap-1.5 text-[11px] leading-5 text-secondary" role="status"><CircleAlert className="mt-0.5 shrink-0" size={13} />{notice}</div> : null}
         </form>
-      </div>
+        <ImagePresetDialog trigger={presetTrigger} selectedId={data.imagePresetId} disabled={isGenerating}
+          onConfirm={updatePreset} onClose={() => setPresetTrigger(null)} />
+      </>
   );
 
-  return <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(730px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">{panel}</NodeToolbar>;
+  return <>
+    <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(730px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">{expanded ? null : panel}</NodeToolbar>
+    <GenerationPanelDialog trigger={panelTrigger} title="图片生成" onClose={() => setPanelTrigger(null)}>{expanded ? panel : null}</GenerationPanelDialog>
+  </>;
 }

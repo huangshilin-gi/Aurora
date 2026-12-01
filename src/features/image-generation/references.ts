@@ -1,8 +1,20 @@
 import type { WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
+import type { GenerateImageInput } from './types';
+import { continuousStoryboardPresetId } from './presets';
 
 export const referenceNamePattern = /^[\p{L}\p{N}_-]{1,32}$/u;
 
-/** OpenAI 图像编辑只接受 PNG、JPEG、WebP；扩展名用于处理浏览器给不出 MIME 的文件。 */
+export function formatImagePromptWithReferences(input: GenerateImageInput, count: number): string {
+  const referenceLines = input.references?.map((reference, index) => `第 ${index + 1} 张参考图对应 @${reference.referenceName}`);
+  const referenceGuide = referenceLines?.length ? `参考图对应关系（按上传顺序）：\n${referenceLines.join('\n')}` : '';
+  if (input.imagePresetId === continuousStoryboardPresetId) {
+    const outputSettings = `整图比例 ${input.aspectRatio}，分辨率 ${input.size}，输出 ${count} 张图。`;
+    return [outputSettings, referenceGuide, input.prompt].filter(Boolean).join('\n\n');
+  }
+  return referenceGuide ? `${input.prompt}\n\n${referenceGuide}` : input.prompt;
+}
+
+/** 生图入口接受 PNG、JPEG、WebP，浏览器未提供 MIME 时按扩展名识别。 */
 export function getSupportedImageMimeType(mimeType: string, fileName: string): string | null {
   const normalizedMimeType = mimeType.toLowerCase();
   if (['image/png', 'image/jpeg', 'image/webp'].includes(normalizedMimeType)) return normalizedMimeType;

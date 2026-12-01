@@ -3,7 +3,9 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Copy, Ellipsis, LayoutDashboard, LoaderCircle, Search, Trash2 } from 'lucide-react';
+import { Ellipsis, LoaderCircle, Search } from 'lucide-react';
+import { captureDialogTrigger, ElasticDialog, type DialogTrigger } from '@/components/ElasticDialog';
+import { Iconfont } from '@/components/Iconfont';
 import { getLoginHref, useAuthenticatedAccount } from '@/features/auth/auth-store';
 import { createCanvas, deleteCanvas, describeStorageError, duplicateCanvas, getCanvasRevision, listCanvases, subscribeToCanvasChanges } from '@/features/workspaces/canvas-repository';
 import type { CanvasSummary } from '@/features/workspaces/types';
@@ -29,11 +31,12 @@ export function Workbench() {
   const [deleteError, setDeleteError] = useState('');
   const mutationLock = useRef(false);
   const creatingLock = useRef(false);
-  const deleteDialog = useRef<HTMLDialogElement>(null);
+  const [deleteTrigger, setDeleteTrigger] = useState<DialogTrigger | null>(null);
+  const deleted = useRef(false);
   const canvasHeading = useRef<HTMLHeadingElement>(null);
   const [query, setQuery] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
-  const [showLoginDialog, setShowLoginDialog] = useState(false);
+  const [loginTrigger, setLoginTrigger] = useState<DialogTrigger | null>(null);
   const storageRevision = useSyncExternalStore(subscribeToCanvasChanges, getCanvasRevision, () => 0);
 
   useEffect(() => {
@@ -71,11 +74,6 @@ export function Workbench() {
   }, [account, reloadKey, storageRevision]);
 
   useEffect(() => {
-    if (account && deleteTarget) deleteDialog.current?.showModal();
-    else deleteDialog.current?.close();
-  }, [account, deleteTarget]);
-
-  useEffect(() => {
     const closeCanvasMenusOnOutsideClick = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (!target) return;
@@ -89,14 +87,14 @@ export function Workbench() {
     return () => document.removeEventListener('pointerdown', closeCanvasMenusOnOutsideClick);
   }, []);
 
-  const handleCreate = async (prompt = '') => {
-    if (!account) { setShowLoginDialog(true); return; }
+  const handleCreate = async (trigger: DialogTrigger) => {
+    if (!account) { setLoginTrigger(trigger); return; }
     if (creatingLock.current || mutationLock.current) return;
     creatingLock.current = true;
     setCreating(true);
     setActionError('');
     try {
-      const canvas = await createCanvas(prompt);
+      const canvas = await createCanvas();
       creatingLock.current = false;
       setCreating(false);
       router.push(`/canvas/${canvas.id}`);
@@ -135,10 +133,8 @@ export function Workbench() {
       await deleteCanvas(deleteTarget.id);
       setCanvases((current) => current.filter((item) => item.id !== deleteTarget.id));
       setNotice(`已删除「${deleteTarget.title}」`);
-      setDeleteTarget(null);
-      // The deleted card can no longer receive focus when the dialog closes.
-      deleteDialog.current?.close();
-      canvasHeading.current?.focus();
+      deleted.current = true;
+      setDeleteTrigger(null);
     } catch (cause) {
       setDeleteError(describeStorageError(cause));
     } finally {
@@ -147,12 +143,14 @@ export function Workbench() {
     }
   };
 
-  const ownedCanvases = account ? canvases.filter((canvas) => canvas.ownerId === account) : [];
+  // The API already scopes summaries to the authenticated user. The database owner
+  // key is an internal user id, so it must not be compared with the cached account email.
+  const ownedCanvases = account ? canvases : [];
   const filtered = ownedCanvases.filter((canvas) => canvas.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
 
   return (
     <main className={styles.inner}>
-        <WorkbenchHero busy={creating} onCreate={(prompt) => { void handleCreate(prompt); }} />
+        <WorkbenchHero busy={creating} onCreate={(trigger) => { void handleCreate(trigger); }} />
 
         {error || actionError ? (
           <div role="alert" className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#1c1c21] p-4 text-sm">
@@ -180,11 +178,11 @@ export function Workbench() {
             <p role="status" className={styles.status}><LoaderCircle size={16} className="animate-spin" aria-hidden="true" />正在读取画布…</p>
           ) : !account ? (
             <div className={styles.emptyState}>
-              <LayoutDashboard size={25} strokeWidth={1.5} aria-hidden="true" />
+              <Iconfont name="icon-huabu" size={25} />
               <Link className="text-[#c4bbff] hover:underline" href={getLoginHref(returnTo)}>登录后查看画布</Link>
             </div>
           ) : !ownedCanvases.length ? (
-            <p className={styles.emptyState}><LayoutDashboard size={25} strokeWidth={1.5} aria-hidden="true" />{error ? '暂时无法读取画布' : '暂无画布'}</p>
+            <p className={styles.emptyState}><Iconfont name="icon-huabu" size={25} />{error ? '暂时无法读取画布' : '暂无画布'}</p>
           ) : !filtered.length ? (
             <div className="py-20 text-center"><p className="text-secondary">没有找到“{query}”相关的画布</p><button className="workspace-secondary mx-auto mt-5" onClick={() => setQuery('')}>清除搜索</button></div>
           ) : (
@@ -209,14 +207,16 @@ export function Workbench() {
                         event.currentTarget.closest('details')?.removeAttribute('open');
                         void handleCopy(canvas);
                       }}>
-                        {action?.id === canvas.id && action.type === 'copy' ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}复制画布
+                        {action?.id === canvas.id && action.type === 'copy' ? '正在复制…' : '复制画布'}
                       </button>
                       <button type="button" disabled={action !== null || creating} onClick={(event) => {
-                        event.currentTarget.closest('details')?.removeAttribute('open');
+                        const menu = event.currentTarget.closest('details');
+                        setDeleteTrigger(captureDialogTrigger(event.currentTarget, menu?.querySelector('summary') ?? event.currentTarget));
+                        menu?.removeAttribute('open');
                         setDeleteError('');
                         setDeleteTarget(canvas);
                       }}>
-                        <Trash2 size={15} aria-hidden="true" />删除画布
+                        删除画布
                       </button>
                     </div>
                   </details>
@@ -226,19 +226,28 @@ export function Workbench() {
           )}
         </section>
         <p role="status" className="mt-6 min-h-5 text-sm text-secondary">{notice}</p>
-      <dialog ref={deleteDialog} aria-labelledby="delete-canvas-title" aria-describedby="delete-canvas-description" className={`workspace-delete-dialog ${styles.dialog} m-auto w-[calc(100%-48px)] max-w-md rounded-2xl p-6 text-ink`} onClick={(event) => { if (event.target === event.currentTarget) event.preventDefault(); }} onCancel={(event) => { if (mutationLock.current) event.preventDefault(); else setDeleteTarget(null); }}>
+      <ElasticDialog trigger={account ? deleteTrigger : null} aria-labelledby="delete-canvas-title" aria-describedby="delete-canvas-description"
+        className={`workspace-delete-dialog ${styles.dialog} w-[calc(100%-48px)] max-w-md rounded-2xl p-6 text-ink`}
+        dismissDisabled={action !== null} onDismiss={() => setDeleteTrigger(null)} onAfterClose={() => {
+          setDeleteTarget(null);
+          setDeleteTrigger(null);
+          if (deleted.current) {
+            deleted.current = false;
+            canvasHeading.current?.focus({ preventScroll: true });
+          }
+        }}>
         <h2 id="delete-canvas-title" className="text-xl font-semibold">删除画布？</h2>
         <p id="delete-canvas-description" className="mt-3 break-words text-sm leading-6 text-secondary">「{deleteTarget?.title}」将被删除，此操作无法撤销。</p>
         {deleteError ? <p role="alert" className="mt-4 text-sm text-danger">{deleteError}</p> : null}
         <div className="mt-6 flex justify-end gap-3">
-          <button type="button" autoFocus className="workspace-secondary" disabled={action !== null} onClick={() => setDeleteTarget(null)}>取消</button>
+          <button type="button" data-dialog-focus className="workspace-secondary" disabled={action !== null} onClick={() => setDeleteTrigger(null)}>取消</button>
           <button type="button" className="workspace-primary workspace-delete-button" disabled={action !== null} onClick={() => { void handleDelete(); }}>
-            {action?.type === 'delete' ? <LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> : <Trash2 size={16} aria-hidden="true" />}
+            {action?.type === 'delete' ? <LoaderCircle size={16} className="animate-spin" aria-hidden="true" /> : <Iconfont name="icon-shanchu" size={16} />}
             {action?.type === 'delete' ? '正在删除…' : '确认删除'}
           </button>
         </div>
-      </dialog>
-      <LoginRequiredDialog open={showLoginDialog && !account} returnTo={returnTo} onClose={() => setShowLoginDialog(false)} />
+      </ElasticDialog>
+      <LoginRequiredDialog trigger={!account ? loginTrigger : null} returnTo={returnTo} onClose={() => setLoginTrigger(null)} />
     </main>
   );
 }

@@ -4,13 +4,13 @@ import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 
 import type { ReactFlowInstance } from '@xyflow/react';
 import type { AgentAttachment, AgentPlan, AgentMessage, AgentWorkflowTask, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
 import { extractMentionedReferenceNames } from '@/features/image-generation/references';
-import { getImageNodeConfig, imageWorkflowSignature, runImageNodeGeneration } from '@/features/image-generation/workflow';
+import { getImageNodeConfig } from '@/features/image-generation/workflow';
 import { buildAgentImageWorkflow, buildAgentVideoWorkflow, getAgentOutputNodeId, getAgentTaskStatus } from './workflows';
 import type { AgentImageAsset } from './images';
 import { parseImagePlan, type AgentPlanningContext } from './plans';
 import { isVideoPlan, parseVideoPlan } from './video-plans';
 import { getVideoNodeConfig } from '@/features/video-generation/workflow';
-import { runAgentVideoWorkflow } from './video-execution';
+import { runAgentWorkflow } from './video-execution';
 import type { AgentGenerationSelection } from './generation-settings';
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
@@ -37,7 +37,6 @@ export function useAgentController({ flow, messages, setMessages, prompt, setPro
   const [isLoading, setLoading] = useState(false);
   const sending = useRef(false);
   const requestController = useRef<AbortController | null>(null);
-  const confirming = useRef(new Set<string>());
   const operations = useRef(new Set<AbortController>());
   const currentImages = useRef(images);
   useEffect(() => { currentImages.current = images; }, [images]);
@@ -46,6 +45,24 @@ export function useAgentController({ flow, messages, setMessages, prompt, setPro
   const updateTask = (id: string, update: Partial<Pick<AgentWorkflowTask, 'status' | 'error'>>) => setMessages((items) => items.map((message) => (
     message.workflow?.id === id ? { ...message, workflow: { ...message.workflow, ...update } } : message
   )));
+
+  const executeWorkflow = async (task: AgentWorkflowTask) => {
+    const operation = new AbortController();
+    operations.current.add(operation);
+    try {
+      await runAgentWorkflow(task, flow, {
+        signal: operation.signal,
+        flush,
+      });
+      if (!operation.signal.aborted) updateTask(task.id, { status: 'succeeded', error: undefined });
+    } catch (cause) {
+      if (!operation.signal.aborted) {
+        updateTask(task.id, { status: 'failed', error: cause instanceof Error ? cause.message : '生成失败，请到画布检查。' });
+      }
+    } finally {
+      operations.current.delete(operation);
+    }
+  };
 
   const send = async () => {
     const text = prompt.trim() || (attachments.length ? '请根据这些素材帮我准备一个生成流程。' : '');
@@ -160,6 +177,9 @@ export function useAgentController({ flow, messages, setMessages, prompt, setPro
           return message;
         }));
         requestAnimationFrame(() => focusNodes(built.nodes));
+        void nextFrame().then(() => {
+          if (!controller.signal.aborted) void executeWorkflow(built.task);
+        });
       } else if (!assistantText) updateAssistant('模型没有返回方案，请重新描述你的需求。');
     } catch (cause) {
       if (!controller.signal.aborted) updateAssistant(`${assistantText ? `${assistantText}\n\n` : ''}${cause instanceof Error ? cause.message : '对话失败，请重试。'}`);
@@ -170,34 +190,5 @@ export function useAgentController({ flow, messages, setMessages, prompt, setPro
     }
   };
 
-  const confirm = async (id: string) => {
-    const task = messages.find((message) => message.workflow?.id === id)?.workflow;
-    if (!task || sending.current || confirming.current.has(id) || task.status !== 'ready') return;
-    if (getAgentTaskStatus(task, flow.getNodes(), flow.getEdges()) !== 'ready') { updateTask(id, { status: 'stale' }); return; }
-    confirming.current.add(id);
-    updateTask(id, { status: 'generating', error: undefined });
-    const operation = new AbortController();
-    operations.current.add(operation);
-    try {
-      if (task.kind === 'video') {
-        await runAgentVideoWorkflow(task, flow, { signal: operation.signal, flush: async () => { await nextFrame(); return flush(); } });
-      } else await runImageNodeGeneration(task.imageNodeId, flow, { beforeSubmit: async () => {
-        await nextFrame();
-        if (!await flush()) throw new Error('画布尚未保存，未提交生图。请保存后在画布手动生成。');
-        if (imageWorkflowSignature(task.imageNodeId, flow.getNodes(), flow.getEdges()) !== task.signature) {
-          throw new Error('画布参数或参考图已变更，未提交生图。请在节点检查后手动生成。');
-        }
-      } });
-      updateTask(id, { status: 'succeeded' });
-    } catch (cause) {
-      updateTask(id, { status: 'failed', error: cause instanceof Error ? cause.message : '生成失败，请到画布检查。' });
-    } finally { confirming.current.delete(id); operations.current.delete(operation); }
-  };
-
-  const cancel = (id: string) => {
-    const task = messages.find((message) => message.workflow?.id === id)?.workflow;
-    if (task?.status === 'ready' && !confirming.current.has(id)) updateTask(id, { status: 'cancelled' });
-  };
-
-  return { isLoading, send, confirm, cancel };
+  return { isLoading, send };
 }

@@ -16,6 +16,24 @@
   --font-mono: 'DM Mono', monospace;
 }
 
+.iconfont {
+  width: 1em;
+  height: 1em;
+  flex-shrink: 0;
+  vertical-align: -0.15em;
+  fill: currentColor;
+  overflow: hidden;
+}
+
+/* Let dark fills in the exported symbols follow the control's foreground color. */
+symbol[id^="icon-"] path:is([fill="#1A1A1A"], [fill="#222222"], [fill="#231815"], [fill="#323233"], [fill="#333333"], [fill="#444444"]) {
+  fill: currentColor;
+}
+
+symbol:is(#icon-chuangzuo, #icon-xiaoditu) path {
+  fill: currentColor;
+}
+
 .workflow-node-surface { position: relative; isolation: isolate; }
 .workflow-edge-path {
   stroke: rgb(255 255 255 / 40%);
@@ -144,7 +162,6 @@
 .workspace-delete-button:hover { background: #9e202d; }
 .workspace-delete-dialog { color-scheme: dark; }
 .login-required-dialog { border: 0; background: #262626; box-shadow: 0 24px 70px rgb(0 0 0 / 56%); }
-.login-required-dialog::backdrop { background: rgb(0 0 0 / 64%); backdrop-filter: blur(3px); }
 .login-required-primary,
 .login-required-secondary { display: inline-flex; min-height: 40px; align-items: center; justify-content: center; gap: 7px; padding: 0 14px; border-radius: 9px; font-size: 13px; font-weight: 550; cursor: pointer; }
 .login-required-primary { background: #f4f4f6; color: #101014; }

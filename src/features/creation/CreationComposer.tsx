@@ -1,8 +1,12 @@
 'use client';
 
+import { GenerationPointsCost } from '@/components/GenerationPointsCost';
+import { getImagePointsCost, getVideoPointsCost } from '@/features/points/pricing';
+
 import { ArrowUp, AtSign, ChevronDown, LoaderCircle, Plus, X } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { defaultImageNodeConfig, defaultVideoNodeConfig } from '@/components/canvas/node-palette';
+import { useElasticPopover } from '@/components/elastic-dialog-motion';
 import { GenerationOptions, type GenerationOptionGroup } from '@/components/canvas/nodes/shared/GenerationControls';
 import { PromptReferenceEditor } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
 import { getImageReferences, runImageNodeGeneration } from '@/features/image-generation/workflow';
@@ -67,6 +71,7 @@ function ComposerSettings({ groups, summary, disabled }: {
     document.addEventListener('pointerdown', closeOnOutsidePress, true);
     return () => document.removeEventListener('pointerdown', closeOnOutsidePress, true);
   }, [isOpen]);
+  const panelPresent = useElasticPopover(isOpen, true, panelRef, triggerRef);
 
   return (
     <div ref={rootRef} className="contents" onKeyDownCapture={(event) => {
@@ -85,8 +90,8 @@ function ComposerSettings({ groups, summary, disabled }: {
         <span>{summary.join(' · ')}</span>
         <ChevronDown size={14} aria-hidden="true" className="text-[#bcbcbc]" />
       </button>
-      {isOpen ? (
-        <div ref={panelRef} id={id} role="dialog" aria-label="生成参数"
+      {panelPresent ? (
+        <div ref={panelRef} id={id} role="dialog" aria-label="生成参数" inert={!isOpen}
           className="absolute top-full left-0 z-20 mt-2.5 max-h-[65dvh] w-full max-w-[560px] overflow-y-auto overscroll-contain rounded-[20px] bg-[#262626] p-3.5 text-ink shadow-[0_14px_40px_rgba(0,0,0,.4)] sm:p-5">
           <GenerationOptions groups={groups} />
         </div>
@@ -168,11 +173,12 @@ function ComposerSurface({ children, onSubmit }: { children: ReactNode; onSubmit
   );
 }
 
-function ComposerActions({ disabled, loading, label }: {
-  disabled: boolean; loading: boolean; label: string;
+function ComposerActions({ disabled, loading, label, points }: {
+  disabled: boolean; loading: boolean; label: string; points: number | undefined;
 }) {
   return (
     <div className="ml-auto flex shrink-0 items-center gap-2">
+      <GenerationPointsCost points={points} />
       <button type="submit" aria-label={loading ? `正在生成${label}` : `生成${label}`} title={loading ? `正在生成${label}` : `生成${label}`} disabled={disabled || loading}
         className="grid size-11 place-items-center rounded-full bg-[#ededed] text-[#181818] transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:bg-white/[.12] disabled:text-[#858585]">
         {loading ? <LoaderCircle size={19} className="animate-spin" aria-hidden="true" /> : <ArrowUp size={22} aria-hidden="true" />}
@@ -280,7 +286,7 @@ function ImageCreationComposer({ flow, node }: ComposerProps) {
             onChange: (value) => updateConfig('count', Number(value)) },
         ]} />
         <ReferenceMentionButton disabled={isBusy} onClick={() => promptRef.current?.openReferences()} />
-        <ComposerActions disabled={!canGenerate} loading={isBusy} label="图片" />
+        <ComposerActions disabled={!canGenerate} loading={isBusy} label="图片" points={getImagePointsCost(config.model, config.count)} />
       </div>
       {notice ? <p className="mt-3 px-1 text-[12px] leading-5 text-[#bcbcbc]" role="status">{notice}</p> : null}
       {!isLoadingProvider && !providerReady ? <p className="mt-2 px-1 text-[12px] leading-5 text-[#e4a4a4]" role="status">请先配置图像服务后再生成。</p> : null}
@@ -383,7 +389,7 @@ function VideoCreationComposer({ flow, node }: ComposerProps) {
             min: profile.minDuration, max: profile.maxDuration, onChange: (value) => updateConfig('duration', Number(value)) },
         ]} />
         <ReferenceMentionButton disabled={isBusy} onClick={() => promptRef.current?.openReferences()} />
-        <ComposerActions disabled={!canGenerate} loading={isBusy} label="视频" />
+        <ComposerActions disabled={!canGenerate} loading={isBusy} label="视频" points={getVideoPointsCost(activeConfig.model)} />
       </div>
       {notice ? <p className="mt-3 px-1 text-[12px] leading-5 text-[#bcbcbc]" role="status">{notice}</p> : null}
       {!isLoadingProvider && !providerReady ? <p className="mt-2 px-1 text-[12px] leading-5 text-[#e4a4a4]" role="status">请先配置视频服务后再生成。</p> : null}

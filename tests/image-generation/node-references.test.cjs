@@ -183,12 +183,17 @@ test('multi-angle image generation sends user description and selected mentions 
   assert.equal(flow.getNodes()[0].data.imageConfig.aspectRatio, '16:9');
 });
 
-for (const [presetId, label] of [[characterThreeViewPresetId, characterThreeViewPresetLabel], [productThreeViewPresetId, productThreeViewPresetLabel]]) {
+for (const [presetId, label, expectedRatio] of [
+  [characterThreeViewPresetId, characterThreeViewPresetLabel, '16:9'],
+  [productThreeViewPresetId, productThreeViewPresetLabel, '16:9'],
+  ['continuous-storyboard', '连续分镜图', '9:16'],
+]) {
   test(`${label} generation keeps the description and requires a selected reference`, async (t) => {
     const target = node('image');
     target.data.imagePresetId = presetId;
     target.data.imageConfig.prompt = `${label} 保持设定不变，@cat`;
     target.data.imageConfig.aspectRatio = '9:16';
+    target.data.imageConfig.count = 3;
     const flow = flowFor([target]);
     let submitted;
     t.mock.method(global, 'fetch', async (url, options) => {
@@ -199,8 +204,9 @@ for (const [presetId, label] of [[characterThreeViewPresetId, characterThreeView
     await runImageNodeGeneration('image', flow, { config: target.data.imageConfig });
     assert.equal(submitted.get('prompt'), '保持设定不变，@cat');
     assert.equal(submitted.get('imagePresetId'), presetId);
-    assert.equal(submitted.get('aspectRatio'), '16:9');
-    assert.equal(flow.getNodes()[0].data.imageConfig.aspectRatio, '16:9');
+    assert.equal(submitted.get('aspectRatio'), expectedRatio);
+    assert.equal(submitted.get('count'), '3');
+    assert.equal(flow.getNodes()[0].data.imageConfig.aspectRatio, expectedRatio);
     assert.deepEqual(JSON.parse(submitted.get('referenceNames')), ['cat']);
   });
 }

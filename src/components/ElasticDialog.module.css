@@ -1,0 +1,40 @@
+.dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  overscroll-behavior: contain;
+  transform-origin: calc(50% + var(--dialog-x, 50vw) - 50vw)
+    calc(50% + var(--dialog-y, 50vh) - 50vh);
+}
+
+.dialog::backdrop {
+  background: rgb(0 0 0 / 64%);
+  backdrop-filter: blur(3px);
+  animation: backdrop-in 280ms ease both;
+}
+
+.dialog[data-backdrop="preset"]::backdrop { background: rgb(0 0 0 / 68%); }
+.dialog[data-backdrop="recharge"]::backdrop { background: rgb(0 0 0 / 62%); }
+.dialog[data-backdrop="image"]::backdrop { background: rgb(0 0 0 / 85%); }
+.dialog[data-backdrop="panorama"]::backdrop { background: rgb(0 0 0 / 95%); }
+
+.dialog[data-closing]::backdrop {
+  animation: backdrop-out 220ms ease both;
+}
+
+@keyframes backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes backdrop-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dialog::backdrop,
+  .dialog[data-closing]::backdrop {
+    animation-duration: 100ms;
+  }
+}

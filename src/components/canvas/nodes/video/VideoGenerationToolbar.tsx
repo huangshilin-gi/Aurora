@@ -1,10 +1,15 @@
 'use client';
 
-import { ArrowUp, AtSign, CircleAlert, LoaderCircle } from 'lucide-react';
+import { GenerationPointsCost } from '@/components/GenerationPointsCost';
+import { getVideoPointsCost } from '@/features/points/pricing';
+
+import { ArrowUp, AtSign, CircleAlert, LoaderCircle, Maximize2, Minimize2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { NodeToolbar, Position, useReactFlow, useStore } from '@xyflow/react';
 import { shallow } from 'zustand/shallow';
 import { defaultVideoNodeConfig } from '@/components/canvas/node-palette';
+import { captureDialogTrigger, type DialogTrigger } from '@/components/ElasticDialog';
+import { GenerationPanelDialog } from '@/components/canvas/nodes/shared/GenerationPanelDialog';
 import { PromptReferenceEditor, type PromptReferenceCandidate } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
 import { GenerationControls } from '@/components/canvas/nodes/shared/GenerationControls';
 import styles from '@/components/canvas/nodes/shared/GenerationControls.module.css';
@@ -50,6 +55,7 @@ export function VideoGenerationToolbar({ id, data }: { id: string; data: Workflo
   const [isLoadingConfig, setIsLoadingConfig] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [notice, setNotice] = useState('');
+  const [panelTrigger, setPanelTrigger] = useState<DialogTrigger | null>(null);
   const promptEditorRef = useRef<{ openReferences: () => void }>(null);
   const isGenerating = data.videoGenerationStatus === 'generating';
   const activeModel = providerConfig ? providerConfig.model : config.model;
@@ -102,14 +108,29 @@ export function VideoGenerationToolbar({ id, data }: { id: string; data: Workflo
   };
 
   const providerReady = Boolean(providerConfig?.supported && providerConfig.apiKeyConfigured && providerConfig.baseUrlConfigured && providerConfig.modelConfigured);
+  const expanded = panelTrigger !== null;
 
   const panel = (
-      <form data-node-config-panel className={`nodrag nowheel ${styles.panel}`} onKeyDown={(event) => event.stopPropagation()} onSubmit={(event) => { event.preventDefault(); handleGenerate(); }}>
-        <ReferenceMediaPicker candidates={referenceCandidates} uploads={referenceAssets} accept={videoReferenceAccept} label="上传视频参考素材" disabled={isSubmitting || isGenerating}
-          isUploading={isUploading} error={uploads.error} onUpload={uploads.upload} onRemove={uploads.remove} />
+      <form data-node-config-panel className={`nodrag nowheel ${styles.panel} ${expanded ? styles.panelExpanded : ''}`} onKeyDown={(event) => event.stopPropagation()} onSubmit={(event) => { event.preventDefault(); handleGenerate(); }}>
+        <div className="flex items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <ReferenceMediaPicker candidates={referenceCandidates} uploads={referenceAssets} accept={videoReferenceAccept} label="上传视频参考素材" disabled={isSubmitting || isGenerating}
+              isUploading={isUploading} error={uploads.error} onUpload={uploads.upload} onRemove={uploads.remove} />
+          </div>
+          <button type="button" data-generation-panel-trigger={id} data-generation-panel-collapse={expanded ? '' : undefined}
+            onClick={(event) => {
+              if (expanded) setPanelTrigger(null);
+              else setPanelTrigger(captureDialogTrigger(event.currentTarget));
+            }}
+            className="nodrag nopan mt-1 grid size-9 shrink-0 place-items-center rounded-[10px] text-secondary transition-colors hover:bg-white/[.08] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            aria-label={expanded ? '收起视频生成面板' : '展开视频生成面板'} title={expanded ? '收起面板' : '展开面板'} aria-expanded={expanded}>
+            {expanded ? <Minimize2 size={17} aria-hidden="true" /> : <Maximize2 size={17} aria-hidden="true" />}
+          </button>
+        </div>
         <PromptReferenceEditor
           ref={promptEditorRef}
           integrated
+          expanded={expanded}
           value={data.body}
           candidates={referenceCandidates}
           onChange={(value) => flow.updateNodeData(id, { body: value })}
@@ -139,6 +160,7 @@ export function VideoGenerationToolbar({ id, data }: { id: string; data: Workflo
           />
           <button type="button" className={styles.referenceButton} aria-label="引用参考素材" title="引用参考素材" disabled={isSubmitting || isGenerating}
             onMouseDown={(event) => event.preventDefault()} onClick={() => promptEditorRef.current?.openReferences()}><AtSign size={19} aria-hidden="true" /></button>
+          <GenerationPointsCost points={getVideoPointsCost(activeConfig.model)} />
           <button type="submit" className={styles.generateButton} aria-label={isSubmitting ? '正在提交视频任务' : isGenerating ? '正在生成视频' : '生成视频'} title={isSubmitting ? '正在提交视频任务' : isGenerating ? '正在生成视频' : '生成视频'} disabled={isSubmitting || isGenerating || hasUnavailableUploads || !data.body.trim() || !providerReady}>
             {isSubmitting || isGenerating ? <LoaderCircle className="animate-spin" size={19} aria-hidden="true" /> : <ArrowUp size={21} aria-hidden="true" />}
           </button>
@@ -148,5 +170,8 @@ export function VideoGenerationToolbar({ id, data }: { id: string; data: Workflo
       </form>
   );
 
-  return <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(730px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">{panel}</NodeToolbar>;
+  return <>
+    <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(730px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">{expanded ? null : panel}</NodeToolbar>
+    <GenerationPanelDialog trigger={panelTrigger} title="视频生成" onClose={() => setPanelTrigger(null)}>{expanded ? panel : null}</GenerationPanelDialog>
+  </>;
 }

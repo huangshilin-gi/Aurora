@@ -1,17 +1,19 @@
 'use client';
 
-import { Circle, Crop, Eraser, LoaderCircle, Pencil, RectangleHorizontal, Type, Undo2 } from 'lucide-react';
+import { Check, Circle, Crop, Eraser, LoaderCircle, Pencil, RectangleHorizontal, Type, Undo2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { NodeToolbar, Position, useReactFlow, useStore } from '@xyflow/react';
 import { shallow } from 'zustand/shallow';
 import { DrawingPreview } from './DrawingPreview';
 import { DrawingCropControls } from './DrawingCropControls';
 import { createUniqueReferenceName } from '@/features/image-generation/references';
-import { compositeDrawingImage, createDrawingCrop, getDrawingViewport } from '@/features/layer-editing/drawing';
+import { compositeDrawingImage, createDrawingCrop, drawingFontFamily, getDrawingViewport } from '@/features/layer-editing/drawing';
 import { getWorkflowMediaUrl } from '@/lib/media-url';
 import type { DrawingCrop, DrawingMark, WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
 
 type DrawingTool = DrawingMark['tool'] | 'crop';
+type TextDraft = { point: DrawingMark['points'][number]; value: string };
+const normalizeFontSize = (value: string) => Math.max(8, Math.min(400, Number(value) || 32));
 const colors = [
   { label: '红色', value: '#ff3b30' }, { label: '黄色', value: '#ffd60a' },
   { label: '蓝色', value: '#0a84ff' }, { label: '绿色', value: '#30d158' },
@@ -50,7 +52,7 @@ export function DrawingToolbar({ id, data }: { id: string; data: WorkflowNode['d
   const [tool, setTool] = useState<DrawingTool>('brush');
   const [color, setColor] = useState(colors[0].value);
   const [strokeWidth, setStrokeWidth] = useState(0.008);
-  const [text, setText] = useState('');
+  const [textDraft, setTextDraft] = useState<TextDraft>();
   const [fontSize, setFontSize] = useState('32');
   const [isSaving, setIsSaving] = useState(false);
   const [notice, setNotice] = useState('');
@@ -63,7 +65,8 @@ export function DrawingToolbar({ id, data }: { id: string; data: WorkflowNode['d
   const activeMarksRef = useRef(activeMarks);
   const startingSourceId = useRef(sourceId);
   const saveVersion = useRef(0);
-  const textInput = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => setTextDraft(undefined), [sourceUrl]);
 
   useEffect(() => {
     saveVersion.current += 1;
@@ -138,21 +141,32 @@ export function DrawingToolbar({ id, data }: { id: string; data: WorkflowNode['d
     setActiveMarks(marks);
   };
 
+  const commitText = () => {
+    if (!textDraft || !canDraw) return;
+    const text = textDraft.value.trim();
+    setTextDraft(undefined);
+    if (!text) return;
+    const mark: DrawingMark = {
+      id: `${id}-mark-${crypto.randomUUID()}`,
+      tool: 'text', color, width: strokeWidth, points: [textDraft.point], text,
+      fontSize: normalizeFontSize(fontSize) / Math.min(imageDimensions.width, imageDimensions.height),
+    };
+    const next = [...activeMarksRef.current, mark];
+    updateMarks(next);
+    void saveEdits(next, activeCrop);
+  };
+
   const handlePointerDown = (event: ReactPointerEvent<SVGSVGElement>) => {
     if (!canDraw || event.button !== 0 || activePointerId.current !== null) return;
     event.preventDefault();
     const point = getPoint(event);
     if (tool === 'text') {
-      if (!text.trim()) {
-        setNotice('先输入文字，再点击图片放置。');
-        textInput.current?.focus();
-        return;
+      if (textDraft?.value.trim()) {
+        commitText();
+      } else {
+        setTextDraft({ point, value: '' });
+        setNotice('');
       }
-      const mark: DrawingMark = { id: `${id}-mark-${crypto.randomUUID()}`, tool: 'text', color, width: strokeWidth,
-        points: [point], text: text.trim(), fontSize: Math.max(8, Math.min(400, Number(fontSize) || 32)) / Math.min(imageDimensions.width, imageDimensions.height) };
-      const next = [...activeMarksRef.current, mark];
-      updateMarks(next);
-      void saveEdits(next, activeCrop);
       return;
     }
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -197,6 +211,7 @@ export function DrawingToolbar({ id, data }: { id: string; data: WorkflowNode['d
   };
 
   const chooseTool = (next: DrawingTool) => {
+    if (next !== 'text') commitText();
     setTool(next);
     setDraftCrop(next === 'crop' ? activeCrop : undefined);
     setNotice('');
@@ -232,20 +247,47 @@ export function DrawingToolbar({ id, data }: { id: string; data: WorkflowNode['d
               ['brush', '画笔', Pencil], ['rectangle', '方框', RectangleHorizontal], ['circle', '圆圈', Circle],
               ['text', '文字', Type], ['crop', '裁剪', Crop],
             ] as const).map(([value, label, Icon]) => <button key={value} type="button" className={`nodrag flex h-8 items-center gap-1.5 rounded-[8px] border px-2.5 text-[10px] transition focus-visible:outline-2 focus-visible:outline-white/50 disabled:opacity-40 ${tool === value ? 'border-white/40 bg-white/[.14] text-white' : 'border-white/[.1] text-secondary hover:bg-white/[.08]'}`} onClick={() => chooseTool(value)} aria-pressed={tool === value} disabled={!canDraw}><Icon size={13} />{label}</button>)}
-            <button type="button" className="nodrag ml-auto grid h-8 w-8 place-items-center rounded-[8px] border border-white/[.1] text-secondary transition hover:bg-white/[.08] disabled:opacity-40" onClick={() => { const next = activeMarksRef.current.slice(0, -1); updateMarks(next); void saveEdits(next, activeCrop); }} disabled={!canDraw || activeMarks.length === 0 || cropping} aria-label="撤销上一处标注" title="撤销上一处标注"><Undo2 size={14} /></button>
-            <button type="button" className="nodrag grid h-8 w-8 place-items-center rounded-[8px] border border-white/[.1] text-secondary transition hover:bg-white/[.08] disabled:opacity-40" onClick={() => { updateMarks([]); void saveEdits([], activeCrop); }} disabled={!canDraw || activeMarks.length === 0 || cropping} aria-label="清除全部标注" title="清除全部标注"><Eraser size={14} /></button>
+            <button type="button" className="nodrag ml-auto grid h-8 w-8 place-items-center rounded-[8px] border border-white/[.1] text-secondary transition hover:bg-white/[.08] disabled:opacity-40" onClick={() => { const next = activeMarksRef.current.slice(0, -1); updateMarks(next); void saveEdits(next, activeCrop); }} disabled={!canDraw || activeMarks.length === 0 || cropping || Boolean(textDraft)} aria-label="撤销上一处标注" title="撤销上一处标注"><Undo2 size={14} /></button>
+            <button type="button" className="nodrag grid h-8 w-8 place-items-center rounded-[8px] border border-white/[.1] text-secondary transition hover:bg-white/[.08] disabled:opacity-40" onClick={() => { updateMarks([]); void saveEdits([], activeCrop); }} disabled={!canDraw || activeMarks.length === 0 || cropping || Boolean(textDraft)} aria-label="清除全部标注" title="清除全部标注"><Eraser size={14} /></button>
           </div>
-          {tool === 'text' ? <div className="mb-3 flex items-start gap-2">
-            <label className="min-w-0 flex-1"><span className="mb-1 block text-[10px] text-secondary">文字内容 · 输入后点击图片放置</span><textarea ref={textInput} className="nodrag nowheel min-h-16 w-full resize-y rounded-[8px] border border-white/[.14] bg-black/25 px-2.5 py-2 text-xs text-ink outline-none focus:border-white/50" value={text} onChange={(event) => setText(event.target.value)} placeholder="输入要添加的文字，支持换行" maxLength={1000} rows={2} aria-label="图层文字内容" disabled={isSaving} /></label>
-            <label className="w-16"><span className="mb-1 block text-[10px] text-secondary">字号</span><input type="number" min={8} max={400} className="nodrag nowheel h-9 w-full rounded-[8px] border border-white/[.14] bg-black/25 px-2 text-xs text-ink outline-none focus:border-white/50" value={fontSize} onChange={(event) => setFontSize(event.target.value)} onBlur={() => setFontSize(String(Math.max(8, Math.min(400, Number(fontSize) || 32))))} aria-label="文字字号" disabled={isSaving} /></label>
-          </div> : null}
           {!cropping ? <div className="mb-2 flex flex-wrap items-center gap-3 text-[10px] text-secondary">
             <label className="flex h-8 items-center gap-1.5">颜色<select className="nodrag nowheel rounded border border-white/[.1] bg-surface px-1 py-1 text-[10px] text-ink outline-none focus-visible:ring-1 focus-visible:ring-white/50" value={color} onChange={(event) => setColor(event.target.value)} aria-label="标注颜色" disabled={isSaving}>{colors.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-            {tool !== 'text' ? <label className="flex h-8 items-center gap-1.5">粗细<input className="nodrag w-24 accent-white" type="range" min="0.003" max="0.025" step="0.001" value={strokeWidth} onChange={(event) => setStrokeWidth(Number(event.target.value))} aria-label="画笔粗细" disabled={isSaving} /></label> : null}
-            {activeCrop ? <button type="button" className="nodrag ml-auto rounded px-1 py-1 text-secondary underline underline-offset-4 hover:text-white disabled:opacity-40" onClick={() => applyCrop(undefined)} disabled={!canDraw}>恢复完整图片</button> : null}
+            {tool === 'text' ? <label className="flex h-8 items-center gap-1.5">字号<input type="number" min={8} max={400} className="nodrag nowheel h-7 w-16 rounded border border-white/[.14] bg-black/25 px-2 text-xs text-ink outline-none focus:border-white/50" value={fontSize} onChange={(event) => setFontSize(event.target.value)} onBlur={() => setFontSize(String(normalizeFontSize(fontSize)))} aria-label="文字字号" disabled={isSaving} /></label>
+              : <label className="flex h-8 items-center gap-1.5">粗细<input className="nodrag w-24 accent-white" type="range" min="0.003" max="0.025" step="0.001" value={strokeWidth} onChange={(event) => setStrokeWidth(Number(event.target.value))} aria-label="画笔粗细" disabled={isSaving} /></label>}
+            {activeCrop ? <button type="button" className="nodrag ml-auto rounded px-1 py-1 text-secondary underline underline-offset-4 hover:text-white disabled:opacity-40" onClick={() => applyCrop(undefined)} disabled={!canDraw || Boolean(textDraft)}>恢复完整图片</button> : null}
           </div> : <><p className="mb-2 text-[10px] leading-5 text-secondary">拖出需要保留的区域，或填写像素范围，然后点击“应用裁剪”。</p><DrawingCropControls dimensions={imageDimensions} selection={draftCrop} onChange={setDraftCrop} disabled={!canDraw} /></>}
-          <div className="overflow-hidden rounded-[10px] border border-white/[.12]">
-            <DrawingPreview url={sourceUrl} sourceName={sourceLabel} dimensions={imageDimensions} marks={activeMarks} crop={activeCrop} cropping={cropping} selection={draftCrop} onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp} onPointerCancel={handlePointerCancel} />
+          <div className={`rounded-[10px] border border-white/[.12] ${textDraft ? 'overflow-visible' : 'overflow-hidden'}`}>
+            <DrawingPreview url={sourceUrl} sourceName={sourceLabel} dimensions={imageDimensions} marks={activeMarks} crop={activeCrop} cropping={cropping} selection={draftCrop} onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp} onPointerCancel={handlePointerCancel}>
+              {textDraft ? (
+                <div
+                  className="nodrag nopan nowheel absolute z-10 flex h-[84px] w-[min(196px,100%)] select-text flex-col border bg-transparent p-1"
+                  style={{
+                    borderColor: color,
+                    left: `clamp(0px, ${(textDraft.point.x * imageDimensions.width - viewport.x) / viewport.width * 100}%, 100% - min(196px, 100%))`,
+                    top: `clamp(0px, ${(textDraft.point.y * imageDimensions.height - viewport.y) / viewport.height * 100}%, max(0px, 100% - 84px))`,
+                  }}
+                  onKeyDown={(event) => {
+                    event.stopPropagation();
+                    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                    if (event.key === 'Escape') {
+                      event.preventDefault();
+                      setTextDraft(undefined);
+                    } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                      event.preventDefault();
+                      commitText();
+                    }
+                  }}
+                >
+                  <textarea autoFocus className="nodrag nowheel min-h-0 flex-1 resize-none bg-transparent px-1.5 py-1 text-[13px] leading-tight outline-none placeholder:text-muted"
+                    style={{ color, fontFamily: drawingFontFamily }} value={textDraft.value}
+                    onChange={(event) => setTextDraft({ ...textDraft, value: event.target.value })} placeholder="输入文字" maxLength={1000} aria-label="图层文字内容" />
+                  <div className="mt-0.5 flex justify-end gap-1">
+                    <button type="button" className="grid size-6 place-items-center rounded text-secondary hover:bg-white/10 focus-visible:outline-2" onClick={() => setTextDraft(undefined)} aria-label="取消文字" title="取消文字"><X size={14} /></button>
+                    <button type="button" className="grid size-6 place-items-center rounded text-ink hover:bg-white/10 focus-visible:outline-2 disabled:opacity-40" disabled={!textDraft.value.trim()} onClick={commitText} aria-label="确认文字" title="确认文字"><Check size={14} /></button>
+                  </div>
+                </div>
+              ) : null}
+            </DrawingPreview>
           </div>
           {cropping ? <div className="mt-3 flex flex-wrap items-center gap-2">
             <span className="mr-auto text-[10px] tabular-nums text-secondary">{validCrop && cropViewport ? `${cropViewport.width} × ${cropViewport.height} px` : '尚未选择裁剪区域'}</span>

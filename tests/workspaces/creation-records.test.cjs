@@ -12,6 +12,7 @@ function memoryIndexedDB(initialVersion = 1) {
   ]);
   let version = initialVersion;
   const database = {
+    close() {},
     objectStoreNames: { contains: (name) => stores.has(name) },
     createObjectStore(name) {
       assert.equal(stores.has(name), false, `Store ${name} is created once`);
@@ -74,7 +75,6 @@ function memoryIndexedDB(initialVersion = 1) {
   const indexedDB = {
     open(name, requestedVersion) {
       assert.equal(name, 'vc-agent-workspaces');
-      assert.equal(requestedVersion, 2);
       const request = { result: database };
       setImmediate(() => {
         if (requestedVersion > version) {
@@ -96,17 +96,49 @@ function loadCreationRecords(indexedDB) {
   }).outputText;
   const module = { exports: {} };
   const window = new EventTarget();
+  const localValues = new Map();
+  window.localStorage = {
+    getItem: (key) => localValues.get(key) ?? null,
+    setItem: (key, value) => localValues.set(key, value),
+  };
   new Function('require', 'module', 'exports', 'indexedDB', 'window', compiled)(
     require, module, module.exports, indexedDB, window,
   );
   return { api: module.exports, window };
 }
 
-test('creation history upgrades the canvas database with a separate store and persists generated results', async () => {
+test('creation history uses the server API and keeps legacy creation data out of new IndexedDB writes', async () => {
   const { indexedDB, stores } = memoryIndexedDB();
   const { api, window } = loadCreationRecords(indexedDB);
   let changeEvents = 0;
   window.addEventListener(api.creationChangedEvent, () => { changeEvents += 1; });
+  const previousFetch = global.fetch;
+  const records = new Map();
+  global.fetch = async (url, init = {}) => {
+    const method = init.method ?? 'GET';
+    if (url === '/api/creations' && method === 'GET') return Response.json({ records: [...records.values()] });
+    if (url === '/api/creations/import') return Response.json({ imported: 0 }, { status: 201 });
+    if (url === '/api/creations' && method === 'POST') {
+      const node = JSON.parse(init.body).node;
+      const id = 'creation-image-record';
+      const record = { id, kind: 'image', status: 'generating', createdAt: 1, updatedAt: 1,
+        node: { ...node, data: { ...node.data, creationRecordId: id } } };
+      records.set(id, record);
+      return Response.json({ record }, { status: 201 });
+    }
+    const id = decodeURIComponent(url.split('/').at(-1));
+    if (method === 'PUT') {
+      const node = JSON.parse(init.body).node;
+      const record = { ...records.get(id), status: 'succeeded', updatedAt: 2, node };
+      records.set(id, record);
+      return Response.json({ record });
+    }
+    if (method === 'DELETE') {
+      records.delete(id);
+      return new Response(null, { status: 204 });
+    }
+    throw new Error(`Unexpected request ${method} ${url}`);
+  };
 
   const imageNode = {
     id: 'creation-image',
@@ -116,23 +148,27 @@ test('creation history upgrades the canvas database with a separate store and pe
       imageConfig: { prompt: '海边的日落', aspectRatio: '16:9', size: '2K', model: 'gpt-image-2', count: 2 },
       imageGenerationStatus: 'generating' },
   };
-  const id = await api.createCreationGeneration(imageNode);
-  const pending = await api.listCreationGenerations();
-  assert.equal(pending.length, 1);
-  assert.equal(pending[0].status, 'generating');
-  assert.equal(pending[0].node.data.creationRecordId, id);
+  try {
+    const id = await api.createCreationGeneration(imageNode);
+    const pending = await api.listCreationGenerations();
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].status, 'generating');
+    assert.equal(pending[0].node.data.creationRecordId, id);
 
-  await api.updateCreationGeneration({ ...imageNode, data: { ...imageNode.data, creationRecordId: id,
-    imageGenerationStatus: 'succeeded',
-    generatedImages: [{ name: 'generated-image.png', mimeType: 'image/png', kind: 'image', url: 'https://media.invalid/image.png' }] } });
-  const completed = await api.listCreationGenerations();
-  assert.equal(completed[0].status, 'succeeded');
-  assert.equal(completed[0].node.data.generatedImages[0].url, 'https://media.invalid/image.png');
-  assert.equal(stores.get('canvases').get('existing-canvas').title, '已有画布');
-  assert.ok(stores.has('creationGenerations'));
+    await api.updateCreationGeneration({ ...imageNode, data: { ...imageNode.data, creationRecordId: id,
+      imageGenerationStatus: 'succeeded',
+      generatedImages: [{ name: 'generated-image.png', mimeType: 'image/png', kind: 'image', url: 'https://media.invalid/image.png' }] } });
+    const completed = await api.listCreationGenerations();
+    assert.equal(completed[0].status, 'succeeded');
+    assert.equal(completed[0].node.data.generatedImages[0].url, 'https://media.invalid/image.png');
+    assert.equal(stores.get('canvases').get('existing-canvas').title, '已有画布');
+    assert.equal(stores.has('creationGenerations'), false);
 
-  assert.equal(changeEvents, 2);
-  await api.deleteCreationGeneration(id);
-  assert.deepEqual(await api.listCreationGenerations(), []);
-  assert.equal(changeEvents, 3);
+    assert.equal(changeEvents, 2);
+    await api.deleteCreationGeneration(id);
+    assert.deepEqual(await api.listCreationGenerations(), []);
+    assert.equal(changeEvents, 3);
+  } finally {
+    global.fetch = previousFetch;
+  }
 });
