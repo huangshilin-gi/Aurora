@@ -110,6 +110,7 @@
 .compactOptions .ratioOptions .option { min-height: 58px; }
 .compactOptions .durationControl { grid-template-columns: minmax(0, 1fr) 64px; gap: 14px; }
 .compactOptions .durationValue { height: 42px; padding: 0 10px; gap: 4px; }
+.largeText .groupLabel, .largeText .option, .largeText .ratioOptions .option, .largeText .durationTicks { font-size: 14px; }
 .durationControl { display: grid; grid-template-columns: minmax(0, 1fr) 96px; align-items: center; gap: 24px; }
 .durationScale { min-width: 0; }
 .durationRange { display: block; width: 100%; height: 40px; margin: 0; appearance: none; background: transparent; cursor: pointer; touch-action: pan-y; }

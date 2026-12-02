@@ -11,7 +11,7 @@ function MaterialPreview({ asset }: { asset: AgentAttachment }) {
   const Icon = materialIcons[asset.kind];
   return asset.kind === 'image' && !failed
     ? <img src={getTosImagePreviewUrl(asset.url)} alt="" className="size-full object-cover" onError={() => setFailed(true)} />
-    : <span className="grid justify-items-center gap-1"><Icon size={20} aria-hidden="true" />{asset.kind !== 'image' ? <span className="text-[10px]">{agentMaterialLabels[asset.kind]}</span> : null}</span>;
+    : <span className="grid justify-items-center gap-1"><Icon size={20} aria-hidden="true" />{asset.kind !== 'image' ? <span className="text-[14px]">{agentMaterialLabels[asset.kind]}</span> : null}</span>;
 }
 
 export function AgentMaterialList({ attachments, onRemove, disabled = false }: {
@@ -29,6 +29,24 @@ export function AgentMaterialList({ attachments, onRemove, disabled = false }: {
           {onRemove ? <button type="button" className="absolute top-0 right-0 grid size-7 place-items-center rounded-lg text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white disabled:opacity-50 [@media(pointer:coarse)]:size-11" onClick={() => onRemove(asset.id)} disabled={disabled} aria-label={`移除素材「${asset.name}」`} title="移除素材"><span className="grid size-5 place-items-center rounded-full border border-white/20 bg-black/80 transition-colors hover:bg-black"><X size={12} aria-hidden="true" /></span></button> : null}
         </li>
       ))}
+    </ul>
+  );
+}
+
+export function AgentMaterialTags({ attachments }: { attachments: AgentAttachment[] }) {
+  return (
+    <ul className="flex max-w-full flex-wrap gap-1.5" aria-label="消息素材标签">
+      {attachments.map((asset) => {
+        const Icon = materialIcons[asset.kind];
+        return (
+          <li key={asset.id} className="min-w-0 max-w-full">
+            <span className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-md bg-black/20 px-2 text-[14px] text-secondary">
+              <Icon size={13} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">{asset.name}</span>
+            </span>
+          </li>
+        );
+      })}
     </ul>
   );
 }

@@ -13,6 +13,7 @@ export type IconfontName =
   | 'icon-xiaoditu'
   | 'icon-ait_aizhushou'
   | 'icon-yushewenti4'
+  | 'icon-dingwei'
   | 'icon-wenbenyu';
 
 export function Iconfont({ name, size = 16, className }: {

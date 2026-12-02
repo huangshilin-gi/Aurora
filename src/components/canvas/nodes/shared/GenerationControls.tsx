@@ -99,8 +99,8 @@ export function moveOptionFocus(event: KeyboardEvent<HTMLElement>) {
 }
 
 /** Shared parameter choices for node toolbars and the Agent model picker. */
-export function GenerationOptions({ groups, compact = false }: { groups: GenerationOptionGroup[]; compact?: boolean }) {
-  return <div className={compact ? styles.compactOptions : undefined} onKeyDown={moveOptionFocus}>{groups.map((group) => <div key={group.label} className={styles.group}>
+export function GenerationOptions({ groups, compact = false, largeText = false }: { groups: GenerationOptionGroup[]; compact?: boolean; largeText?: boolean }) {
+  return <div className={[compact ? styles.compactOptions : '', largeText ? styles.largeText : ''].filter(Boolean).join(' ') || undefined} onKeyDown={moveOptionFocus}>{groups.map((group) => <div key={group.label} className={styles.group}>
             <p className={styles.groupLabel}>{group.label}</p>
             {group.kind === 'slider' ? <DurationSlider group={group} /> : <div role="radiogroup" aria-label={group.label} className={`${styles.options} ${group.kind === 'ratio' ? styles.ratioOptions : ''}`}
               style={{

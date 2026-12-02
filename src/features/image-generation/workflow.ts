@@ -76,7 +76,10 @@ export function imageWorkflowSignature(id: string, nodes: WorkflowNode[], edges:
   if (!node) return '';
   const config = getImageNodeConfig(node, nodes, edges);
   const references = getImageReferences(id, nodes, edges);
-  return JSON.stringify({ config, imagePresetId: node.data.imagePresetId, uploads: node.data.referenceAssets?.map((asset) => asset.id), references: references.map((ref) => ({ name: ref.referenceName, source: ref.storageUrl ?? ref.url, valid: ref.canReference })).sort((a, b) => a.name.localeCompare(b.name)) });
+  const uploads = node.data.referenceAssets?.filter((asset) => !asset.sourceNodeId).map((asset) => asset.id).sort();
+  return JSON.stringify({ config, imagePresetId: node.data.imagePresetId,
+    ...(uploads?.length ? { uploads } : {}),
+    references: references.map((ref) => ({ name: ref.referenceName, source: ref.storageUrl ?? ref.url, valid: ref.canReference })).sort((a, b) => a.name.localeCompare(b.name)) });
 }
 
 type ImageGenerationFlow = {

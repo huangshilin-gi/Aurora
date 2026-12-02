@@ -26,6 +26,14 @@ function configureModel(t, provider = 'openai', strict = 'true', baseUrl = 'http
   t.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
 }
 
+function generalSkillRouteResponse(body) {
+  if (body.tool_choice?.function?.name !== 'select_agent_skill') return null;
+  const args = { skillId: 'general', toolIds: [], confidence: 1, reason: '没有适用的专用技能' };
+  const event = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: 'fixture-skill-route', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
+  return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'route-call', type: 'function', function: { name: 'select_agent_skill', arguments: JSON.stringify(args) } }] })
+    + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+}
+
 test('real LangChain schema output supports workflows, chat and clarification; invalid output never reaches the canvas', async (t) => {
   const plan = { title: '小狗合成', summary: '我会连接两张素材并设置 2K 方形图片，提交后自动生成。', prompt: '以 @image1 为背景，@image2 小狗坐在中央仰望天空。', referenceNames: ['image1', 'image2'], aspectRatio: '1:1', size: '2K', model: 'gpt-image-2', count: 1 };
   const envelope = { kind: 'image_workflow', message: null, plan };
@@ -38,6 +46,8 @@ test('real LangChain schema output supports workflows, chat and clarification; i
     const url = input instanceof Request ? input.url : String(input);
     assert.equal(url, 'https://fixture.invalid/v1/chat/completions');
     const body = JSON.parse(options?.body ?? await input.text());
+    const routeResponse = generalSkillRouteResponse(body);
+    if (routeResponse) return routeResponse;
     calls.push({ url, body });
     const events = [];
     const event = (delta, reason = null) => events.push(`data: ${JSON.stringify({ id: 'fixture-chat', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason: reason }] })}\n\n`);
@@ -141,12 +151,232 @@ test('real LangChain schema output supports workflows, chat and clarification; i
   }
 });
 
+test('ecommerce intent routes to the set skill and returns a proposal without a generation workflow', async (t) => {
+  configureModel(t);
+  let routeError;
+  t.mock.method(console, 'error', (...args) => { routeError = args; });
+  const requests = [];
+  const proposal = {
+    kind: 'image_set_proposal', message: null,
+    plan: { title: '耳机详情图', summary: '使用技能：电商套图设计 先确认两张图位方案。',
+      productInfo: [
+        { label: '商品', values: ['奶杏色头戴式蓝牙耳机'] },
+        { label: '类目', values: ['数码3C'] },
+        { label: '卖点池', values: ['主动降噪'] },
+        { label: '服务人群', values: ['通勤人群'] },
+        { label: '使用场景', values: ['地铁通勤'] },
+      ],
+      globalStyle: '统一的白色商业摄影。', items: [
+      { slot: '白底主图', direction: '完整展示商品', title: '耳机白底主图', prompt: '以 @image1 为唯一商品参考，白底居中展示。', referenceNames: ['image1'], aspectRatio: '1:1', size: '2K', model: 'gpt-image-2' },
+      { slot: '详情图', direction: '展示佩戴场景', title: '耳机佩戴详情图', prompt: '以 @image1 为唯一商品参考，表现真实佩戴场景。', referenceNames: ['image1'], aspectRatio: '1:1', size: '2K', model: 'gpt-image-2' },
+    ] },
+  };
+  t.mock.method(global, 'fetch', async (input, options) => {
+    const body = JSON.parse(options?.body ?? await input.text());
+    requests.push(body);
+    const toolName = body.tool_choice.function.name;
+    const args = toolName === 'select_agent_skill'
+      ? { skillId: 'ecommerce-image-set', toolIds: [], confidence: 0.97, reason: '用户要求制作耳机详情套图' }
+      : proposal;
+    const event = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: 'fixture-ecommerce', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
+    return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name: toolName, arguments: JSON.stringify(args) } }] })
+      + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  const { POST } = createLoader()(path.join(root, 'src/app/api/agent/chat/route.ts'));
+  const response = await POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({
+    messages: [{ role: 'user', content: '请给 @image1 这款耳机做两张电商详情图' }],
+    canvas: { images: [{ referenceName: 'image1', fileName: 'headphones.png' }], textNodes: [{ title: '商品卖点', content: '耳机商品说明：蓝牙5.3，续航30小时，支持主动降噪和透明模式。商品外观需要保持与参考图片一致。' }] },
+  }) }));
+  assert.equal(response.status, 200, `${await response.clone().text()} ${JSON.stringify(routeError)}`);
+  const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
+  assert.deepEqual(frames.map((frame) => frame.type), ['skill', 'token', 'proposal', 'done']);
+  assert.equal(frames[0].id, 'ecommerce-image-set');
+  assert.equal(frames[1].token, '先确认两张图位方案。');
+  assert.equal(frames[2].proposal.summary, '先确认两张图位方案。');
+  assert.equal(frames[2].proposal.status, 'awaiting_confirmation');
+  assert.equal(frames[2].proposal.items.length, 2);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].tool_choice.function.name, 'select_agent_skill');
+  assert.deepEqual(requests[0].tools[0].function.parameters.required, ['skillId', 'toolIds', 'confidence', 'reason']);
+  assert.deepEqual(requests[0].tools[0].function.parameters.properties.toolIds.items.enum, ['visual-analysis']);
+  assert.ok(requests[0].messages[0].content.includes('画布没有描述商品可见特征的文本节点时'));
+  assert.ok(requests[1].tools[0].function.parameters.properties.kind.enum.includes('image_set_proposal'));
+  assert.ok(requests[1].messages.some((message) => message.role === 'system' && message.content.includes('电商套图设计')));
+  assert.ok(!frames.some((frame) => frame.type === 'workflow'));
+});
+
+test('an explicit reply confirms the pending suite proposal and returns a generation action', async (t) => {
+  configureModel(t);
+  let routeError;
+  t.mock.method(console, 'error', (...args) => { routeError = args; });
+  const pendingProposal = {
+    id: 'pending-suite-1',
+    skillId: 'ecommerce-image-set',
+    title: '耳机详情图',
+    summary: '八张图位方案。',
+    globalStyle: '柔和奶杏色调。',
+    status: 'awaiting_confirmation',
+    items: [{
+      id: 'white-main',
+      slot: '白底图',
+      direction: '白色背景完整展示耳机。',
+      plan: {
+        title: '白底主图',
+        summary: '白底主图',
+        prompt: '以 @image1 为耳机参考，完整居中展示。',
+        referenceNames: ['image1'],
+        aspectRatio: '1:1',
+        size: '2K',
+        model: 'gpt-image-2',
+        count: 1,
+      },
+    }],
+  };
+  let requestBody;
+  t.mock.method(global, 'fetch', async (input, options) => {
+    requestBody = JSON.parse(options?.body ?? await input.text());
+    const args = { kind: 'image_set_confirmation', message: null, plan: { proposalId: pendingProposal.id } };
+    const name = requestBody.tool_choice.function.name;
+    assert.equal(name, 'submit_agent_response');
+    const event = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: 'fixture-suite-confirm', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
+    return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name, arguments: JSON.stringify(args) } }] })
+      + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  const { POST } = createLoader()(path.join(root, 'src/app/api/agent/chat/route.ts'));
+  const response = await POST(new Request('http://localhost/api/agent/chat', {
+    method: 'POST',
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: '确认，按这个方案开始生成。' }],
+      canvas: { images: [{ referenceName: 'image1', fileName: 'headphones.png' }], pendingProposal },
+    }),
+  }));
+  assert.equal(response.status, 200);
+  const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
+  assert.deepEqual(frames.map((frame) => frame.type), ['skill', 'image_set_confirmation', 'done'], JSON.stringify({ frames, routeError }));
+  assert.equal(frames[1].proposalId, pendingProposal.id);
+  assert.equal(requestBody.tool_choice.function.name, 'submit_agent_response');
+  assert.ok(requestBody.tools[0].function.parameters.properties.kind.enum.includes('image_set_confirmation'));
+  assert.deepEqual(requestBody.tools[0].function.parameters.properties.plan.anyOf.find((schema) => schema.properties?.proposalId)
+    .properties.proposalId.enum, [pendingProposal.id]);
+});
+
+test('suite modifications without a new @ reference reuse the pending proposal product image', async (t) => {
+  configureModel(t);
+  let routeError;
+  t.mock.method(console, 'error', (...args) => { routeError = args; });
+  const pendingProposal = {
+    id: 'pending-suite-edit-1',
+    skillId: 'ecommerce-image-set',
+    title: 'Polo衫电商套图',
+    summary: '统一浅米杏色调的商品套图。',
+    productInfo: [
+      { label: '商品名称', values: ['Polo衫'] },
+      { label: '服务人群', values: ['未提供'] },
+      { label: '使用场景', values: [] },
+    ],
+    globalStyle: '极简写实电商展示风格，纯色浅米杏色 Polo 衫。',
+    status: 'awaiting_confirmation',
+    items: [{
+      id: 'main-image',
+      slot: '白底图',
+      direction: '完整呈现商品版型和面料。',
+      plan: {
+        title: 'Polo衫白底主图',
+        summary: '浅色背景完整展示 Polo 衫。',
+        prompt: '以 @image1 为唯一商品参考，完整展示 Polo 衫。',
+        referenceNames: ['image1'],
+        aspectRatio: '1:1',
+        size: '2K',
+        model: 'gpt-image-2',
+        count: 1,
+      },
+    }],
+  };
+  let requestBody;
+  const updatedProposal = {
+    kind: 'image_set_proposal', message: null,
+    plan: {
+      title: pendingProposal.title,
+      summary: '已将服务人群更新为中年人，使用场景更新为日常生活。',
+      productInfo: [
+        { label: '商品名称', values: ['Polo衫'] },
+        { label: '服务人群', values: ['中年人'] },
+        { label: '使用场景', values: ['日常生活'] },
+      ],
+      globalStyle: pendingProposal.globalStyle,
+      items: [{ slot: '白底图', direction: '完整呈现商品版型和面料。', title: 'Polo衫白底主图',
+        prompt: '以 @image1 为唯一商品参考，完整展示 Polo 衫。', referenceNames: ['image1'],
+        aspectRatio: '1:1', size: '2K', model: 'gpt-image-2' }],
+    },
+  };
+  t.mock.method(global, 'fetch', async (input, options) => {
+    requestBody = JSON.parse(options?.body ?? await input.text());
+    assert.equal(requestBody.tool_choice.function.name, 'submit_agent_response');
+    const event = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: 'fixture-suite-edit', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
+    return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name: 'submit_agent_response', arguments: JSON.stringify(updatedProposal) } }] })
+      + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  const { POST } = createLoader()(path.join(root, 'src/app/api/agent/chat/route.ts'));
+  const response = await POST(new Request('http://localhost/api/agent/chat', {
+    method: 'POST',
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: '服务人群：中年人，使用场景：日常生活' }],
+      canvas: {
+        images: [
+          { referenceName: 'image1', fileName: 'polo.png' },
+          { referenceName: 'image2', fileName: 'fabric.png' },
+          { referenceName: 'image3', fileName: 'model.png' },
+        ],
+        pendingProposal,
+      },
+    }),
+  }));
+  assert.equal(response.status, 200, `${await response.clone().text()} ${JSON.stringify(routeError)}`);
+  const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
+  assert.deepEqual(frames.map((frame) => frame.type), ['skill', 'token', 'proposal', 'done']);
+  assert.equal(frames[0].id, 'ecommerce-image-set');
+  assert.deepEqual(frames[2].proposal.productInfo, updatedProposal.plan.productInfo);
+  assert.ok(requestBody.messages.some((message) => message.role === 'system' && message.content.includes('pendingProposal')));
+  assert.ok(!frames.some((frame) => frame.type === 'token' && frame.token.includes('使用 @ 选择')));
+});
+
+test('a single ecommerce image selects the single-image skill and keeps the existing image workflow', async (t) => {
+  configureModel(t);
+  t.mock.method(console, 'error', () => {});
+  const plan = { title: '耳机白底主图', summary: '按白底主图方式生成一张商品图片。',
+    prompt: '以 @image1 为商品参考，纯白背景，耳机完整居中展示。', referenceNames: ['image1'],
+    aspectRatio: '1:1', size: '2K', model: 'gpt-image-2', count: 1 };
+  t.mock.method(global, 'fetch', async (input, options) => {
+    const body = JSON.parse(options?.body ?? await input.text());
+    const toolName = body.tool_choice.function.name;
+    const args = toolName === 'select_agent_skill'
+      ? { skillId: 'ecommerce-single-image', toolIds: [], confidence: 0.96, reason: '用户明确要求白底主图' }
+      : { kind: 'image_workflow', message: null, plan };
+    const event = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: 'fixture-ecommerce-single', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
+    return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name: toolName, arguments: JSON.stringify(args) } }] })
+      + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  const { POST } = createLoader()(path.join(root, 'src/app/api/agent/chat/route.ts'));
+  const response = await POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({
+    messages: [{ role: 'user', content: '给 @image1 做一张能放在商品列表里的封面' }],
+    canvas: { images: [{ referenceName: 'image1', fileName: 'headphones.png' }], textNodes: [{ title: '商品信息', content: '蓝牙耳机商品，黑色机身，续航30小时。' }] },
+  }) }));
+  assert.equal(response.status, 200);
+  const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
+  assert.deepEqual(frames.map((frame) => frame.type), ['skill', 'token', 'workflow', 'done']);
+  assert.equal(frames[0].id, 'ecommerce-single-image');
+  assert.deepEqual(frames[2].plan, plan);
+});
+
 test('compatible DeepSeek adapter still forces and validates the schema when native strict is disabled', async (t) => {
   configureModel(t, 'deepseek', 'false');
   let body;
   t.mock.method(global, 'fetch', async (input, options) => {
     assert.equal(input instanceof Request ? input.url : String(input), 'https://fixture.invalid/v1/chat/completions');
-    body = JSON.parse(options?.body ?? await input.text());
+    const requestBody = JSON.parse(options?.body ?? await input.text());
+    const routeResponse = generalSkillRouteResponse(requestBody);
+    if (routeResponse) return routeResponse;
+    body = requestBody;
     const args = { kind: 'clarification', message: '请选择需要引用的图片。', plan: null };
     const event = (delta, finish_reason) => `data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
     return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name: 'submit_agent_response', arguments: JSON.stringify(args) } }] }, null) + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
@@ -171,6 +401,8 @@ test('DeepSeek through the OpenAI-compatible endpoint can plan the cat edit with
   t.mock.method(global, 'fetch', async (input, options) => {
     assert.equal(input instanceof Request ? input.url : String(input), 'https://api.deepseek.com/chat/completions');
     const body = JSON.parse(options?.body ?? await input.text());
+    const routeResponse = generalSkillRouteResponse(body);
+    if (routeResponse) return routeResponse;
     calls++;
     // Reproduce the provider's real 400 unless the compatibility setting is present.
     if (rejectParameters || body.thinking?.type !== 'disabled') {
@@ -210,7 +442,10 @@ test('video planner route validates the video schema, includes model defaults, a
   t.mock.method(global, 'fetch', async (input, options) => {
     const url = input instanceof Request ? input.url : String(input);
     assert.equal(url, 'https://fixture.invalid/v1/chat/completions');
-    const body = JSON.parse(options?.body ?? await input.text()); calls.push(body);
+    const body = JSON.parse(options?.body ?? await input.text());
+    const routeResponse = generalSkillRouteResponse(body);
+    if (routeResponse) return routeResponse;
+    calls.push(body);
     assert.ok(body.tools[0].function.parameters.properties.kind.enum.includes('video_workflow'));
     const videoSchema = body.tools[0].function.parameters.properties.plan.anyOf.find((schema) => schema.properties?.kind?.enum?.includes('video'));
     assert.deepEqual(videoSchema.properties.resolution.enum, ['768p']);
@@ -246,7 +481,10 @@ test('the selected panel specifications override prompt and model values before 
   const requests = [];
   t.mock.method(global, 'fetch', async (input, options) => {
     assert.equal(input instanceof Request ? input.url : String(input), 'https://fixture.invalid/v1/chat/completions', 'planning never calls image, video or depth generation');
-    requests.push(JSON.parse(options?.body ?? await input.text()));
+    const body = JSON.parse(options?.body ?? await input.text());
+    const routeResponse = generalSkillRouteResponse(body);
+    if (routeResponse) return routeResponse;
+    requests.push(body);
     const event = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: 'fixture-panel-plan', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
     return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name: 'submit_agent_response', arguments: JSON.stringify(envelope) } }] }) + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
   });

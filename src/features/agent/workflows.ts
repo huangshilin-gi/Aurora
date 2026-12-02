@@ -1,4 +1,4 @@
-import type { AgentImagePlan, AgentVideoPlan, AgentWorkflowTask, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
+import type { AgentImageSetProposal, AgentImagePlan, AgentVideoPlan, AgentWorkflowTask, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
 import { createNodeData } from '@/components/canvas/node-palette';
 import { getWorkflowBounds } from '@/lib/workflow-operations';
 import { imageWorkflowSignature } from '@/features/image-generation/workflow';
@@ -35,6 +35,47 @@ export function buildAgentImageWorkflow(plan: AgentImagePlan, images: AgentImage
     materialNodeIds: materials.map((node) => node.id), status: 'ready',
     signature: imageWorkflowSignature(output.id, [...nodes, ...newNodes], [...edges, ...connections]) };
   return { nodes: newNodes, edges: connections, task };
+}
+
+export function buildAgentImageSetWorkflows(proposal: AgentImageSetProposal, images: AgentImageAsset[], nodes: WorkflowNode[], edges: WorkflowEdge[], version: number) {
+  if (proposal.status !== 'awaiting_confirmation' || proposal.items.length < 1 || proposal.items.length > 12) {
+    throw new Error('电商套图方案状态无效，无法确认生成。');
+  }
+  const references = new Map<string, AgentImageAsset>();
+  for (const item of proposal.items) {
+    for (const name of item.plan.referenceNames) {
+      const image = images.find((candidate) => candidate.referenceName.toLocaleLowerCase() === name.toLocaleLowerCase() && candidate.canReference);
+      if (!image) throw new Error(`@${name} 已失效，请重新选择素材。`);
+      references.set(name.toLocaleLowerCase(), image);
+    }
+  }
+
+  const bounds = getWorkflowBounds(nodes);
+  const left = nodes.length ? bounds.x + bounds.width + 160 : 160;
+  const top = nodes.length ? bounds.y : 120;
+  const tasks: AgentWorkflowTask[] = [];
+  const outputs = proposal.items.map((item, index): WorkflowNode => {
+    const column = index % 4;
+    const row = Math.floor(index / 4);
+    const output: WorkflowNode = {
+      id: `image-${proposal.id}-${item.id}`,
+      type: 'image',
+      position: { x: left + column * 420, y: top + row * 520 },
+      data: { ...createNodeData('image'), title: item.plan.title, body: item.plan.prompt,
+        imageConfig: { prompt: item.plan.prompt, aspectRatio: item.plan.aspectRatio, size: item.plan.size, model: item.plan.model, count: 1 },
+        referenceAssets: item.plan.referenceNames.map((name) => {
+          const image = references.get(name.toLocaleLowerCase());
+          if (!image) throw new Error(`@${name} 已失效，请重新选择素材。`);
+          return { id: `set-${proposal.id}-${item.id}-${crypto.randomUUID()}`, referenceName: image.referenceName, media: { ...image.media } };
+        }) },
+    };
+    const task: AgentWorkflowTask = { id: crypto.randomUUID(), kind: 'image', version: version + index, plan: item.plan, imageNodeId: output.id,
+      materialNodeIds: [], status: 'ready',
+      signature: imageWorkflowSignature(output.id, [...nodes, output], edges) };
+    tasks.push(task);
+    return output;
+  });
+  return { nodes: outputs, edges: [], tasks };
 }
 
 export function getAgentTaskStatus(task: AgentWorkflowTask, nodes: WorkflowNode[], edges: WorkflowEdge[]): AgentWorkflowTask['status'] {

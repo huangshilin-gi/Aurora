@@ -15,7 +15,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
     <html lang="zh-CN" className="scheme-dark">
       <body className="min-h-screen overflow-hidden bg-canvas font-sans text-ink">
         <CreationSessionProvider>{children}</CreationSessionProvider>
-        <Script src="https://at.alicdn.com/t/c/font_5256892_msc9ooeisyn.js" strategy="afterInteractive" />
+        <Script src="https://at.alicdn.com/t/c/font_5256892_xlwrkni9qxc.js" strategy="afterInteractive" />
       </body>
     </html>
   );

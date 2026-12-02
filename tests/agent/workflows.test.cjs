@@ -18,7 +18,8 @@ function load(file) {
 }
 const { collectAgentImages, imageAssetKey } = load(path.join(root, 'src/features/agent/images.ts'));
 const { parseImagePlan, parsePlanningContext } = load(path.join(root, 'src/features/agent/plans.ts'));
-const { buildAgentImageWorkflow, getAgentTaskStatus } = load(path.join(root, 'src/features/agent/workflows.ts'));
+const { buildAgentImageSetWorkflows, buildAgentImageWorkflow, getAgentTaskStatus } = load(path.join(root, 'src/features/agent/workflows.ts'));
+const { syncWorkflowReferenceAssets } = load(path.join(root, 'src/lib/workflow-reference-assets.ts'));
 const { imageWorkflowSignature, runImageNodeGeneration, getImageNodeConfig, prepareMissingImageNodes } = load(path.join(root, 'src/features/image-generation/workflow.ts'));
 const { runAgentWorkflow } = load(path.join(root, 'src/features/agent/video-execution.ts'));
 
@@ -37,6 +38,29 @@ const fakeFlow = (built) => {
     addEdges: (added) => { edges = [...edges, ...added]; },
     updateNodeData: (id, data) => { nodes = nodes.map((node) => node.id === id ? { ...node, data: { ...node.data, ...data } } : node); } };
 };
+
+test('confirming an ecommerce set builds one independently prompted image node per item', () => {
+  const proposal = {
+    id: 'proposal-1', skillId: 'ecommerce-image-set', title: '商品套图', summary: '两张商品图片。',
+    productInfo: { product: '头戴耳机', category: '数码3C', sellingPoints: [], audience: '未提供', usageScenarios: [] },
+    globalStyle: '白色商业摄影', status: 'awaiting_confirmation',
+    items: [1, 2].map((index) => ({ id: `item-${index}`, slot: index === 1 ? '白底主图' : '详情图', direction: `图位 ${index}`,
+      plan: { ...plan, title: `图位 ${index}`, prompt: `以 @image1 为商品参考，生成图位 ${index}。`, referenceNames: ['image1'], count: 1 } })),
+  };
+  const built = buildAgentImageSetWorkflows(proposal, images(), [], [], 1);
+  const imageNodes = built.nodes.filter((node) => node.data.kind === 'image');
+  assert.equal(imageNodes.length, 2);
+  assert.equal(built.tasks.length, 2);
+  assert.equal(built.nodes.filter((node) => node.data.kind === 'material').length, 0);
+  assert.equal(built.edges.length, 0);
+  assert.deepEqual(imageNodes.map((node) => node.data.body), proposal.items.map((item) => item.plan.prompt));
+  assert.ok(imageNodes.every((node) => node.data.referenceAssets.length === 1 && node.data.referenceAssets[0].referenceName === 'image1'));
+  assert.ok(imageNodes.every((node) => node.data.imageConfig.count === 1));
+  assert.equal(new Set(imageNodes.map((node) => node.id)).size, 2);
+  assert.ok(built.tasks.every((task) => task.status === 'ready' && task.kind === 'image'));
+  const synced = load(path.join(root, 'src/lib/workflow-reference-assets.ts')).syncWorkflowReferenceAssets(built.nodes, built.edges);
+  assert.ok(built.tasks.every((task) => imageWorkflowSignature(task.imageNodeId, synced, built.edges) === task.signature));
+});
 
 test('catalogue includes old uploads, drafts, canvas results and frames; aliases survive reload and deletion', () => {
   const node = { id: 'result', position: { x: 0, y: 0 }, data: { kind: 'image', media: media('result'), referenceName: '成品', storyboardFrames: [{ referenceName: '分镜1', media: media('frame') }] } };
@@ -125,6 +149,14 @@ test('canvas setup creates two material nodes and one configured image node with
   assert.ok(revision.nodes[0].position.x > first.nodes.at(-1).position.x);
   assert.equal(revision.task.version, 2);
   assert.equal(request.mock.callCount(), 0);
+});
+
+test('automatic upstream reference snapshots do not invalidate an Agent image workflow signature', () => {
+  const built = build();
+  const syncedNodes = syncWorkflowReferenceAssets(built.nodes, built.edges);
+  const output = syncedNodes.find((node) => node.id === built.task.imageNodeId);
+  assert.ok(output.data.referenceAssets.every((asset) => asset.sourceNodeId));
+  assert.equal(imageWorkflowSignature(output.id, syncedNodes, built.edges), built.task.signature);
 });
 
 test('workflow signatures become stale when prompt, size, image or connection changes; moving a node is safe', () => {

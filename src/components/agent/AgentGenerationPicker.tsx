@@ -120,7 +120,7 @@ export function AgentGenerationPicker({ settings, onChange, imageConfig, videoCo
           </button>) : <p className={styles.notice}>暂无可用模型</p>}
         </div>
         <div className={styles.parameters}>
-          {!loading && models.length ? <GenerationOptions compact groups={groups} /> : null}
+          {!loading && models.length ? <GenerationOptions compact largeText groups={groups} /> : null}
           {error ? <div className={styles.notice} role="status">{error}<button type="button" className={styles.retry} onClick={onRetry}>重新读取</button></div> : null}
         </div>
       </div>

@@ -34,6 +34,10 @@ symbol:is(#icon-chuangzuo, #icon-xiaoditu) path {
   fill: currentColor;
 }
 
+symbol#icon-dingwei path {
+  fill: currentColor;
+}
+
 .workflow-node-surface { position: relative; isolation: isolate; }
 .workflow-edge-path {
   stroke: rgb(255 255 255 / 40%);

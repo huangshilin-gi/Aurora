@@ -38,6 +38,7 @@ type PromptReferenceEditorProps = {
   menuPlacement?: 'top' | 'bottom';
   emptyHint?: string;
   expanded?: boolean;
+  largeText?: boolean;
   onSubmit?: () => void;
   footer?: ReactNode;
   fixedPrefix?: string;
@@ -60,6 +61,9 @@ const mediaKindLabels: Record<WorkflowMediaAsset['kind'], string> = {
   file: '文件',
 };
 
+const referenceChipClassName = 'mx-0.5 inline-flex max-w-full translate-y-[2px] items-center gap-1.5 rounded-[7px] border border-white/[.2] bg-white/[.1] px-1.5 py-1 align-baseline text-[11px] leading-none text-[#ededed]';
+const largeReferenceChipClassName = referenceChipClassName.replace('text-[11px]', 'text-[14px]');
+
 /** 把不可编辑的素材标签还原成提示词中的 @名称 文本。 */
 function serializePromptNode(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
@@ -80,11 +84,11 @@ function serializePromptNode(node: Node): string {
 }
 
 /** 创建行内标签 DOM，避免把素材名或 URL 拼进 HTML 字符串。 */
-function createReferenceChip(candidate: PromptReferenceCandidate): HTMLElement {
+function createReferenceChip(candidate: PromptReferenceCandidate, largeText = false): HTMLElement {
   const chip = document.createElement('span');
   chip.contentEditable = 'false';
   chip.dataset.promptReference = candidate.referenceName;
-  chip.className = 'mx-0.5 inline-flex max-w-full translate-y-[2px] items-center gap-1.5 rounded-[7px] border border-white/[.2] bg-white/[.1] px-1.5 py-1 align-baseline text-[11px] leading-none text-[#ededed]';
+  chip.className = largeText ? largeReferenceChipClassName : referenceChipClassName;
   chip.setAttribute('aria-label', `引用${mediaKindLabels[candidate.mediaKind]}素材 ${candidate.referenceName}`);
 
   if (candidate.mediaKind === 'image') {
@@ -133,7 +137,7 @@ function hasFixedPrefixChip(editor: HTMLElement, fixedPrefix?: string): boolean 
   )));
 }
 
-function renderPromptValue(editor: HTMLDivElement, value: string, candidates: PromptReferenceCandidate[], fixedPrefix?: string, fixedPrefixIcon?: IconfontName) {
+function renderPromptValue(editor: HTMLDivElement, value: string, candidates: PromptReferenceCandidate[], fixedPrefix?: string, fixedPrefixIcon?: IconfontName, largeText = false) {
   const fragment = document.createDocumentFragment();
   let editableValue = value;
   if (fixedPrefix) {
@@ -149,7 +153,7 @@ function renderPromptValue(editor: HTMLDivElement, value: string, candidates: Pr
     const part = parts[index];
     if (index % 2 === 1) {
       const candidate = candidateByName.get(part.toLocaleLowerCase());
-      fragment.append(candidate ? createReferenceChip(candidate) : document.createTextNode(`@${part}`));
+      fragment.append(candidate ? createReferenceChip(candidate, largeText) : document.createTextNode(`@${part}`));
     } else if (part) {
       const lines = part.split('\n');
       lines.forEach((line, lineIndex) => {
@@ -160,6 +164,34 @@ function renderPromptValue(editor: HTMLDivElement, value: string, candidates: Pr
   }
 
   editor.replaceChildren(fragment);
+}
+
+export function PromptReferenceText({ value, candidates, largeText = false }: {
+  value: string;
+  candidates: PromptReferenceCandidate[];
+  largeText?: boolean;
+}) {
+  const candidateByName = new Map(candidates
+    .filter((candidate) => candidate.canReference)
+    .map((candidate) => [candidate.referenceName.toLocaleLowerCase(), candidate]));
+  const parts = value.split(/@([\p{L}\p{N}_-]{1,32})/gu);
+
+  return (
+    <>
+      {parts.map((part, index) => {
+        if (index % 2 === 0) return part;
+        const candidate = candidateByName.get(part.toLocaleLowerCase());
+        if (!candidate) return `@${part}`;
+        return (
+          <span key={index} className={largeText ? largeReferenceChipClassName : referenceChipClassName} aria-label={`引用${mediaKindLabels[candidate.mediaKind]}素材 ${candidate.referenceName}`}>
+            {candidate.mediaKind === 'image' ? <img src={candidate.url} alt="" className="h-4 w-4 shrink-0 rounded-[3px] object-cover" />
+              : <span className="shrink-0 rounded-[3px] bg-white/[.12] px-1 py-0.5 text-[8px]">{mediaKindLabels[candidate.mediaKind]}</span>}
+            <span className="max-w-[140px] truncate">{candidate.referenceName}</span>
+          </span>
+        );
+      })}
+    </>
+  );
 }
 
 /** Find an atomic tag beside the caret, ignoring empty text left by Range.insertNode. */
@@ -240,6 +272,7 @@ export function PromptReferenceEditor({
   menuPlacement = 'top',
   emptyHint = '没有匹配的已连接素材',
   expanded = false,
+  largeText = false,
   onSubmit,
   footer,
   fixedPrefix,
@@ -363,8 +396,8 @@ export function PromptReferenceEditor({
       ? prefixChip?.getAttribute('data-prompt-fixed-prefix') === fixedPrefix && iconHref === expectedIconHref
       : !prefixChip;
     if (serializePromptNode(editor) === value && prefixMatches) return;
-    renderPromptValue(editor, value, candidates, fixedPrefix, fixedPrefixIcon);
-  }, [value, candidates, fixedPrefix, fixedPrefixIcon]);
+    renderPromptValue(editor, value, candidates, fixedPrefix, fixedPrefixIcon, largeText);
+  }, [value, candidates, fixedPrefix, fixedPrefixIcon, largeText]);
 
   const refreshMention = useCallback(() => {
     const editor = editorRef.current;
@@ -444,7 +477,7 @@ export function PromptReferenceEditor({
     range.setEnd(mentionRange.node, mentionRange.end);
     range.deleteContents();
 
-    const chip = createReferenceChip(candidate);
+    const chip = createReferenceChip(candidate, largeText);
     const spacer = document.createTextNode(' ');
     range.insertNode(spacer);
     range.insertNode(chip);
@@ -460,7 +493,7 @@ export function PromptReferenceEditor({
     setActiveCategory(null);
     setMentionQuery(null);
     onChange(serializePromptNode(editor), hasFixedPrefixChip(editor, fixedPrefix));
-  }, [disabled, onChange]);
+  }, [disabled, fixedPrefix, largeText, onChange]);
 
   const insertTextNode = useCallback((textNode: PromptTextNodeReference) => {
     const editor = editorRef.current;
@@ -574,7 +607,7 @@ export function PromptReferenceEditor({
     <div className={`relative ${expanded ? 'flex min-h-0 flex-1 flex-col' : ''} ${footer ? 'rounded-[14px] bg-black/30 transition-colors focus-within:bg-black/45' : ''}`}>
       <div
         ref={editorRef}
-        className={`nodrag nowheel w-full overflow-y-auto whitespace-pre-wrap break-words leading-[1.75] text-[#e5e5e5] outline-none empty:before:content-[attr(data-placeholder)] empty:before:text-muted ${integrated ? `${expanded ? 'min-h-[min(320px,45dvh)] max-h-none flex-1' : 'min-h-[112px] max-h-52'} bg-transparent px-0 py-2 text-[13px]` : `px-3 py-2.5 text-[12px] ${footer ? 'min-h-28 max-h-48 rounded-t-[13px]' : `rounded-[11px] border border-white/[.13] bg-black/30 transition focus:border-white/45 focus:ring-2 focus:ring-white/[.08] ${compact ? 'min-h-20 max-h-36' : 'min-h-[112px]'}`}`}`}
+          className={`nodrag nowheel w-full overflow-y-auto whitespace-pre-wrap break-words leading-[1.75] text-[#e5e5e5] outline-none empty:before:content-[attr(data-placeholder)] empty:before:text-muted ${integrated ? `${expanded ? 'min-h-[min(320px,45dvh)] max-h-none flex-1' : 'min-h-[112px] max-h-52'} bg-transparent px-0 py-2 ${largeText ? 'text-[14px]' : 'text-[13px]'}` : `px-3 py-2.5 ${largeText ? 'text-[14px]' : 'text-[12px]'} ${footer ? 'min-h-28 max-h-48 rounded-t-[13px]' : `rounded-[11px] border border-white/[.13] bg-black/30 transition focus:border-white/45 focus:ring-2 focus:ring-white/[.08] ${compact ? 'min-h-20 max-h-36' : 'min-h-[112px]'}`}`}`}
         contentEditable={!disabled}
         suppressContentEditableWarning
         role="textbox"
@@ -603,7 +636,7 @@ export function PromptReferenceEditor({
             className="nodrag nopan nowheel fixed z-[110] overflow-y-auto overscroll-contain rounded-[20px] bg-[#252525] p-2 text-[#ededed] shadow-[0_16px_40px_rgba(0,0,0,.48)] [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]"
             style={menuPosition ?? { visibility: 'hidden', left: 0, top: 0, width: 248, maxHeight: 280 }}
             role="menu" aria-label="添加参考" onMouseDown={(event) => event.preventDefault()}>
-            <div className="px-3 pb-1 pt-1.5 text-[13px] leading-6 text-[#858585]">添加参考</div>
+            <div className={`px-3 pb-1 pt-1.5 leading-6 text-[#858585] ${largeText ? 'text-[14px]' : 'text-[13px]'}`}>添加参考</div>
             {availableCategories.map((category, index) => {
               const CategoryIcon = category.icon;
               const isActive = activeCategory === category.id;
@@ -613,7 +646,7 @@ export function PromptReferenceEditor({
                   data-reference-category={category.id} role="menuitem" tabIndex={-1}
                   aria-haspopup="listbox" aria-expanded={isActive}
                   aria-controls={isActive ? listId + '-submenu' : undefined}
-                  className={'flex min-h-[52px] w-full items-center gap-4 rounded-[13px] px-3 text-left text-[15px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-white '
+                  className={`flex min-h-[52px] w-full items-center gap-4 rounded-[13px] px-3 text-left ${largeText ? 'text-[14px]' : 'text-[15px]'} font-medium transition-colors focus-visible:outline-2 focus-visible:outline-white `
                     + (isActive || isKeyboardActive ? 'bg-white/[.1]' : 'hover:bg-white/[.08]')}
                   onMouseDown={(event) => event.preventDefault()}
                   onMouseEnter={() => {
@@ -671,7 +704,7 @@ export function PromptReferenceEditor({
                 </button>
               ))}
               {activeCategoryOptionCount === 0 ? (
-                <div role="status" className="px-3 py-3 text-[12px] leading-5 text-[#a1a1a1]">
+                <div role="status" className={`px-3 py-3 leading-5 text-[#a1a1a1] ${largeText ? 'text-[14px]' : 'text-[12px]'}`}>
                   {activeCategory === 'text' ? '当前画布没有可引用的文本节点' : emptyHint}
                 </div>
               ) : null}
@@ -690,7 +723,7 @@ export function PromptReferenceEditor({
               key={candidate.nodeId}
               id={`${listId}-${index}`}
               type="button"
-              className={`flex min-h-11 w-full items-center gap-2.5 rounded-[8px] px-2 py-1.5 text-left transition ${index === activeOption ? 'bg-white/[.12]' : 'hover:bg-white/[.08]'}`}
+                  className={`flex min-h-11 w-full items-center gap-2.5 rounded-[8px] px-2 py-1.5 text-left ${largeText ? 'text-[14px]' : ''} transition ${index === activeOption ? 'bg-white/[.12]' : 'hover:bg-white/[.08]'}`}
               role="option"
               tabIndex={-1}
               aria-selected={index === activeOption}
@@ -700,15 +733,15 @@ export function PromptReferenceEditor({
               {candidate.mediaKind === 'image' ? (
                 <img className="h-8 w-8 shrink-0 rounded-[6px] border border-white/[.12] object-cover" src={candidate.url} alt="" />
               ) : (
-                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[6px] border border-white/[.12] bg-white/[.06] text-[8px] text-muted">{mediaKindLabels[candidate.mediaKind]}</span>
+                <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-[6px] border border-white/[.12] bg-white/[.06] text-muted ${largeText ? 'text-[14px]' : 'text-[8px]'}`}>{mediaKindLabels[candidate.mediaKind]}</span>
               )}
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-[11px] font-medium text-white">{candidate.referenceName}</span>
-                <span className="mt-0.5 block truncate text-[10px] text-muted">{candidate.fileName}</span>
+                <span className={`block truncate font-medium text-white ${largeText ? 'text-[14px]' : 'text-[11px]'}`}>{candidate.referenceName}</span>
+                <span className={`mt-0.5 block truncate text-muted ${largeText ? 'text-[14px]' : 'text-[10px]'}`}>{candidate.fileName}</span>
               </span>
-              <span className="text-[10px] text-muted">↵</span>
+              <span className={`text-muted ${largeText ? 'text-[14px]' : 'text-[10px]'}`}>↵</span>
             </button>
-          )) : <div className="px-1.5 py-1 text-[10px] leading-5 text-muted">{candidates.some((candidate) => candidate.referenceName && candidate.referenceName.toLocaleLowerCase().includes(mentionQuery.toLocaleLowerCase()))
+          )) : <div className={`px-1.5 py-1 leading-5 text-muted ${largeText ? 'text-[14px]' : 'text-[10px]'}`}>{candidates.some((candidate) => candidate.referenceName && candidate.referenceName.toLocaleLowerCase().includes(mentionQuery.toLocaleLowerCase()))
             ? '该素材暂不可引用或名称重复'
             : emptyHint}</div>}
         </div>, document.body,

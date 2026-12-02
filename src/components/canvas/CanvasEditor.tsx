@@ -102,6 +102,10 @@ const normalizeCanvasNodes = (items: WorkflowNode[]) => items.map((node) => node
   ? { ...node, dragHandle: undefined, data: node.data.title === '提示词' ? { ...node.data, title: '文本' } : node.data }
   : node);
 
+function getFirstAgentWorkflowTask(messages: AgentMessage[]) {
+  return messages.flatMap((message) => message.workflow ? [message.workflow] : message.workflows ?? [])[0];
+}
+
 function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEditorProps) {
   const router = useRouter();
   const flow = useReactFlow<WorkflowNode>();
@@ -129,7 +133,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
   const [navigationError, setNavigationError] = useState<'return' | 'signOut' | 'canvas' | null>(null);
   const initialAgentSession = useMemo(() => initialCanvas.agentSessions?.find((session) => session.id === initialCanvas.activeAgentSessionId)
     ?? initialCanvas.agentSessions?.[0] ?? createAgentSession(initialCanvas,
-      initialCanvas.messages.find((message) => message.workflow)?.workflow?.plan.title.trim() || '新会话'), [initialCanvas]);
+      getFirstAgentWorkflowTask(initialCanvas.messages)?.plan.title.trim() || '新会话'), [initialCanvas]);
   const [agentSessions, setAgentSessions] = useState<AgentSession[]>(() => {
     const savedSessions = initialCanvas.agentSessions ?? [];
     const establishedSessions = savedSessions.filter((session) => session.messages.some((message) => message.role === 'user'));
@@ -1282,7 +1286,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
     void agent.send();
   }, [activeAgentSessionId, agent, agentMaterials.attachments.length, agentSessionDraft, prompt]);
   useEffect(() => {
-    const firstTask = messages.find((message) => message.workflow)?.workflow;
+    const firstTask = getFirstAgentWorkflowTask(messages);
     const sessionTitle = firstTask?.plan.title.trim();
     if (!sessionTitle) return;
     setAgentSessions((current) => current.map((session) => session.id === activeAgentSessionId && session.title !== sessionTitle
@@ -1290,7 +1294,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
       : session));
   }, [activeAgentSessionId, messages]);
   const focusAgentWorkflow = (id: string) => {
-    const task = messages.find((message) => message.workflow?.id === id)?.workflow;
+    const task = messages.flatMap((message) => message.workflow ? [message.workflow] : message.workflows ?? []).find((item) => item.id === id);
     if (!task) return;
     if (window.innerWidth <= 760) {
       setAgentOpen(false);
@@ -1299,7 +1303,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
   };
   const saveActiveAgentSession = useCallback(() => {
     const updateSession = (session: AgentSession) => ({ ...session, messages, agentPrompt: prompt,
-      title: messages.find((message) => message.workflow)?.workflow?.plan.title.trim() || (session.title === '默认会话' ? '新会话' : session.title),
+      title: getFirstAgentWorkflowTask(messages)?.plan.title.trim() || (session.title === '默认会话' ? '新会话' : session.title),
       agentAttachments: agentMaterials.attachments, agentImageAliases, agentGenerationSettings: agentGeneration.settings });
     setAgentSessions((current) => {
       const existing = current.some((session) => session.id === activeAgentSessionId);

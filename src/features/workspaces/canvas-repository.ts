@@ -1,4 +1,4 @@
-import type { WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
+import type { AgentWorkflowTask, WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
 import { getAuthenticatedAccount } from '../auth/auth-store';
 import { createCanvasDocument, defaultCanvasTitle, type CanvasDocument, type CanvasSummary } from './types';
 import { abortable } from './abortable';
@@ -334,15 +334,20 @@ export async function deleteCanvas(id: string, signal = AbortSignal.timeout(15_0
 
 function normalizeLoadedCanvas(canvas: CanvasDocument, mediaSession: CanvasMediaSession): Promise<CanvasDocument> {
   const transform = (media: WorkflowMediaAsset) => mediaSession.restoreMedia(media);
+  const stopInterruptedWorkflow = (task: AgentWorkflowTask) => task.status === 'generating'
+    ? { ...task, status: 'failed' as const, error: '上次流程已中断。已提交的视频任务会继续查询；未提交的步骤请在画布中手动处理。' }
+    : task;
   return Promise.all([
     mapNodeMedia(canvas.nodes, transform),
     mapNodeMedia((canvas.generationHistory ?? []).map((entry) => entry.node), transform),
   ]).then(([nodes, historyNodes]) => ({
     ...canvas,
     generationHistory: canvas.generationHistory?.map((entry, index) => ({ ...entry, node: historyNodes[index] })),
-    messages: canvas.messages.map((message) => message.workflow?.status === 'generating'
-      ? { ...message, workflow: { ...message.workflow, status: 'failed' as const, error: '上次流程已中断。已提交的视频任务会继续查询；未提交的步骤请在画布中手动处理。' } }
-      : message),
+    messages: canvas.messages.map((message) => ({
+      ...message,
+      ...(message.workflow ? { workflow: stopInterruptedWorkflow(message.workflow) } : {}),
+      ...(message.workflows ? { workflows: message.workflows.map(stopInterruptedWorkflow) } : {}),
+    })),
     nodes: nodes.map((node) => ({ ...node, data: {
       ...node.data,
       ...(node.data.kind === 'draw' && node.data.title === '绘制' ? { title: '图层编辑' } : {}),

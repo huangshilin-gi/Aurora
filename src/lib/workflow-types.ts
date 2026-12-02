@@ -150,6 +150,37 @@ export type AgentVideoPlan = {
 
 export type AgentPlan = AgentImagePlan | AgentVideoPlan;
 
+export type AgentImageSetProposalItem = {
+  id: string;
+  slot: string;
+  direction: string;
+  plan: AgentImagePlan;
+};
+
+export type AgentImageSetProductInfoRow = {
+  label: string;
+  values: string[];
+};
+
+export type AgentImageSetProductInfoLegacy = {
+  product: string;
+  category: string;
+  sellingPoints: string[];
+  audience: string;
+  usageScenarios: string[];
+};
+
+export type AgentImageSetProposal = {
+  id: string;
+  skillId: string;
+  title: string;
+  summary: string;
+  productInfo?: AgentImageSetProductInfoRow[] | AgentImageSetProductInfoLegacy;
+  globalStyle: string;
+  status: 'awaiting_confirmation' | 'confirmed' | 'replaced';
+  items: AgentImageSetProposalItem[];
+};
+
 type AgentWorkflowTaskBase = {
   id: string;
   version: number;
@@ -170,7 +201,18 @@ export type AgentWorkflowTask = AgentWorkflowTaskBase & ({
   motionNodeId?: string;
 });
 
-export type AgentMessage = { id?: string; role: 'assistant' | 'user'; text: string; attachments?: AgentAttachment[]; workflow?: AgentWorkflowTask };
+export type AgentSkillCallout = { id: string; name: string; status: 'running' | 'complete' | 'failed' };
+
+export type AgentMessage = {
+  id?: string;
+  role: 'assistant' | 'user';
+  text: string;
+  attachments?: AgentAttachment[];
+  workflow?: AgentWorkflowTask;
+  workflows?: AgentWorkflowTask[];
+  imageSetProposal?: AgentImageSetProposal;
+  skillCallout?: AgentSkillCallout;
+};
 
 export type AgentSession = {
   id: string;

@@ -1,0 +1,136 @@
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { load as loadYaml } from 'js-yaml';
+import type { AgentPlanningContext } from './plans';
+
+export type AgentSkillTool = 'visual-analysis';
+export type AgentSkillExecutor = 'conversation' | 'image-workflow' | 'image-set-workflow' | 'video-workflow';
+export type AgentSkillToolDeclaration = {
+  id: AgentSkillTool;
+  name: string;
+  invocationTiming: string;
+  description: string;
+};
+
+export type AgentSkill = {
+  id: string;
+  name: string;
+  description: string;
+  executor: AgentSkillExecutor;
+  requires: string[];
+  tools: AgentSkillToolDeclaration[];
+  body: string;
+};
+
+const skillDirectory = join(process.cwd(), 'src', 'features', 'agent', 'skills');
+const workflowTypes: Record<string, AgentSkillExecutor> = {
+  '普通对话': 'conversation',
+  '单张图片': 'image-workflow',
+  '图片组方案': 'image-set-workflow',
+  '视频工作流': 'video-workflow',
+};
+
+export async function loadAgentSkills(): Promise<AgentSkill[]> {
+  const files = (await readdir(skillDirectory)).filter((file) => file.endsWith('.md')).sort();
+  const skills = await Promise.all(files.map(async (file) => {
+    const source = await readFile(join(skillDirectory, file), 'utf8');
+    const match = source.match(/^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n([\s\S]*)$/);
+    if (!match) throw new Error(`技能文件「${file}」缺少有效的 YAML frontmatter。`);
+
+    const metadata: unknown = loadYaml(match[1]);
+    if (!isRecord(metadata) || Object.keys(metadata).sort().join(',') !== 'description,name'
+      || typeof metadata.name !== 'string' || !isValidSkillName(metadata.name)
+      || typeof metadata.description !== 'string' || !metadata.description.trim() || [...metadata.description].length > 500) {
+      throw new Error(`技能文件「${file}」的 frontmatter 必须只包含有效的 name 和 description。`);
+    }
+
+    const id = file.slice(0, -3);
+    const body = match[2].trim();
+    if (!body.startsWith(`# ${metadata.name}\n`)) throw new Error(`技能文件「${file}」正文必须以「# ${metadata.name}」作为一级标题。`);
+    const runtime = parseRuntimeCapabilities(body, file);
+    return {
+      id,
+      name: metadata.name.trim(),
+      description: metadata.description.trim(),
+      executor: runtime.executor,
+      requires: runtime.requires,
+      tools: runtime.tools,
+      body,
+    } satisfies AgentSkill;
+  }));
+
+  const names = new Set<string>();
+  for (const skill of skills) {
+    if (names.has(skill.name)) throw new Error(`技能名称「${skill.name}」重复。`);
+    names.add(skill.name);
+  }
+  return skills;
+}
+
+export function selectSkillVisualAnalysisAssets(skill: AgentSkill | undefined, tools: AgentSkillTool[], context: AgentPlanningContext, requiredNames: string[]) {
+  const selectedToolIds = Array.isArray(tools) ? tools : [];
+  if (!skill?.tools.some((tool) => tool.id === 'visual-analysis' && selectedToolIds.includes(tool.id))) return [];
+
+  const assets = context.visualAssets ?? [];
+  const imageNames = new Set(context.images.map((image) => image.referenceName.toLocaleLowerCase()));
+  const referencedNames = requiredNames.filter((name) => imageNames.has(name.toLocaleLowerCase()));
+  const selectedNames = assets.filter((asset) => asset.selected).map((asset) => asset.referenceName);
+  const preferredNames = referencedNames.length ? referencedNames : selectedNames;
+  const preferredAssets = preferredNames.length
+    ? assets.filter((asset) => preferredNames.some((name) => name.toLocaleLowerCase() === asset.referenceName.toLocaleLowerCase()))
+    : [];
+  const selectedAssets = preferredAssets.length ? preferredAssets : assets.filter((asset) => asset.selected);
+  const candidates = selectedAssets.length ? selectedAssets : assets.length === 1 ? assets : [];
+  return candidates.slice(0, 4);
+}
+
+function parseRuntimeCapabilities(body: string, file: string) {
+  const runtimeSection = getSection(body, '运行时能力');
+  const workflowMatch = runtimeSection?.match(/^\s*-\s*工作流类型：([^\r\n]+)\s*$/m);
+  const requiredInputMatch = runtimeSection?.match(/^\s*-\s*必需输入：([^\r\n]+)\s*$/m);
+  const workflowType = workflowMatch?.[1].trim() ?? '普通对话';
+  const executor = workflowTypes[workflowType];
+  if (!executor) throw new Error(`技能文件「${file}」声明了不支持的工作流类型「${workflowType}」。`);
+
+  const toolSection = getSection(body, '工具使用规范');
+  const tools = toolSection?.split(/\r?\n/).map(parseTableRow)
+    .filter((cells): cells is string[] => Boolean(cells))
+    .flatMap((cells) => cells[0].includes('视觉素材分析') ? [{
+      id: 'visual-analysis' as const,
+      name: cells[0],
+      invocationTiming: cells[1] ?? '',
+      description: cells[2] ?? '',
+    }] : []) ?? [];
+  const requires = requiredInputMatch?.[1].includes('商品参考图') ? ['product-image'] : [];
+  return {
+    executor,
+    requires,
+    tools,
+  };
+}
+
+function getSection(body: string, heading: string) {
+  const lines = body.split(/\r?\n/);
+  const headingIndex = lines.indexOf(`## ${heading}`);
+  if (headingIndex === -1) return undefined;
+  const sectionLines = [];
+  for (const line of lines.slice(headingIndex + 1)) {
+    if (line.startsWith('## ')) break;
+    sectionLines.push(line);
+  }
+  return sectionLines.join('\n');
+}
+
+function parseTableRow(line: string) {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('|') || !trimmed.endsWith('|') || /^\|\s*:?-{2,}/u.test(trimmed)) return null;
+  return trimmed.slice(1, -1).split('|').map((cell) => cell.trim());
+}
+
+function isValidSkillName(name: string) {
+  return [...name].length <= 30 && /^[\p{Script=Han}A-Za-z0-9]+(?:-[\p{Script=Han}A-Za-z0-9]+)*$/u.test(name);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
