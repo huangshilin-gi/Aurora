@@ -5,6 +5,8 @@ import { CanvasDeletedError, CanvasMediaSession, describeStorageError, saveCanva
 import { CanvasSaveQueue } from './canvas-save-queue';
 import type { CanvasDocument } from './types';
 
+const autosaveDebounceMs = 1_000;
+
 export function useCanvasAutosave(canvas: CanvasDocument, mediaSession: CanvasMediaSession) {
   const queue = useMemo(() => new CanvasSaveQueue((snapshot, signal) => saveCanvas(snapshot, mediaSession, signal)), [mediaSession]);
   const mounted = useRef(true);
@@ -32,7 +34,7 @@ export function useCanvasAutosave(canvas: CanvasDocument, mediaSession: CanvasMe
   }, [canvas, queue]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => { void flush(); }, 350);
+    const timer = window.setTimeout(() => { void flush(); }, autosaveDebounceMs);
     return () => window.clearTimeout(timer);
   }, [canvas, flush]);
 

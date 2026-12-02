@@ -1,0 +1,86 @@
+import type { NodeReferenceAsset, WorkflowEdge, WorkflowMediaAsset, WorkflowNode } from './workflow-types';
+
+const referenceMediaKinds = new Set<WorkflowMediaAsset['kind']>(['image', 'video', 'audio']);
+
+function fallbackReferenceName(node: WorkflowNode, media: WorkflowMediaAsset): string {
+  if (node.data.referenceName?.trim()) return node.data.referenceName.trim();
+  if (node.data.kind === 'material' || node.data.kind === 'prompt') return '';
+  const prefix = media.kind === 'video' ? '视频' : media.kind === 'audio' ? '音频' : '图像';
+  const suffix = node.id.normalize('NFKC').replace(/[^\p{L}\p{N}_-]+/gu, '-').slice(-24);
+  return `${prefix}-${suffix}`;
+}
+
+function createIncomingNodeIds(nodes: WorkflowNode[], edges: WorkflowEdge[]): Map<string, string[]> {
+  const incoming = new Map<string, string[]>();
+  const addIncoming = (targetId: string, sourceId: string) => {
+    const sourceIds = incoming.get(targetId);
+    if (sourceIds) sourceIds.push(sourceId);
+    else incoming.set(targetId, [sourceId]);
+  };
+
+  for (const edge of edges) addIncoming(edge.target, edge.source);
+  for (const node of nodes) {
+    for (const sourceId of [node.data.drawSourceNodeId, node.data.storyboardSourceNodeId, node.data.motionCaptureSourceNodeId]) {
+      if (sourceId) addIncoming(node.id, sourceId);
+    }
+  }
+  return incoming;
+}
+
+function getUpstreamNodeIds(nodes: WorkflowNode[], incoming: Map<string, string[]>, nodeId: string): string[] {
+  const upstreamIds = new Set<string>();
+  const pending = [nodeId];
+  while (pending.length) {
+    const targetId = pending.pop()!;
+    for (const sourceId of incoming.get(targetId) ?? []) {
+      if (upstreamIds.has(sourceId) || sourceId === nodeId) continue;
+      upstreamIds.add(sourceId);
+      pending.push(sourceId);
+    }
+  }
+  return nodes.filter((node) => upstreamIds.has(node.id)).map((node) => node.id);
+}
+
+/** Keep upstream media URLs on downstream nodes so copied nodes retain their references. */
+export function syncWorkflowReferenceAssets(nodes: WorkflowNode[], edges: WorkflowEdge[]): WorkflowNode[] {
+  const nodesById = new Map(nodes.map((node) => [node.id, node]));
+  const incoming = createIncomingNodeIds(nodes, edges);
+  let changed = false;
+
+  const nextNodes = nodes.map((node) => {
+    const inherited = new Map<string, NodeReferenceAsset>();
+    const addReference = (sourceNodeId: string, referenceName: string, media: WorkflowMediaAsset, sourceAssetId?: string) => {
+      if (!referenceName || !referenceMediaKinds.has(media.kind)) return;
+      const key = `${sourceNodeId}\0${referenceName.toLocaleLowerCase()}\0${media.storageUrl || media.url}`;
+      if (inherited.has(key)) return;
+      inherited.set(key, {
+        id: `linked-${sourceNodeId}-${sourceAssetId ?? 'media'}`,
+        referenceName,
+        media: structuredClone(media),
+        sourceNodeId,
+      });
+    };
+
+    for (const sourceId of getUpstreamNodeIds(nodes, incoming, node.id)) {
+      const source = nodesById.get(sourceId);
+      if (!source) continue;
+      const media = source.data.media;
+      if (media) addReference(source.id, fallbackReferenceName(source, media), media);
+      for (const frame of source.data.storyboardFrames ?? []) {
+        addReference(source.id, frame.referenceName, frame.media, frame.id);
+      }
+      for (const asset of source.data.referenceAssets ?? []) {
+        if (!asset.sourceNodeId) addReference(source.id, asset.referenceName, asset.media, asset.id);
+      }
+    }
+
+    const manual = (node.data.referenceAssets ?? []).filter((asset) => !asset.sourceNodeId);
+    const next = [...manual, ...inherited.values()];
+    const current = node.data.referenceAssets ?? [];
+    if (JSON.stringify(current) === JSON.stringify(next)) return node;
+    changed = true;
+    return { ...node, data: { ...node.data, referenceAssets: next.length ? next : undefined } };
+  });
+
+  return changed ? nextNodes : nodes;
+}

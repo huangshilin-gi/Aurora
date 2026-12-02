@@ -19,7 +19,10 @@ const feature = (name) => load(path.join(root, 'src/features', `${name}.ts`));
 const { prepareReferenceUploads, uploadReferenceFiles } = feature('node-references/uploads');
 const { getImageReferences, runImageNodeGeneration, imageWorkflowSignature } = feature('image-generation/workflow');
 const { runVideoNodeGeneration, videoWorkflowSignature } = feature('video-generation/workflow');
-const { duplicateWorkflowSelection } = load(path.join(root, 'src/lib/workflow-operations.ts'));
+const { getVideoReferences } = feature('video-generation/references');
+const { duplicateWorkflowSelection, isCanvasAssetDraggable, canvasAssetDragType } = load(path.join(root, 'src/lib/workflow-operations.ts'));
+const { clearCanvasAssetDrag, readCanvasAssetDrag, registerCanvasAssetDrag } = load(path.join(root, 'src/lib/canvas-asset-drag.ts'));
+const { syncWorkflowReferenceAssets } = load(path.join(root, 'src/lib/workflow-reference-assets.ts'));
 const { renameWorkflowNode, replaceReferenceName } = load(path.join(root, 'src/lib/workflow-node-names.ts'));
 const { createStoryboardFrameName, referenceNamePattern } = feature('image-generation/references');
 const { getPresetReferencePrompt, multiAngleGridPresetId, multiAngleGridPresetLabel, characterThreeViewPresetId,
@@ -282,4 +285,121 @@ test('node duplication copies uploads with fresh IDs and rewrites local referenc
   assert.notEqual(copied.data.referenceAssets[0].id, original.data.referenceAssets[0].id);
   assert.equal(copied.data.imageConfig.prompt, '保留 @cat-2 的外观');
   assert.equal(original.data.imageConfig.prompt, '保留 @cat 的外观');
+});
+
+test('asset drops place copied image, video, and text nodes at the pointer and retain their prompt settings', () => {
+  const dropPosition = { x: 640, y: 480 };
+  const text = { ...node('prompt', []), width: 400, height: 200 };
+  text.data.body = '文本节点的完整提示词';
+  text.data.analysis = '保留文本分析结果';
+  text.data.attachments = [asset('参考图').media];
+
+  const image = { ...node('image'), width: 400, height: 200 };
+  image.data.body = '图片节点正文';
+  image.data.imagePresetId = 'multi-angle-grid';
+  image.data.imageConfig = { ...image.data.imageConfig, prompt: '保留面板里的图片提示词', size: '4K', count: 2 };
+
+  const video = { ...node('video'), width: 400, height: 200 };
+  video.data.body = '保留面板里的视频提示词';
+  video.data.linkedPromptSnapshot = '保留关联提示词快照';
+  video.data.videoConfig = { ...video.data.videoConfig, model: 'minimax-hailuo-02', duration: 10 };
+
+  for (const original of [text, image, video]) {
+    assert.equal(isCanvasAssetDraggable(original), true);
+    const copied = duplicateWorkflowSelection([original], [], [original.id], dropPosition).nodes[0];
+    assert.notEqual(copied.id, original.id);
+    assert.equal(copied.position.x + 200, dropPosition.x);
+    assert.equal(copied.position.y + 100, dropPosition.y);
+    assert.equal(copied.data.kind, original.data.kind);
+    assert.equal(copied.data.configOpen, false);
+    assert.notEqual(copied.data, original.data);
+  }
+
+  const copiedText = duplicateWorkflowSelection([text], [], [text.id], dropPosition).nodes[0];
+  assert.equal(copiedText.data.body, '文本节点的完整提示词');
+  assert.equal(copiedText.data.analysis, '保留文本分析结果');
+  assert.deepEqual(copiedText.data.attachments, text.data.attachments);
+
+  const copiedImage = duplicateWorkflowSelection([image], [], [image.id], dropPosition).nodes[0];
+  assert.equal(copiedImage.data.imageConfig.prompt, '保留面板里的图片提示词');
+  assert.equal(copiedImage.data.imageConfig.size, '4K');
+  assert.equal(copiedImage.data.imageConfig.count, 2);
+  assert.equal(copiedImage.data.imagePresetId, 'multi-angle-grid');
+
+  const copiedVideo = duplicateWorkflowSelection([video], [], [video.id], dropPosition).nodes[0];
+  assert.equal(copiedVideo.data.body, '保留面板里的视频提示词');
+  assert.equal(copiedVideo.data.linkedPromptSnapshot, '保留关联提示词快照');
+  assert.equal(copiedVideo.data.videoConfig.model, 'minimax-hailuo-02');
+  assert.equal(copiedVideo.data.videoConfig.duration, 10);
+});
+
+test('canvas asset drag payloads are removed after a read and can be cleared when dragging is cancelled', () => {
+  const transferData = new Map();
+  const transfer = {
+    getData: (type) => transferData.get(type) ?? '',
+    setData: (type, value) => transferData.set(type, value),
+  };
+  const original = node('image');
+  const token = registerCanvasAssetDrag(original);
+  transfer.setData(canvasAssetDragType, token);
+
+  assert.deepEqual(readCanvasAssetDrag(transfer), original);
+  assert.equal(readCanvasAssetDrag(transfer), undefined);
+
+  const cancelledToken = registerCanvasAssetDrag(original);
+  clearCanvasAssetDrag(cancelledToken);
+  transfer.setData(canvasAssetDragType, cancelledToken);
+  assert.equal(readCanvasAssetDrag(transfer), undefined);
+});
+
+test('connected material URLs are stored on the downstream node and removed when the edge is disconnected', () => {
+  const material = {
+    ...node('material', []),
+    id: 'source-material',
+    position: { x: 40, y: 80 },
+    data: { ...node('material', []).data, body: '', referenceName: 'hero', media: asset('hero').media },
+  };
+  const prompt = { ...node('prompt', []), id: 'source-prompt', position: { x: 440, y: 80 } };
+  prompt.data.body = '参考 @hero 的脸部特征';
+  const image = { ...node('image'), id: 'source-image', position: { x: 840, y: 80 } };
+  image.data.referenceAssets = [asset('manual')];
+  image.data.imageConfig.prompt = '生成 @hero 的三视图';
+  const video = { ...node('video', []), id: 'source-video', position: { x: 840, y: 400 } };
+  video.data.body = '沿用 @hero';
+  const unrelated = { ...node('material', []), id: 'unrelated-material', data: { ...node('material', []).data, media: asset('unrelated').media } };
+  const sourceNodes = [material, prompt, image, video, unrelated];
+  const sourceEdges = [
+    { id: 'material-prompt', source: material.id, target: prompt.id },
+    { id: 'prompt-image', source: prompt.id, target: image.id },
+    { id: 'material-video', source: material.id, target: video.id },
+  ];
+  const connectedNodes = syncWorkflowReferenceAssets(sourceNodes, sourceEdges);
+  assert.equal(syncWorkflowReferenceAssets(connectedNodes, sourceEdges), connectedNodes);
+  const connectedImage = connectedNodes.find(({ id }) => id === image.id);
+  assert.equal(connectedImage.data.referenceAssets.length, 2);
+  const linkedReference = connectedImage.data.referenceAssets.find((reference) => reference.sourceNodeId);
+  assert.equal(linkedReference.sourceNodeId, material.id);
+  assert.equal(linkedReference.referenceName, material.data.referenceName);
+  assert.deepEqual(linkedReference.media, material.data.media);
+  assert.equal(connectedImage.data.imageConfig.prompt, image.data.imageConfig.prompt);
+  assert.equal(getImageReferences(image.id, connectedNodes, sourceEdges).filter(({ referenceName }) => referenceName === 'hero').length, 1);
+  assert.equal(getVideoReferences(video.id, connectedNodes, sourceEdges).filter(({ referenceName }) => referenceName === 'hero').length, 1);
+
+  const dropPosition = { x: 1200, y: 800 };
+  const copies = duplicateWorkflowSelection(connectedNodes, [], [image.id], dropPosition);
+  assert.equal(copies.nodes.length, 1);
+  assert.equal(copies.edges.length, 0);
+  const copiedImage = copies.nodes[0];
+  assert.equal(copiedImage.position.x + 180, dropPosition.x);
+  assert.equal(copiedImage.position.y + 123, dropPosition.y);
+  const copiedLinkedReference = copiedImage.data.referenceAssets.find((reference) => reference.media.url === material.data.media.url);
+  assert.deepEqual(copiedLinkedReference.media, material.data.media);
+  assert.equal(copiedLinkedReference.sourceNodeId, undefined);
+  assert.notEqual(copiedLinkedReference.referenceName, material.data.referenceName);
+  assert.equal(copiedImage.data.imageConfig.prompt, `生成 @${copiedLinkedReference.referenceName} 的三视图`);
+
+  const disconnectedNodes = syncWorkflowReferenceAssets(connectedNodes, sourceEdges.filter((edge) => edge.id !== 'prompt-image'));
+  const disconnectedImage = disconnectedNodes.find(({ id }) => id === image.id);
+  assert.deepEqual(disconnectedImage.data.referenceAssets.map(({ referenceName }) => referenceName), ['manual']);
+  assert.equal(disconnectedImage.data.imageConfig.prompt, image.data.imageConfig.prompt);
 });

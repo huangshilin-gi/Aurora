@@ -46,7 +46,7 @@ export function getImageReferences(id: string, nodes: WorkflowNode[], edges: Wor
   const direct = new Set(edges.filter((edge) => edge.target === id).map((edge) => edge.source));
   const prompts = new Set(nodes.filter((node) => direct.has(node.id) && node.data.kind === 'prompt').map((node) => node.id));
   const sources = new Set([...direct, ...edges.filter((edge) => prompts.has(edge.target)).map((edge) => edge.source)]);
-  const uploaded = getUploadedReferenceNodes(id, nodes);
+  const uploaded = getUploadedReferenceNodes(id, nodes, sources);
   return [...nodes.filter((node) => sources.has(node.id)), ...uploaded].flatMap((node) => {
     const media = node.data.media;
     if (media?.kind !== 'image') return [];

@@ -1,0 +1,18 @@
+.panelOpen {
+  --canvas-assets-width: 320px !important;
+}
+
+.panelAndAgentOpen {
+  --canvas-assets-width: max(220px, min(320px, calc(100vw - var(--canvas-agent-width) - 110px))) !important;
+}
+
+@media (max-width: 760px) {
+  .panelOpen {
+    --canvas-assets-width: calc(100vw - 84px) !important;
+  }
+
+  .panelAndAgentOpen {
+    --canvas-assets-width: calc(50vw - 48px) !important;
+    --canvas-agent-width: calc(50vw - 48px) !important;
+  }
+}

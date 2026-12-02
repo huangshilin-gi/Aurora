@@ -8,9 +8,10 @@ import {
   type Connection, type EdgeChange, type NodeChange, type OnConnectEnd, type Viewport,
 } from '@xyflow/react';
 import {
-  ArrowLeft, Check, ChevronDown, ChevronRight, Copy, Grid3X3, LoaderCircle, Minus, Plus, Redo2, Scan, Undo2,
+  ArrowLeft, Check, ChevronDown, ChevronRight, Copy, Grid3X3, LoaderCircle, Minus, PanelLeft, Plus, Redo2, Scan, Undo2,
 } from 'lucide-react';
 import { AgentPanel } from '@/components/agent/AgentPanel';
+import { CanvasAssetManager } from '@/components/canvas/CanvasAssetManager';
 import { Iconfont } from '@/components/Iconfont';
 import { AccountControls } from '@/components/workspace/AccountControls';
 import { CanvasPreview } from '@/components/workspace/CanvasPreview';
@@ -31,7 +32,9 @@ import { GenerationHistory } from '@/components/canvas/GenerationHistory';
 import { findHistoryNode, historyMedia, restoreHistoryNode } from '@/features/generation-history/history';
 import { useGenerationHistory } from '@/features/generation-history/use-generation-history';
 import type { GenerationHistoryEntry } from '@/features/generation-history/types';
-import { arrangeWorkflowNodes, duplicateWorkflowSelection, getWorkflowBounds } from '@/lib/workflow-operations';
+import { arrangeWorkflowNodes, canvasAssetDragType, duplicateWorkflowSelection, getWorkflowBounds, isCanvasAssetDraggable } from '@/lib/workflow-operations';
+import { readCanvasAssetDrag } from '@/lib/canvas-asset-drag';
+import { syncWorkflowReferenceAssets } from '@/lib/workflow-reference-assets';
 import { createWorkflowGroup, getWorkflowGroups, moveWorkflowGroup, renameWorkflowGroup, resizeWorkflowGroup, syncWorkflowGroupMembership, ungroupWorkflow } from '@/lib/workflow-groups';
 import { storageUploadAccept } from '@/lib/storage-upload-files';
 import type { AgentMessage, AgentSession, WorkflowEdge, WorkflowGroupBounds, WorkflowMediaAsset, WorkflowNode, WorkflowNodeKind, WorkflowSnapshot } from '@/lib/workflow-types';
@@ -44,6 +47,7 @@ import { getAgentTaskNodeIds } from '@/features/agent/workflows';
 import { collectAgentAssets, imageAssetKey } from '@/features/agent/images';
 import { useAgentController } from '@/features/agent/use-agent-controller';
 import { useAgentGenerationSettings } from '@/features/agent/use-agent-generation-settings';
+import assetManagerStyles from '@/components/canvas/CanvasAssetManager.module.css';
 
 const arrowMarker = { type: MarkerType.ArrowClosed, color: 'rgba(255, 255, 255, 0.58)', width: 16, height: 16 };
 const edgeTypes = { workflow: WorkflowEdgeLine };
@@ -105,14 +109,20 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
   const [nodes, setNodes, onNodesChange] = useNodesState<WorkflowNode>(normalizeCanvasNodes(initialCanvas.nodes));
   const { entries: generationHistory, capture: captureGenerationHistory } = useGenerationHistory(nodes, initialCanvas.generationHistory);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialCanvas.edges);
+  useEffect(() => {
+    setNodes((current) => syncWorkflowReferenceAssets(current, edges));
+  }, [edges, nodes, setNodes]);
   const [title, setTitle] = useState(initialCanvas.title);
   const [canvasMenuOpen, setCanvasMenuOpen] = useState(false);
+  const [assetManagerOpen, setAssetManagerOpen] = useState(false);
   const [canvasSummaries, setCanvasSummaries] = useState<CanvasSummary[]>([]);
   const [canvasListStatus, setCanvasListStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [canvasListAttempt, setCanvasListAttempt] = useState(0);
   const [canvasSwitching, setCanvasSwitching] = useState(false);
   const canvasMenuRef = useRef<HTMLDivElement>(null);
   const canvasMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  const assetManagerTriggerRef = useRef<HTMLButtonElement>(null);
+  const canvasMetaRef = useRef<HTMLDivElement>(null);
   const canvasTitleInputRef = useRef<HTMLInputElement>(null);
   const [canvasTitleInputWidth, setCanvasTitleInputWidth] = useState(100);
   const [leaving, setLeaving] = useState(false);
@@ -175,7 +185,11 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
       const textWidth = context.measureText(input.value || ' ').width
         + Math.max(0, characters.length - 1) * (Number.isFinite(letterSpacing) ? letterSpacing : 0);
       const horizontalPadding = Number.parseFloat(styles.paddingLeft) + Number.parseFloat(styles.paddingRight);
-      const availableWidth = Math.max(48, (canvasMenuRef.current?.clientWidth ?? 360) - 56);
+      const reservedWidth = (canvasMenuTriggerRef.current?.offsetWidth ?? 44)
+        + (assetManagerTriggerRef.current?.offsetWidth ?? 142)
+        + (canvasMetaRef.current?.offsetWidth ?? 132)
+        + 42;
+      const availableWidth = Math.max(48, (canvasMenuRef.current?.clientWidth ?? 360) - reservedWidth);
       const nextWidth = Math.min(Math.ceil(textWidth + horizontalPadding), availableWidth);
       setCanvasTitleInputWidth((currentWidth) => currentWidth === nextWidth ? currentWidth : nextWidth);
     };
@@ -184,7 +198,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
     const observer = new ResizeObserver(measureTitle);
     if (canvasMenuRef.current) observer.observe(canvasMenuRef.current);
     return () => observer.disconnect();
-  }, [title]);
+  }, [assetManagerOpen, title]);
   useEffect(() => {
     if (!canvasMenuOpen) return;
     let active = true;
@@ -794,19 +808,57 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
     event.currentTarget.value = '';
   }, [importMaterialFiles]);
 
+  const addCanvasAssetCopy = useCallback((draggedNode: WorkflowNode, position: { x: number; y: number }) => {
+    if (!isCanvasAssetDraggable(draggedNode)) return;
+    const currentNodes = flow.getNodes();
+    const currentNode = currentNodes.find((node) => node.id === draggedNode.id);
+    const sourceNode = currentNode ?? {
+      ...draggedNode,
+      id: currentNodes.some((node) => node.id === draggedNode.id)
+        ? `asset-source-${crypto.randomUUID()}`
+        : draggedNode.id,
+    };
+    const sourceNodes = currentNode ? currentNodes : [...currentNodes, sourceNode];
+    const copies = duplicateWorkflowSelection(sourceNodes, [], [sourceNode.id], position);
+    const copiedNode = copies.nodes[0];
+    if (!copiedNode) return;
+
+    saveHistory();
+    setSelectedGroupId(null);
+    setSelectedNodeId(copiedNode.data.kind === 'material' ? null : copiedNode.id);
+    setNodes((current) => [
+      ...hideNodeConfig(current).map((node) => node.selected ? { ...node, selected: false } : node),
+      ...copies.nodes,
+    ]);
+  }, [flow, saveHistory, setNodes]);
+
+  const createCanvasAssetAtCenter = useCallback((node: WorkflowNode) => {
+    addCanvasAssetCopy(node, visibleCanvasArea().center);
+  }, [addCanvasAssetCopy, visibleCanvasArea]);
+
   const handleFileDragOver = useCallback((event: ReactDragEvent<HTMLElement>) => {
-    if (!event.dataTransfer.types.includes('Files')) return;
+    const isFileDrop = event.dataTransfer.types.includes('Files');
+    const isAssetDrop = event.dataTransfer.types.includes(canvasAssetDragType);
+    if (!isFileDrop && !isAssetDrop) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'copy';
   }, []);
 
   const handleFileDrop = useCallback((event: ReactDragEvent<HTMLElement>) => {
-    if (!event.dataTransfer.types.includes('Files')) return;
+    const isFileDrop = event.dataTransfer.types.includes('Files');
+    const isAssetDrop = event.dataTransfer.types.includes(canvasAssetDragType);
+    if (!isFileDrop && !isAssetDrop) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.target instanceof Element && event.target.closest('[data-canvas-overlay], [data-canvas-controls], .react-flow__panel')) return;
+    if (isAssetDrop) {
+      const draggedNode = readCanvasAssetDrag(event.dataTransfer);
+      if (!draggedNode) return;
+      addCanvasAssetCopy(draggedNode, flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }));
+      return;
+    }
     importMaterialFiles(event.dataTransfer.files, { position: flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }) });
-  }, [flow, importMaterialFiles]);
+  }, [addCanvasAssetCopy, flow, importMaterialFiles]);
 
   const locateHistoryResult = useCallback((entry: GenerationHistoryEntry, index: number) => {
     const node = findHistoryNode(entry, flow.getNodes());
@@ -820,6 +872,22 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
     const bounds = getWorkflowBounds([node]);
     const view = flow.getViewport();
     const zoom = Math.min(view.zoom, area.width / bounds.width, area.height / bounds.height);
+    const screenCenter = { x: view.x + area.center.x * view.zoom, y: view.y + area.center.y * view.zoom };
+    void flow.setViewport({ zoom, x: screenCenter.x - (bounds.x + bounds.width / 2) * zoom,
+      y: screenCenter.y - (bounds.y + bounds.height / 2) * zoom }, { duration: 260 });
+  }, [flow, setNodes, visibleCanvasArea]);
+
+  const locateCanvasAsset = useCallback((node: WorkflowNode) => {
+    const currentNode = flow.getNode(node.id);
+    if (!currentNode) return;
+    setSelectedGroupId(null);
+    setSelectedNodeId(currentNode.data.kind === 'material' ? null : currentNode.id);
+    setContextMenu(null);
+    setNodes((current) => hideNodeConfig(current).map((item) => ({ ...item, selected: item.id === currentNode.id })));
+    const area = visibleCanvasArea();
+    const bounds = getWorkflowBounds([currentNode]);
+    const view = flow.getViewport();
+    const zoom = Math.min(view.zoom, area.width / Math.max(1, bounds.width), area.height / Math.max(1, bounds.height));
     const screenCenter = { x: view.x + area.center.x * view.zoom, y: view.y + area.center.y * view.zoom };
     void flow.setViewport({ zoom, x: screenCenter.x - (bounds.x + bounds.width / 2) * zoom,
       y: screenCenter.y - (bounds.y + bounds.height / 2) * zoom }, { duration: 260 });
@@ -1266,12 +1334,16 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
   }, [activeAgentSessionId, agentMaterials, agentSessionDraft, agentSessions.length, prompt, saveActiveAgentSession]);
 
   const miniMapColor = useCallback((node: WorkflowNode) => node.data.accent, []);
-  const nodeCountLabel = useMemo(() => `${nodes.length} NODES`, [nodes.length]);
+  const nodeCountLabel = useMemo(() => `节点 ${nodes.length}`, [nodes.length]);
   const edgeCountLabel = useMemo(() => `${edges.length} EDGES`, [edges.length]);
+  const saveStatusLabel = autosave.status === 'saving' ? '保存中…'
+    : autosave.status === 'error' ? '保存失败'
+      : autosave.status === 'deleted' ? '画布已删除' : '已保存';
 
   return (
-    <main className="relative h-screen w-screen overflow-hidden bg-canvas text-ink [--canvas-edge-gap:18px] [--canvas-agent-width:min(400px,calc(100%_-_424px))] max-[760px]:[--canvas-edge-gap:8px] max-[760px]:[--canvas-agent-width:min(400px,calc(100%_-_360px))] max-[600px]:[--canvas-agent-width:calc(100%_-_82px)]">
-      <ToolRail onAddNode={addNode} onUploadMaterial={() => openMaterialFilePicker()} hideOnNarrow={nodes.some((node) => ['motion', 'image', 'video'].includes(node.data.kind) && node.data.configOpen)} />
+    <main className={`relative h-screen w-screen overflow-hidden bg-canvas text-ink [--canvas-edge-gap:18px] [--canvas-assets-width:640px] [--canvas-agent-width:min(400px,calc(100%_-_424px))] max-[760px]:[--canvas-edge-gap:8px] max-[760px]:[--canvas-assets-width:calc(100vw-84px)] max-[760px]:[--canvas-agent-width:min(400px,calc(100%_-_360px))] max-[600px]:[--canvas-agent-width:calc(100%_-_82px)] ${assetManagerOpen ? agentOpen ? assetManagerStyles.panelAndAgentOpen : assetManagerStyles.panelOpen : ''}`}>
+      <CanvasAssetManager nodes={nodes} edges={edges} currentCanvasId={initialCanvas.id} open={assetManagerOpen} onLocate={locateCanvasAsset} onCreate={createCanvasAssetAtCenter} onClose={() => setAssetManagerOpen(false)} triggerRef={assetManagerTriggerRef} />
+      <ToolRail onAddNode={addNode} onUploadMaterial={() => openMaterialFilePicker()} assetManagerOpen={assetManagerOpen} hideOnNarrow={nodes.some((node) => ['motion', 'image', 'video'].includes(node.data.kind) && node.data.configOpen)} />
       <button data-canvas-navigation type="button" onClick={returnToWorkbench} disabled={leaving} aria-label="返回工作台" title="返回工作台" className="absolute left-[26px] top-6 z-20 grid size-11 place-items-center rounded-xl border border-line-strong bg-panel text-ink transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink disabled:opacity-50 max-[760px]:left-[14px] max-[760px]:top-3">
         {leaving ? <LoaderCircle size={19} className="animate-spin" aria-hidden="true" /> : <ArrowLeft size={19} aria-hidden="true" />}
       </button>
@@ -1282,7 +1354,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
           event.stopPropagation();
           setCanvasMenuOpen(false);
           canvasMenuTriggerRef.current?.focus();
-        }} className="relative min-w-0 flex-1 pr-3">
+        }} className="relative flex min-w-0 flex-1 items-center gap-2 pr-3">
           <div className="inline-flex h-11 w-fit max-w-full items-center rounded-[12px] bg-transparent transition-colors hover:bg-white/[.08] focus-within:bg-white/[.08]">
             <input ref={canvasTitleInputRef} aria-label="画布名称" value={title} maxLength={80} disabled={canvasSwitching}
               onChange={(event) => setTitle(event.target.value)}
@@ -1324,6 +1396,20 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
               </div>
             </div>
           ) : null}
+          <button ref={assetManagerTriggerRef} type="button" data-canvas-asset-manager-trigger
+            aria-expanded={assetManagerOpen} aria-controls={assetManagerOpen ? 'canvas-asset-manager-panel' : undefined}
+            aria-label={assetManagerOpen ? '收起资产管理' : '打开资产管理'}
+            title={assetManagerOpen ? '收起资产管理' : '资产管理'}
+            onClick={() => setAssetManagerOpen((value) => !value)}
+            className={`flex shrink-0 items-center justify-center rounded-[10px] text-white transition-colors hover:bg-white/[.08] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${assetManagerOpen ? 'size-10' : 'h-10 gap-2 px-3 text-[14px] font-medium'}`}>
+            <PanelLeft size={19} aria-hidden="true" />
+            {!assetManagerOpen ? <span>资产管理</span> : null}
+          </button>
+          <div ref={canvasMetaRef} className="flex shrink-0 items-center gap-3 whitespace-nowrap text-[13px] text-[#a2a2a2] max-[760px]:hidden" aria-live="polite">
+            <span>{nodeCountLabel}</span>
+            <span className="h-3 w-px bg-white/[.14]" aria-hidden="true" />
+            <span>{saveStatusLabel}</span>
+          </div>
         </div>
         <div className="flex items-center gap-2 max-[760px]:gap-1">
           <GenerationHistory entries={generationHistory} nodes={nodes} onLocate={locateHistoryResult} onRestore={restoreHistoryResult} />
@@ -1421,7 +1507,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
             {materialImportFeedback.message}
           </p>
         ) : null}
-        <div className="pointer-events-none absolute bottom-16 left-[90px] flex items-center gap-[10px] font-mono text-[10px] text-muted max-[760px]:bottom-14 max-[760px]:left-[76px]"><span>{nodeCountLabel}</span><i className="h-[3px] w-[3px] rounded-full bg-muted" /><span>{edgeCountLabel}</span></div>
+        <div className="pointer-events-none absolute bottom-16 left-[90px] font-mono text-[10px] text-muted max-[760px]:bottom-14 max-[760px]:left-[76px]">{edgeCountLabel}</div>
       </section>
       {contextMenu ? (
         <div
@@ -1532,7 +1618,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
         imageCandidates={agentImages} nodes={nodes} edges={edges} onFocusWorkflow={focusAgentWorkflow}
         onSend={sendAgentMessage} onToggle={() => setAgentOpen((open) => !open)} sessions={agentSessions} draftSession={agentSessionDraft} activeSessionId={activeAgentSessionId}
         onSelectSession={selectAgentSession} onNewSession={newAgentSession} />
-      <div data-canvas-controls role="group" className={`absolute bottom-5 left-[18px] z-[25] flex h-9 items-center gap-1 rounded-xl border border-white/[.13] bg-panel/80 px-[3px] shadow-[0_12px_34px_rgba(0,0,0,0.32)] backdrop-blur-lg max-[760px]:bottom-3 max-[760px]:left-2 max-[760px]:z-30 ${agentOpen ? 'max-[760px]:hidden' : ''}`} aria-label="画布操作">
+      <div data-canvas-controls role="group" className={`absolute bottom-5 ${assetManagerOpen ? 'left-[calc(var(--canvas-assets-width)_+_18px)] max-[760px]:left-[calc(var(--canvas-assets-width)_+_8px)]' : 'left-[18px] max-[760px]:left-2'} z-[25] flex h-9 items-center gap-1 rounded-xl border border-white/[.13] bg-panel/80 px-[3px] shadow-[0_12px_34px_rgba(0,0,0,0.32)] backdrop-blur-lg max-[760px]:bottom-3 max-[760px]:z-30 ${agentOpen ? 'max-[760px]:hidden' : ''}`} aria-label="画布操作">
         <button type="button" className={canvasControlButtonClasses} onClick={() => flow.zoomOut()} aria-label="缩小画布" title="缩小画布"><Minus size={14} aria-hidden="true" /></button>
         <span className="min-w-11 text-center font-mono text-xs tabular-nums text-[#f0f1f2]" aria-label={`缩放比例 ${Math.round(viewport.zoom * 100)}%`}>{Math.round(viewport.zoom * 100)}%</span>
         <button type="button" className={canvasControlButtonClasses} onClick={() => flow.zoomIn()} aria-label="放大画布" title="放大画布"><Plus size={14} aria-hidden="true" /></button>

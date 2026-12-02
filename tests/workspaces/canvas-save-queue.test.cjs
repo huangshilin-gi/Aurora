@@ -76,6 +76,20 @@ test('concurrent callers share one write for the same edits', async () => {
   assert.equal(count, 1);
 });
 
+test('multiple edits queued before autosave flush persist only the latest snapshot', async () => {
+  const saved = [];
+  const queue = new CanvasSaveQueue(async (document) => { saved.push(document); });
+  queue.update(canvas('第一次移动'));
+  queue.update(canvas('继续移动'));
+  queue.update(canvas('停止后的画布位置'));
+
+  await queue.flush();
+
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].title, '停止后的画布位置');
+  assert.equal(queue.hasChanges, false);
+});
+
 test('failed writes keep unsaved edits and allow retry', async () => {
   let count = 0;
   const queue = new CanvasSaveQueue(async () => {

@@ -9,10 +9,11 @@ import type { WorkflowNodeKind } from '@/lib/workflow-types';
 const materialTool = nodePalette.find((tool) => tool.kind === 'material')!;
 const nodeTools = nodePalette.filter((tool) => tool.kind !== 'material');
 
-export function ToolRail({ onAddNode, onUploadMaterial, hideOnNarrow = false }: {
+export function ToolRail({ onAddNode, onUploadMaterial, hideOnNarrow = false, assetManagerOpen = false }: {
   onAddNode: (kind: WorkflowNodeKind) => void;
   onUploadMaterial: () => void;
   hideOnNarrow?: boolean;
+  assetManagerOpen?: boolean;
 }) {
   const railRef = useRef<HTMLElement>(null);
   const [hint, setHint] = useState<{ kind: WorkflowNodeKind; label: string; top: number } | null>(null);
@@ -25,7 +26,7 @@ export function ToolRail({ onAddNode, onUploadMaterial, hideOnNarrow = false }: 
   };
 
   return (
-    <aside ref={railRef} data-canvas-overlay="left" className={`absolute left-[18px] top-[calc(50%+24px)] z-10 flex max-h-[calc(100dvh-180px)] w-[60px] -translate-y-1/2 flex-col items-center rounded-[18px] border border-white/[.14] bg-panel/85 p-[7px] backdrop-blur-2xl max-[760px]:left-2 max-[760px]:max-h-[calc(100dvh-160px)] max-[760px]:w-[56px] max-[760px]:rounded-[16px] max-[760px]:p-[5px] ${hideOnNarrow ? 'max-[760px]:hidden' : ''}`} aria-label="画布工具" onPointerLeave={() => setHint(null)} onKeyDown={(event) => { if (event.key === 'Escape') setHint(null); }}>
+    <aside ref={railRef} data-canvas-overlay="left" className={`absolute ${assetManagerOpen ? 'left-[calc(var(--canvas-assets-width)_+_18px)] max-[760px]:left-[calc(var(--canvas-assets-width)_+_8px)]' : 'left-[18px] max-[760px]:left-2'} top-[calc(50%+24px)] z-10 flex max-h-[calc(100dvh-180px)] w-[60px] -translate-y-1/2 flex-col items-center rounded-[18px] border border-white/[.14] bg-panel/85 p-[7px] backdrop-blur-2xl max-[760px]:max-h-[calc(100dvh-160px)] max-[760px]:w-[56px] max-[760px]:rounded-[16px] max-[760px]:p-[5px] ${hideOnNarrow ? 'max-[760px]:hidden' : ''}`} aria-label="画布工具" onPointerLeave={() => setHint(null)} onKeyDown={(event) => { if (event.key === 'Escape') setHint(null); }}>
       <button type="button" className="mb-1 grid size-11 shrink-0 cursor-pointer place-items-center rounded-full bg-[#f4f4f6] text-[#171717] transition-colors hover:bg-white active:bg-[#dedee3] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
         aria-label="上传素材" onClick={onUploadMaterial}
         onPointerEnter={(event) => { if (event.pointerType !== 'touch') showName(event.currentTarget, materialTool); }}

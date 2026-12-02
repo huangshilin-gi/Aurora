@@ -50,6 +50,7 @@ export type NodeReferenceAsset = {
   id: string;
   referenceName: string;
   media: WorkflowMediaAsset;
+  sourceNodeId?: string;
 };
 
 export type DrawingMark = {

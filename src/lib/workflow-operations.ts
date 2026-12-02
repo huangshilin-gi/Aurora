@@ -3,6 +3,7 @@ import type { WorkflowEdge, WorkflowGroupData, WorkflowNode, WorkflowNodeKind, W
 
 const columnGap = 120;
 const rowGap = 72;
+export const canvasAssetDragType = 'application/x-aurora-workflow-node';
 const fallbackSize: Record<WorkflowNodeKind, { width: number; height: number }> = {
   prompt: { width: 360, height: 220 },
   material: { width: 360, height: 220 },
@@ -21,6 +22,20 @@ function getNodeSize(node: WorkflowNode) {
     width: node.measured?.width ?? node.width ?? fallbackSize[node.data.kind].width,
     height: node.measured?.height ?? node.height ?? fallbackSize[node.data.kind].height,
   };
+}
+
+export function isCanvasAssetDraggable(node: WorkflowNode): boolean {
+  const { kind, media, generatedImages, storyboardFrames } = node.data;
+  return kind === 'prompt'
+    || kind === 'image'
+    || kind === 'video'
+    || kind === 'draw'
+    || kind === 'panorama'
+    || kind === 'storyboard'
+    || media?.kind === 'image'
+    || media?.kind === 'video'
+    || media?.kind === 'file' && (media.mimeType === 'text/markdown' || /\.md$/iu.test(media.name))
+    || Boolean(generatedImages?.length || storyboardFrames?.length);
 }
 
 export function getWorkflowBounds(nodes: WorkflowNode[]) {
@@ -167,7 +182,12 @@ function getReferenceName(node: WorkflowNode) {
 }
 
 /** 复制完整数据和内部连线；重新分配引用名，避免副本仍然引用原流程。 */
-export function duplicateWorkflowSelection(nodes: WorkflowNode[], edges: WorkflowEdge[], nodeIds: readonly string[]): WorkflowSnapshot {
+export function duplicateWorkflowSelection(
+  nodes: WorkflowNode[],
+  edges: WorkflowEdge[],
+  nodeIds: readonly string[],
+  dropPosition?: { x: number; y: number },
+): WorkflowSnapshot {
   const selectedIds = new Set(nodeIds);
   const originals = nodes.filter((node) => selectedIds.has(node.id));
   if (!originals.length) return { nodes: [], edges: [] };
@@ -189,25 +209,33 @@ export function duplicateWorkflowSelection(nodes: WorkflowNode[], edges: Workflo
     data.storyboardFrames = data.storyboardFrames?.map((frame) => ({
       ...frame, id: `frame-${crypto.randomUUID()}`, referenceName: rename(frame.referenceName),
     }));
-    data.referenceAssets = data.referenceAssets?.map((asset) => ({ ...asset, id: `reference-${crypto.randomUUID()}`,
-      referenceName: rename(asset.referenceName), media: { ...asset.media, ...(asset.media.uploadStatus === 'uploading'
-        ? { uploadStatus: 'failed' as const, uploadError: '上传尚未完成，请移除后重新上传。' } : {}) } }));
+    data.referenceAssets = data.referenceAssets?.map((asset) => {
+      const { sourceNodeId, ...referenceAsset } = asset;
+      return { ...referenceAsset, id: `reference-${crypto.randomUUID()}`,
+        ...(sourceNodeId && idMap.has(sourceNodeId) ? { sourceNodeId: idMap.get(sourceNodeId)! } : {}),
+        referenceName: rename(asset.referenceName), media: { ...asset.media, ...(asset.media.uploadStatus === 'uploading'
+          ? { uploadStatus: 'failed' as const, uploadError: '上传尚未完成，请移除后重新上传。' } : {}) } };
+    });
     renamesByNode.set(node.id, renames);
     return [node.id, data];
   }));
 
   const bounds = getWorkflowBounds(originals);
-  const offset = { x: bounds.width + columnGap, y: 0 };
+  const offset = dropPosition
+    ? { x: dropPosition.x - bounds.x - bounds.width / 2, y: dropPosition.y - bounds.y - bounds.height / 2 }
+    : { x: bounds.width + columnGap, y: 0 };
   // 在右侧找空位；遇到已有节点则向下避让，整组相对位置不变。
-  const obstacles = nodes.map((node) => getWorkflowBounds([node]));
-  for (let attempt = 0; attempt <= obstacles.length; attempt += 1) {
-    const candidate = { ...bounds, x: bounds.x + offset.x, y: bounds.y + offset.y };
-    const collisions = obstacles.filter((rect) => candidate.x < rect.x + rect.width + rowGap
-      && candidate.x + candidate.width + rowGap > rect.x
-      && candidate.y < rect.y + rect.height + rowGap
-      && candidate.y + candidate.height + rowGap > rect.y);
-    if (!collisions.length) break;
-    offset.y = Math.max(...collisions.map((rect) => rect.y + rect.height)) + rowGap - bounds.y;
+  if (!dropPosition) {
+    const obstacles = nodes.map((node) => getWorkflowBounds([node]));
+    for (let attempt = 0; attempt <= obstacles.length; attempt += 1) {
+      const candidate = { ...bounds, x: bounds.x + offset.x, y: bounds.y + offset.y };
+      const collisions = obstacles.filter((rect) => candidate.x < rect.x + rect.width + rowGap
+        && candidate.x + candidate.width + rowGap > rect.x
+        && candidate.y < rect.y + rect.height + rowGap
+        && candidate.y + candidate.height + rowGap > rect.y);
+      if (!collisions.length) break;
+      offset.y = Math.max(...collisions.map((rect) => rect.y + rect.height)) + rowGap - bounds.y;
+    }
   }
 
   const copies = originals.map((node): WorkflowNode => {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, LoaderCircle, MessageSquarePlus, Minus, Send, Upload } from 'lucide-react';
 import { Iconfont } from '@/components/Iconfont';
 import { GenerationPointsCost } from '@/components/GenerationPointsCost';
@@ -68,6 +68,11 @@ export function AgentPanel({
   const activeSession = sessions.find((session) => session.id === activeSessionId)
     ?? (draftSession?.id === activeSessionId ? draftSession : undefined);
   const activeTitle = activeSession ? getSessionTitle({ ...activeSession, messages }) : '新会话';
+  const textNodes = useMemo(() => nodes.flatMap((node) => {
+    if (node.data.kind !== 'prompt') return [];
+    const content = node.data.analysis?.trim() || node.data.body.trim();
+    return content ? [{ nodeId: node.id, title: node.data.title || '文本', content }] : [];
+  }), [nodes]);
   useEffect(() => {
     if (followConversation.current && conversation.current) conversation.current.scrollTop = conversation.current.scrollHeight;
   }, [messages, isLoading, isOpen]);
@@ -182,7 +187,7 @@ export function AgentPanel({
                 if (files.length) onUpload(files);
               }} />
               {attachments.length ? <div className="mb-3 max-h-[min(9rem,22dvh)] overflow-y-auto overscroll-contain p-0.5 [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]"><AgentMaterialList attachments={attachments} onRemove={onRemoveAttachment} disabled={isLoading || isUploading} /></div> : null}
-              <PromptReferenceEditor value={prompt} candidates={imageCandidates} onChange={onPromptChange} menuPlacement="top"
+              <PromptReferenceEditor value={prompt} candidates={imageCandidates} textNodes={textNodes} onChange={onPromptChange} menuPlacement="top"
                 ariaLabel="发送给 AI助手" placeholder="描述创作需求，输入 @ 引用素材…" emptyHint="当前画布没有匹配的可用素材"
                 onSubmit={() => { if (!isUploading && generation.ready) send(); }}
                 footer={

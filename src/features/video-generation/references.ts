@@ -57,7 +57,7 @@ export function getMediaDurationSeconds(url: string, kind: 'video' | 'audio'): P
 
 export function getVideoReferences(id: string, nodes: WorkflowNode[], edges: WorkflowEdge[]): PromptReferenceCandidate[] {
   const ids = new Set(edges.filter((edge) => edge.target === id).map((edge) => edge.source));
-  const connected = [...nodes.filter((node) => ids.has(node.id)), ...getUploadedReferenceNodes(id, nodes)];
+  const connected = [...nodes.filter((node) => ids.has(node.id)), ...getUploadedReferenceNodes(id, nodes, ids)];
   return connected.flatMap((node) => {
     if (node.data.kind === 'storyboard') {
       return (node.data.storyboardFrames ?? []).map((frame) => ({
