@@ -1,4 +1,5 @@
 import type {
+  AgentGenerationResult,
   VideoNodeConfig,
   WorkflowEdge,
   WorkflowMediaAsset,
@@ -11,7 +12,7 @@ import { getVideoModelProfile } from './models'
 import { getMediaDurationSeconds, getVideoReferences } from './references'
 import type { PublicVideoProviderConfig, VideoTask } from './types'
 import { withUploadedReferenceMentions } from '@/features/node-references/references'
-import { fetchWithPointsUpdate } from '@/features/points/balance'
+import { fetchWithPointsUpdate, pointsChangedEvent } from '@/features/points/balance'
 
 export type VideoFlow = {
   getNodes: () => WorkflowNode[]
@@ -142,21 +143,25 @@ async function finishVideo(
     storageUrl: task.videoUrl
   }
   signal.throwIfAborted()
+  const media = { ...raw, durationSeconds: current.data.videoConfig?.duration }
   flow.updateNodeData(id, {
-    media: { ...raw, durationSeconds: current.data.videoConfig?.duration },
+    media,
     generationId: crypto.randomUUID(),
     generatedAt: Date.now(),
+    videoPointsSpent: task.pointsSpent,
     videoGenerationStatus: 'succeeded',
     videoGenerationStage: undefined,
     videoError: undefined
   })
+  return { outputs: [{ nodeId: id, title: current.data.title, media }], pointsSpent: task.pointsSpent } satisfies AgentGenerationResult
 }
 
 async function pollVideo(
   id: string,
   taskId: string,
   flow: VideoFlow,
-  signal: AbortSignal
+  signal: AbortSignal,
+  settleOnly = false,
 ) {
   let failures = 0
   while (flow.getNodes().some((node) => node.id === id)) {
@@ -180,11 +185,18 @@ async function pollVideo(
       await delay(signal)
       continue
     }
-    if (task.status === 'failed')
-      throw new Error(task.error || '视频生成失败，请检查素材和提示词。')
-    if (task.status === 'succeeded') {
-      await finishVideo(id, task, flow, signal)
-      return
+    if (task.status === 'succeeded' || task.status === 'failed') {
+      signal.throwIfAborted()
+      if (task.pointsSpent !== undefined && typeof window !== 'undefined') window.dispatchEvent(new Event(pointsChangedEvent))
+      if (settleOnly) {
+        const node = flow.getNodes().find((item) => item.id === id)
+        if (node?.data.videoGenerationStatus === 'cancelled' && node.data.videoTaskId === taskId) {
+          flow.updateNodeData(id, { videoTaskId: undefined, videoPointsSpent: task.pointsSpent })
+        }
+        return
+      }
+      if (task.status === 'failed') throw new Error(task.error || '视频生成失败，请检查素材和提示词。')
+      return finishVideo(id, task, flow, signal)
     }
     await delay(signal)
   }
@@ -212,11 +224,12 @@ export async function resumeVideoNode(
 ) {
   const node = flow.getNodes().find((item) => item.id === id)
   if (active.has(id) || !node?.data.videoTaskId) return
+  const settleOnly = node.data.videoGenerationStatus === 'cancelled'
   active.add(id)
   try {
-    await pollVideo(id, node.data.videoTaskId, flow, signal)
+    await pollVideo(id, node.data.videoTaskId, flow, signal, settleOnly)
   } catch (error) {
-    if (!signal.aborted)
+    if (!signal.aborted && !settleOnly)
       flow.updateNodeData(id, {
         videoGenerationStatus: 'failed',
         videoError:
@@ -237,15 +250,19 @@ export async function runVideoNodeGeneration(
     beforeSubmit?: () => Promise<void>
     onTaskCreated?: () => Promise<void>
     waitForCompletion?: boolean
+    wasStopped?: () => boolean
   } = {}
 ) {
   const signal = options.signal ?? new AbortController().signal
+  signal.throwIfAborted()
   const node = flow
     .getNodes()
     .find((item) => item.id === id && item.data.kind === 'video')
   if (!node) throw new Error('视频节点已被移除。')
   if (active.has(id) || node.data.videoGenerationStatus === 'generating')
     throw new Error('该节点正在生成，请勿重复提交。')
+  if (node.data.videoGenerationStatus === 'cancelled' && node.data.videoTaskId)
+    throw new Error('上一次视频任务正在结算，请稍后重新生成。')
   const config = options.config ?? getVideoNodeConfig(node)
   const profile = getVideoModelProfile(config.model)
   if (!node.data.body.trim() || node.data.body.length > 20_000)
@@ -288,6 +305,10 @@ export async function runVideoNodeGeneration(
     videoGenerationStage: '正在准备视频素材',
     videoError: undefined
   })
+  const stop = () => {
+    if (options.wasStopped?.()) flow.updateNodeData(id, { videoGenerationStatus: 'cancelled', videoGenerationStage: undefined })
+  }
+  signal.addEventListener('abort', stop, { once: true })
   try {
     const providerResponse = await fetch('/api/video/config', {
       cache: 'no-store',
@@ -377,12 +398,14 @@ export async function runVideoNodeGeneration(
     flow.updateNodeData(id, {
       videoConfig: config,
       videoTaskId: undefined,
+      videoPointsSpent: undefined,
       videoGenerationStage: '正在提交视频任务'
     })
     const response = await fetchWithPointsUpdate('/api/video/generate', {
       method: 'POST',
       body: form,
-      signal
+      // Once the paid POST is sent, keep its receipt for settlement even if the Agent stops.
+      signal: options.wasStopped ? undefined : signal
     })
     const payload = (await response.json()) as {
       task?: VideoTask
@@ -390,17 +413,26 @@ export async function runVideoNodeGeneration(
     }
     if (!response.ok || !payload.task?.id)
       throw new Error(payload.error || '无法创建视频任务。')
+    if (signal.aborted) {
+      if (options.wasStopped?.() && flow.getNodes().some((item) => item.id === id)) {
+        const pending = payload.task.status === 'queued' || payload.task.status === 'running'
+        flow.updateNodeData(id, { videoTaskId: pending ? payload.task.id : undefined, videoPointsSpent: payload.task.pointsSpent })
+        await options.onTaskCreated?.()
+      }
+      signal.throwIfAborted()
+    }
     flow.updateNodeData(id, {
       videoTaskId: payload.task.id,
       videoGenerationStage: '正在生成视频'
     })
     await options.onTaskCreated?.()
+    signal.throwIfAborted()
     if (payload.task.status === 'failed')
       throw new Error(payload.task.error || '视频生成失败。')
     if (payload.task.status === 'succeeded')
-      await finishVideo(id, payload.task, flow, signal)
+      return await finishVideo(id, payload.task, flow, signal)
     else if (options.waitForCompletion !== false)
-      await pollVideo(id, payload.task.id, flow, signal)
+      return await pollVideo(id, payload.task.id, flow, signal)
   } catch (error) {
     if (!signal.aborted && flow.getNodes().some((item) => item.id === id))
       flow.updateNodeData(id, {
@@ -409,6 +441,7 @@ export async function runVideoNodeGeneration(
       })
     throw error
   } finally {
+    signal.removeEventListener('abort', stop)
     active.delete(id)
   }
 }

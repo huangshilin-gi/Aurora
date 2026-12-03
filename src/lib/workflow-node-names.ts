@@ -31,7 +31,7 @@ export function renameWorkflowNode(nodes: WorkflowNode[], edges: WorkflowEdge[],
     const pending = [id];
     while (pending.length) {
       const source = pending.pop();
-      edges.filter((edge) => edge.source === source).forEach((edge) => {
+      edges.filter((edge) => edge.source === source && !edge.data?.imageReferences).forEach((edge) => {
         if (!downstream.has(edge.target)) { downstream.add(edge.target); pending.push(edge.target); }
       });
     }

@@ -34,6 +34,12 @@ export function useAgentMaterials(initial: AgentAttachment[] = []) {
 
   const remove = (id: string) => setAttachments((current) => current.filter((asset) => asset.id !== id));
   const clear = () => { setAttachments([]); setError(''); };
-  const replace = (next: AgentAttachment[] = []) => { setAttachments(next); setError(''); };
+  const replace = (next: AgentAttachment[] = []) => {
+    uploadController.current?.abort();
+    uploadController.current = null;
+    setUploading(false);
+    setAttachments(next);
+    setError('');
+  };
   return { attachments, isUploading, error, upload, remove, clear, replace };
 }

@@ -1,25 +1,68 @@
 import { Validator, type Schema } from '@cfworker/json-schema';
-import type { AgentImageSetProposal, AgentImagePlan, AgentPlan } from '@/lib/workflow-types';
+import type { AgentImageSetProductInfoRow, AgentImageSetProposal, AgentImagePlan, AgentPlan, ProductEvidence, WebSource } from '@/lib/workflow-types';
+import { parseProductEvidence, parseWebSources } from '@/lib/web-sources';
+import type { DoubaoSearchResult } from '@/lib/doubao-search';
 import { isTosPublicObjectUrl } from '@/lib/tos-storage';
-import { extractMentionedReferenceNames, referenceNamePattern } from '@/features/image-generation/references';
+import { extractMentionedReferenceNames, referenceNamePattern, separatePromptReferenceAliases } from '@/features/image-generation/references';
 import { parseVideoPlan } from './video-plans';
 import { maxImageCount } from '@/features/image-generation/count';
 import { imagePlanAspectRatios, imagePlanSizes, type AgentGenerationSelection } from './generation-settings';
 
 export { imagePlanAspectRatios, imagePlanSizes } from './generation-settings';
+export const maxImageSetPlanItems = 12;
+
+export type AgentProductProfile = {
+  skillId: string;
+  referenceNames: string[];
+  productInfo: AgentImageSetProductInfoRow[];
+  globalStyle?: string;
+  productSources?: WebSource[];
+  productEvidence?: ProductEvidence[];
+  productResearchStatus?: AgentPlanningContext['productResearchStatus'];
+};
+
+export function productReferenceSignature(names: string[]) {
+  return [...new Set(names.map((name) => name.toLowerCase()))].sort().join(',');
+}
+
+export type AgentImageRevisionTarget = {
+  id: string;
+  label: string;
+  referenceName: string | null;
+  plan: AgentImagePlan;
+  skillId?: string;
+  latest?: boolean;
+};
+
 export type AgentPlanningContext = {
   images: Array<{ referenceName: string; fileName: string }>;
   textNodes?: Array<{ title: string; content: string }>;
   visualAssets?: Array<{ referenceName: string; fileName: string; mimeType: string; url: string; storageUrl?: string; selected?: boolean }>;
   visualAnalysis?: string;
+  visualAnalysisFailed?: true;
+  productSearchResults?: DoubaoSearchResult[];
+  productSearchArchive?: ProductEvidence[];
+  previousProductProfiles?: AgentProductProfile[];
+  productProfile?: AgentProductProfile;
+  productResearchStatus?: 'unavailable' | 'no-sources' | 'verification-unavailable';
   pendingProposal?: AgentImageSetProposal;
   videos?: Array<{ referenceName: string; fileName: string; durationSeconds?: number }>;
   audios?: Array<{ referenceName: string; fileName: string; durationSeconds?: number }>;
   previousPlan?: AgentPlan;
   generation?: AgentGenerationSelection;
+  imageRevisionTargets?: AgentImageRevisionTarget[];
+  revisionTargetId?: string;
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+function parseProductInfoRows(value: unknown): AgentImageSetProductInfoRow[] | null {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 20 || !value.every((row) => isRecord(row)
+    && typeof row.label === 'string' && Boolean(row.label.trim()) && row.label.length <= 80
+    && Array.isArray(row.values) && row.values.length <= 20
+    && row.values.every((entry) => typeof entry === 'string' && Boolean(entry.trim()) && entry.length <= 500))) return null;
+  return (value as AgentImageSetProductInfoRow[]).map(({ label, values }) => ({ label: label.trim(), values: values.map((entry) => entry.trim()) }));
+}
 
 /** The model contract and runtime validation use the same JSON Schema. */
 export const imagePlanSchema = {
@@ -27,13 +70,13 @@ export const imagePlanSchema = {
   required: ['title', 'summary', 'prompt', 'referenceNames', 'aspectRatio', 'size', 'model', 'count'],
   properties: {
     title: { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S', description: '简短的方案名称' },
-    summary: { type: 'string', minLength: 1, maxLength: 2000, pattern: '\\S', description: '用中文简要说明如何连接素材、填写提示词和设置参数，并说明方案提交后会自动生成。不要声称生成已完成' },
+    summary: { type: 'string', minLength: 1, maxLength: 2000, pattern: '\\S', description: '用中文简要说明画面、参考图用途和生成设置。参考图由生图节点直接引用。生成前不要声称已经完成' },
     prompt: { type: 'string', minLength: 1, maxLength: 12_000, pattern: '\\S', description: '生图节点的完整提示词。保留用户的主体、背景、动作与构图要求；修改需合并上一版提示词。@引用必须使用给定素材名' },
     referenceNames: { type: 'array', items: { type: 'string', pattern: referenceNamePattern.source }, maxItems: 16, description: '提示词中所有唯一@引用，按首次出现顺序排列；保留用户本轮全部显式引用' },
     aspectRatio: { type: 'string', enum: imagePlanAspectRatios },
     size: { type: 'string', enum: imagePlanSizes },
     model: { type: 'string', minLength: 1, description: '系统提供的可用生图模型名称' },
-    count: { type: 'integer', minimum: 1, maximum: maxImageCount, description: '生成张数。用户说3张就填3，交给同一个生图节点一次请求生成；未指定时沿用上一图片方案，否则默认1张' },
+    count: { type: 'integer', minimum: 1, maximum: maxImageCount, description: '按当前技能和用户需求规划的生成张数。通过同一个生图节点一次请求生成' },
   },
 } satisfies Schema;
 
@@ -47,11 +90,12 @@ export function parseImagePlan(value: unknown, context: AgentPlanningContext, mo
   if (!models.includes(model)) return null;
   const lowerNames = names.map((name) => name.toLocaleLowerCase());
   const available = new Set(context.images.map((image) => image.referenceName.toLocaleLowerCase()));
-  const mentions = extractMentionedReferenceNames(prompt).map((name) => name.toLocaleLowerCase());
+  const normalizedPrompt = separatePromptReferenceAliases(prompt, names, available);
+  const mentions = extractMentionedReferenceNames(normalizedPrompt).map((name) => name.toLocaleLowerCase());
   if (new Set(lowerNames).size !== names.length || lowerNames.some((name) => !available.has(name))
     || mentions.length !== names.length || mentions.some((name, index) => name !== lowerNames[index])
     || requiredNames.some((name) => !lowerNames.includes(name.toLocaleLowerCase()))) return null;
-  return { title: title.trim(), summary: summary.trim(), prompt: prompt.trim(), referenceNames: names, aspectRatio, size, model, count };
+  return { title: title.trim(), summary: summary.trim(), prompt: normalizedPrompt.trim(), referenceNames: names, aspectRatio, size, model, count };
 }
 
 export function parsePlanningContext(value: unknown, models: string[], videoModel = ''): AgentPlanningContext | null {
@@ -66,6 +110,38 @@ export function parsePlanningContext(value: unknown, models: string[], videoMode
     images.push({ referenceName: image.referenceName, fileName: image.fileName });
   }
   const context: AgentPlanningContext = { images };
+  if (Array.isArray(value.previousProductProfiles)) {
+    context.previousProductProfiles = value.previousProductProfiles.slice(0, 12).flatMap((profile: unknown) => {
+      if (!isRecord(profile) || typeof profile.skillId !== 'string' || profile.skillId.length > 100
+        || !Array.isArray(profile.referenceNames) || !profile.referenceNames.length || profile.referenceNames.length > 16
+        || !profile.referenceNames.every((name) => typeof name === 'string' && names.has(name.toLocaleLowerCase()))) return [];
+      const productInfo = parseProductInfoRows(profile.productInfo);
+      if (!productInfo) return [];
+      return [{ skillId: profile.skillId, referenceNames: profile.referenceNames as string[],
+        productInfo, ...(typeof profile.globalStyle === 'string' && profile.globalStyle.trim() && profile.globalStyle.length <= 500
+          ? { globalStyle: profile.globalStyle.trim() } : {}),
+        productSources: parseWebSources(profile.productSources), productEvidence: parseProductEvidence(profile.productEvidence),
+        ...(profile.productResearchStatus === 'unavailable' || profile.productResearchStatus === 'no-sources'
+          || profile.productResearchStatus === 'verification-unavailable' ? { productResearchStatus: profile.productResearchStatus } : {}) }];
+    });
+  }
+  if (Array.isArray(value.productSearchArchive)) context.productSearchArchive = parseProductEvidence(value.productSearchArchive);
+  if (value.imageRevisionTargets !== undefined) {
+    if (!Array.isArray(value.imageRevisionTargets) || value.imageRevisionTargets.length > 40) return null;
+    const targets: NonNullable<AgentPlanningContext['imageRevisionTargets']> = [];
+    for (const target of value.imageRevisionTargets) {
+      if (!isRecord(target) || typeof target.id !== 'string' || target.id.length > 180 || !target.id
+        || typeof target.label !== 'string' || !target.label.trim() || target.label.length > 150
+        || (target.referenceName !== null && (typeof target.referenceName !== 'string' || !referenceNamePattern.test(target.referenceName)))) return null;
+      const plan = parseImagePlan(target.plan, context, models);
+      if (plan && !targets.some(({ id }) => id === target.id)) targets.push({
+        id: target.id, label: target.label, referenceName: target.referenceName, plan,
+        ...(typeof target.skillId === 'string' && target.skillId.length <= 100 ? { skillId: target.skillId } : {}),
+        ...(target.latest === true ? { latest: true } : {}),
+      });
+    }
+    context.imageRevisionTargets = targets;
+  }
   if (value.textNodes !== undefined) {
     if (!Array.isArray(value.textNodes) || value.textNodes.length > 20) return null;
     const textNodes: NonNullable<AgentPlanningContext['textNodes']> = [];
@@ -123,7 +199,7 @@ export function parsePlanningContext(value: unknown, models: string[], videoMode
     if (!isRecord(proposal) || typeof proposal.id !== 'string' || typeof proposal.skillId !== 'string' || typeof proposal.title !== 'string'
       || typeof proposal.summary !== 'string' || typeof proposal.globalStyle !== 'string'
       || proposal.status !== 'awaiting_confirmation' || !Array.isArray(proposal.items)
-      || proposal.items.length < 1 || proposal.items.length > 12) return null;
+      || proposal.items.length < 1 || proposal.items.length > maxImageSetPlanItems) return null;
     const items: AgentImageSetProposal['items'] = [];
     for (const item of proposal.items) {
       if (!isRecord(item) || typeof item.id !== 'string' || typeof item.slot !== 'string' || typeof item.direction !== 'string') return null;
@@ -135,14 +211,9 @@ export function parsePlanningContext(value: unknown, models: string[], videoMode
     if (proposal.productInfo !== undefined) {
       const info = proposal.productInfo;
       if (Array.isArray(info)) {
-        if (info.length < 1 || info.length > 20 || !info.every((row) => isRecord(row)
-          && typeof row.label === 'string' && Boolean(row.label.trim()) && row.label.length <= 80
-          && Array.isArray(row.values) && row.values.length <= 20
-          && row.values.every((entry) => typeof entry === 'string' && Boolean(entry.trim()) && entry.length <= 500))) return null;
-        productInfo = info.map((row) => ({
-          label: (row as { label: string }).label.trim(),
-          values: (row as { values: string[] }).values.map((entry) => entry.trim()),
-        }));
+        const rows = parseProductInfoRows(info);
+        if (!rows) return null;
+        productInfo = rows;
       } else if (isRecord(info) && typeof info.product === 'string' && typeof info.category === 'string'
         && Array.isArray(info.sellingPoints) && typeof info.audience === 'string' && Array.isArray(info.usageScenarios)) {
         const legacy = [info.product, info.category, info.audience, ...info.sellingPoints, ...info.usageScenarios];
@@ -158,8 +229,18 @@ export function parsePlanningContext(value: unknown, models: string[], videoMode
         return null;
       }
     }
+    const productSources = parseWebSources(proposal.productSources);
+    const productEvidence = parseProductEvidence(proposal.productEvidence);
+    const productResearchStatus = proposal.productResearchStatus === 'unavailable' || proposal.productResearchStatus === 'no-sources'
+      || proposal.productResearchStatus === 'verification-unavailable' ? proposal.productResearchStatus : undefined;
+    const productReferenceKeys = Array.isArray(proposal.productReferenceKeys)
+      ? [...new Set(proposal.productReferenceKeys.filter((key): key is string => typeof key === 'string' && key.length > 0 && key.length <= 2048))].slice(0, 16)
+      : undefined;
     context.pendingProposal = { id: proposal.id, skillId: proposal.skillId, title: proposal.title, summary: proposal.summary, globalStyle: proposal.globalStyle,
-      ...(productInfo ? { productInfo } : {}), status: 'awaiting_confirmation', items };
+      ...(productInfo ? { productInfo } : {}), ...(productSources.length ? { productSources } : {}),
+      ...(productEvidence.length ? { productEvidence } : {}), ...(productReferenceKeys?.length ? { productReferenceKeys } : {}),
+      ...(productResearchStatus ? { productResearchStatus } : {}),
+      status: 'awaiting_confirmation', items };
   }
   return context;
 }

@@ -261,7 +261,7 @@ export function WorkflowNodeCard({ id, data, selected, width, height }: NodeProp
     setAnalysisDraft(currentAnalysis);
     setEditingAnalysis(false);
   };
-  useVideoTask(id, data.kind === 'video' ? data.videoTaskId : undefined, data.videoGenerationStatus === 'generating', flow);
+  useVideoTask(id, data.kind === 'video' ? data.videoTaskId : undefined, data.videoGenerationStatus === 'generating' || data.videoGenerationStatus === 'cancelled', flow);
   const openMaterialPicker = useContext(OpenMaterialPickerContext);
   const isMaterial = data.kind === 'material';
   const isEmptyMaterial = isMaterial && !data.media;
@@ -428,6 +428,7 @@ export function WorkflowNodeCard({ id, data, selected, width, height }: NodeProp
                     <div className="flex h-full flex-col items-center justify-center gap-2 text-[#a7a7a7]"><WorkflowNodeIcon kind="video" size={22} /><span className="text-[10px]">生成结果预览</span></div>
                   ) : null}
                   {generatingVideo ? <GenerationLoading kind="video" label={data.videoGenerationStage || '正在生成视频'} /> : null}
+                  {data.videoGenerationStatus === 'cancelled' ? <div className="absolute inset-x-2 bottom-2 rounded-md bg-black/75 px-2 py-1.5 text-[10px] text-secondary">已停止</div> : null}
                   {data.videoGenerationStatus === 'failed' ? <div className="absolute inset-x-2 bottom-2 rounded-md bg-black/75 px-2 py-1.5 text-[10px] text-red-200">生成失败：{data.videoError}</div> : null}
                 </div>
               </>

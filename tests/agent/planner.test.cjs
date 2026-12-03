@@ -5,14 +5,14 @@ const test = require('node:test');
 const ts = require('typescript');
 
 const root = path.resolve(__dirname, '../..');
-function createLoader() {
+function createLoader(dependencies = {}) {
   const cache = new Map();
   return function load(file) {
     if (cache.has(file)) return cache.get(file);
     const compiled = ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
     const module = { exports: {} };
     const localRequire = (name) => name.startsWith('@/') ? load(path.join(root, 'src', `${name.slice(2)}.ts`))
-      : name.startsWith('.') ? load(path.resolve(path.dirname(file), `${name}.ts`)) : require(name);
+      : name.startsWith('.') ? load(path.resolve(path.dirname(file), `${name}.ts`)) : dependencies[name] ?? require(name);
     new Function('require', 'module', 'exports', compiled)(localRequire, module, module.exports);
     cache.set(file, module.exports);
     return module.exports;
@@ -26,13 +26,132 @@ function configureModel(t, provider = 'openai', strict = 'true', baseUrl = 'http
   t.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
 }
 
-function generalSkillRouteResponse(body) {
+function skillRouteResponse(body, skillId = 'general') {
   if (body.tool_choice?.function?.name !== 'select_agent_skill') return null;
-  const args = { skillId: 'general', toolIds: [], confidence: 1, reason: '没有适用的专用技能' };
+  const args = { skillId, toolIds: [], confidence: 1, reason: '测试路由结果' };
   const event = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: 'fixture-skill-route', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
   return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'route-call', type: 'function', function: { name: 'select_agent_skill', arguments: JSON.stringify(args) } }] })
     + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
 }
+
+const generalSkillRouteResponse = (body) => skillRouteResponse(body);
+
+test('result summaries use one text model request and keep the skill’s table rules', async (t) => {
+  configureModel(t);
+  const load = createLoader();
+  const vision = load(path.join(root, 'src/lib/doubao-vision.ts'));
+  const storage = load(path.join(root, 'src/lib/tos-storage.ts'));
+  const url = 'https://storage.fixture.invalid/images/product.png';
+  const output = { title: '商品图' };
+  const job = { title: '商品图', direction: '侧光突出边框', kind: 'image', expected: 1, outputs: [output] };
+  const table = { headers: ['序号', '素材', '效果'], rows: [['1', '商品图', '已生成。设计方向为侧光突出边框。']] };
+  t.mock.method(storage, 'isTosPublicObjectUrl', () => true);
+  const review = t.mock.method(vision, 'analyzeWithDoubaoVision', async () => '画面可见侧光');
+  const summarize = t.mock.method(global, 'fetch', async (input, options) => {
+    const request = new Request(input, options);
+    assert.equal(request.url, 'https://fixture.invalid/v1/chat/completions');
+    const body = await request.json();
+    const name = body.tool_choice.function.name;
+    assert.equal(name, 'submit_generation_summary');
+    assert.match(body.messages[0].content, /约 100–200 字/);
+    assert.deepEqual(JSON.parse(body.messages[1].content), { jobs: [job], revision: false });
+    const args = { text: '已生成 1 张图片。', table: body.messages[0].content.includes('序号 / 素材 / 效果') ? table : null };
+    const event = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: 'fixture-summary', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
+    return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'summary-call', type: 'function', function: { name, arguments: JSON.stringify(args) } }] })
+      + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  const { POST } = load(path.join(root, 'src/app/api/agent/results/route.ts'));
+  for (const [skillId, expectedTable] of [['ecommerce-image-set', table], ['creative-design', undefined]]) {
+    const calls = summarize.mock.callCount();
+    const response = await POST(new Request('http://localhost/api/agent/results', {
+      method: 'POST', body: JSON.stringify({ jobs: [{ ...job, outputs: [{ ...output, url }] }], skillId }),
+    }));
+    assert.equal(response.status, 200);
+    const { summary } = await response.json();
+    assert.equal(summary.text, '已生成 1 张图片。');
+    assert.deepEqual(summary.table, expectedTable);
+    assert.equal(summarize.mock.callCount(), calls + 1);
+    assert.equal(review.mock.callCount(), 0);
+  }
+});
+
+test('a stopped turn stays visible but cannot supply references or a pending proposal to the next request', async (t) => {
+  const refs = [];
+  let hookIndex = 0;
+  const load = createLoader({ react: {
+    useRef(initial) { return refs[hookIndex++] ?? (refs[hookIndex - 1] = { current: initial }); },
+    useState(initial) { return [initial, () => {}]; },
+    useEffect() {},
+  } });
+  const { useAgentController } = load(path.join(root, 'src/features/agent/use-agent-controller.ts'));
+  const { POST } = load(path.join(root, 'src/app/api/agent/chat/route.ts'));
+  const agent = load(path.join(root, 'src/lib/agent.ts'));
+  const skillId = 'ecommerce-image-set';
+  const skillName = '电商素材设计';
+  const generation = { kind: 'image', model: 'gpt-image-2', aspectRatio: '1:1', size: '2K' };
+  const images = ['image1', 'image2'].map((referenceName) => {
+    const fileName = `${referenceName}.png`;
+    const url = `https://storage.fixture.invalid/${fileName}`;
+    return { referenceName, fileName, url, mimeType: 'image/png', media: { url }, mediaKind: 'image', canReference: true };
+  });
+  const currentUserText = '@image2 根据这耳机产品生成淘宝套图';
+  const plan = {
+    title: '新耳机套图', summary: '耳机电商展示', globalStyle: '自然光',
+    productInfo: [{ label: '商品名称', values: ['头戴式耳机'] }],
+    items: [{ slot: '白底图', direction: '展示外观', title: '白底图', prompt: '以 @image2 为商品参考',
+      referenceNames: ['image2'], model: generation.model, aspectRatio: generation.aspectRatio, size: generation.size }],
+  };
+  t.mock.method(load(path.join(root, 'src/lib/tos-storage.ts')), 'isTosPublicObjectUrl', () => true);
+  t.mock.method(agent, 'routeAgentSkill', async (_text, _canvas, skills) => ({ skill: skills.find(({ id }) => id === skillId), tools: [] }));
+  t.mock.method(agent, 'getAgentGraph', async () => ({ async *stream({ messages }) {
+    assert.match(messages[0].content, /本轮必须使用的素材为 \["@image2"\]/);
+    assert.deepEqual(messages.slice(1).map(({ content }) => content), ['后续都用清爽风格', '好的', currentUserText]);
+    yield { assistant: { messages: [{ tool_calls: [{ name: 'submit_agent_response',
+      args: { kind: 'image_set_proposal', message: null, plan } }], content: '', response_metadata: { finish_reason: 'tool_calls' } }] } };
+  } }));
+  let resolveFirstToken;
+  const receivedFirstToken = new Promise((resolve) => { resolveFirstToken = resolve; });
+  let messages = [{ role: 'user', text: '后续都用清爽风格' }, { role: 'assistant', text: '好的' }];
+  const render = (prompt) => {
+    hookIndex = 0;
+    return useAgentController({ sessionId: 'earphones', prompt, messages, images, generation, generationReady: true,
+      attachments: [], isUploading: false, flow: { getNodes: () => [], getEdges: () => [] },
+      setPrompt() {}, clearAttachments() {},
+      setMessages(update) {
+        messages = update(messages);
+        if (messages.at(-1)?.text === '尚未完成的方案') resolveFirstToken();
+      },
+    });
+  };
+  let requestCount = 0;
+  t.mock.method(global, 'fetch', async (_url, { body, signal }) => {
+    if (++requestCount === 1) {
+      return new Response(new ReadableStream({
+        start(controller) {
+          signal.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+          for (const event of [{ type: 'skill', id: skillId, name: skillName, stage: 'planning' },
+            { type: 'token', token: '尚未完成的方案' }, { type: 'proposal', proposal: { id: 'uncommitted', status: 'awaiting_confirmation' } }]) {
+            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+          }
+        },
+      }));
+    }
+    assert.equal(JSON.parse(body).canvas.pendingProposal, undefined);
+    return POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body, signal }));
+  });
+  const oldRun = render('@image1 根据这耳机产品生成淘宝套图');
+  const stopped = oldRun.send();
+  await receivedFirstToken;
+  oldRun.stop('earphones');
+  await render(currentUserText).send();
+  await stopped;
+  assert.equal(messages[2].text, '@image1 根据这耳机产品生成淘宝套图');
+  assert.equal(messages[3].skillCallout.status, 'cancelled');
+  assert.equal(messages[3].imageSetProposal, undefined);
+  assert.deepEqual(messages.at(-1).imageSetProposal.items[0].plan.referenceNames, ['image2']);
+  assert.deepEqual(messages.at(-1).imageSetProposal.productReferenceKeys, [images[1].url]);
+  assert.equal(messages.at(-1).skillCallout.status, 'complete');
+});
 
 test('real LangChain schema output supports workflows, chat and clarification; invalid output never reaches the canvas', async (t) => {
   const plan = { title: '小狗合成', summary: '我会连接两张素材并设置 2K 方形图片，提交后自动生成。', prompt: '以 @image1 为背景，@image2 小狗坐在中央仰望天空。', referenceNames: ['image1', 'image2'], aspectRatio: '1:1', size: '2K', model: 'gpt-image-2', count: 1 };
@@ -158,7 +277,7 @@ test('ecommerce intent routes to the set skill and returns a proposal without a 
   const requests = [];
   const proposal = {
     kind: 'image_set_proposal', message: null,
-    plan: { title: '耳机详情图', summary: '使用技能：电商套图设计 先确认两张图位方案。',
+    plan: { title: '耳机详情图', summary: '使用技能：电商素材设计 先确认两张图位方案。',
       productInfo: [
         { label: '商品', values: ['奶杏色头戴式蓝牙耳机'] },
         { label: '类目', values: ['数码3C'] },
@@ -198,17 +317,14 @@ test('ecommerce intent routes to the set skill and returns a proposal without a 
   assert.equal(requests.length, 2);
   assert.equal(requests[0].tool_choice.function.name, 'select_agent_skill');
   assert.deepEqual(requests[0].tools[0].function.parameters.required, ['skillId', 'toolIds', 'confidence', 'reason']);
-  assert.deepEqual(requests[0].tools[0].function.parameters.properties.toolIds.items.enum, ['visual-analysis']);
-  assert.ok(requests[0].messages[0].content.includes('画布没有描述商品可见特征的文本节点时'));
+  assert.deepEqual(requests[0].tools[0].function.parameters.properties.toolIds.items.enum, ['visual-analysis', 'web-search']);
+  assert.ok(requests[0].messages[0].content.includes('已有足够且明确的同款商品文案时直接使用文案'));
   assert.ok(requests[1].tools[0].function.parameters.properties.kind.enum.includes('image_set_proposal'));
-  assert.ok(requests[1].messages.some((message) => message.role === 'system' && message.content.includes('电商套图设计')));
+  assert.ok(requests[1].messages.some((message) => message.role === 'system' && message.content.includes('电商素材设计')));
   assert.ok(!frames.some((frame) => frame.type === 'workflow'));
 });
 
 test('an explicit reply confirms the pending suite proposal and returns a generation action', async (t) => {
-  configureModel(t);
-  let routeError;
-  t.mock.method(console, 'error', (...args) => { routeError = args; });
   const pendingProposal = {
     id: 'pending-suite-1',
     skillId: 'ecommerce-image-set',
@@ -232,16 +348,7 @@ test('an explicit reply confirms the pending suite proposal and returns a genera
       },
     }],
   };
-  let requestBody;
-  t.mock.method(global, 'fetch', async (input, options) => {
-    requestBody = JSON.parse(options?.body ?? await input.text());
-    const args = { kind: 'image_set_confirmation', message: null, plan: { proposalId: pendingProposal.id } };
-    const name = requestBody.tool_choice.function.name;
-    assert.equal(name, 'submit_agent_response');
-    const event = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: 'fixture-suite-confirm', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
-    return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name, arguments: JSON.stringify(args) } }] })
-      + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
-  });
+  const upstream = t.mock.method(global, 'fetch', async () => assert.fail('confirmation should reuse the validated proposal'));
   const { POST } = createLoader()(path.join(root, 'src/app/api/agent/chat/route.ts'));
   const response = await POST(new Request('http://localhost/api/agent/chat', {
     method: 'POST',
@@ -252,12 +359,11 @@ test('an explicit reply confirms the pending suite proposal and returns a genera
   }));
   assert.equal(response.status, 200);
   const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
-  assert.deepEqual(frames.map((frame) => frame.type), ['skill', 'image_set_confirmation', 'done'], JSON.stringify({ frames, routeError }));
+  assert.deepEqual(frames.map((frame) => frame.type), ['skill', 'image_set_confirmation', 'done']);
+  assert.equal(frames[0].name, '电商素材设计');
+  assert.equal(frames[0].continuation, 'proposal');
   assert.equal(frames[1].proposalId, pendingProposal.id);
-  assert.equal(requestBody.tool_choice.function.name, 'submit_agent_response');
-  assert.ok(requestBody.tools[0].function.parameters.properties.kind.enum.includes('image_set_confirmation'));
-  assert.deepEqual(requestBody.tools[0].function.parameters.properties.plan.anyOf.find((schema) => schema.properties?.proposalId)
-    .properties.proposalId.enum, [pendingProposal.id]);
+  assert.equal(upstream.mock.callCount(), 0);
 });
 
 test('suite modifications without a new @ reference reuse the pending proposal product image', async (t) => {
@@ -310,10 +416,14 @@ test('suite modifications without a new @ reference reuse the pending proposal p
     },
   };
   t.mock.method(global, 'fetch', async (input, options) => {
-    requestBody = JSON.parse(options?.body ?? await input.text());
-    assert.equal(requestBody.tool_choice.function.name, 'submit_agent_response');
+    const body = JSON.parse(options?.body ?? await input.text());
+    const name = body.tool_choice.function.name;
+    const routing = name === 'select_agent_skill';
+    const args = routing ? { skillId: 'general', toolIds: [], confidence: 1, reason: '修改待确认方案', continuation: 'proposal' } : updatedProposal;
+    if (routing) assert.deepEqual(body.tools[0].function.parameters.properties.continuation.enum, ['none', 'clarify', 'proposal']);
+    else requestBody = body;
     const event = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: 'fixture-suite-edit', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
-    return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name: 'submit_agent_response', arguments: JSON.stringify(updatedProposal) } }] })
+    return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name, arguments: JSON.stringify(args) } }] })
       + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
   });
   const { POST } = createLoader()(path.join(root, 'src/app/api/agent/chat/route.ts'));
@@ -335,37 +445,477 @@ test('suite modifications without a new @ reference reuse the pending proposal p
   const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
   assert.deepEqual(frames.map((frame) => frame.type), ['skill', 'token', 'proposal', 'done']);
   assert.equal(frames[0].id, 'ecommerce-image-set');
+  assert.equal(frames[0].continuation, 'proposal');
   assert.deepEqual(frames[2].proposal.productInfo, updatedProposal.plan.productInfo);
   assert.ok(requestBody.messages.some((message) => message.role === 'system' && message.content.includes('pendingProposal')));
   assert.ok(!frames.some((frame) => frame.type === 'token' && frame.token.includes('使用 @ 选择')));
 });
 
-test('a single ecommerce image selects the single-image skill and keeps the existing image workflow', async (t) => {
+test('image follow-ups reuse the target skill and only expose that node for editing', async (t) => {
+  configureModel(t);
+  const load = createLoader();
+  const { POST } = load(path.join(root, 'src/app/api/agent/chat/route.ts'));
+  const plan = {
+    title: '手机摄影图', summary: '展示拍摄效果', prompt: '以 @product 为主体，展示自然风景',
+    referenceNames: ['product'], model: 'gpt-image-2', aspectRatio: '3:4', size: '2K', count: 1,
+  };
+  const firstEdit = '@生成图-5 这张摄影图变形了，换成自然风景背景';
+  const secondEdit = '不对呀，背面摄像头跑到屏幕前了，屏幕应该显示背景里的风景';
+  const newTask = '再做一张全新的音乐节海报，用旧图的颜色作为参考';
+  let latestRequest;
+  const provider = t.mock.method(global, 'fetch', async (input, options) => {
+    const body = JSON.parse(options?.body ?? await input.text());
+    const { name, parameters } = body.tools[0].function;
+    let args;
+    if (name === 'select_agent_skill') {
+      assert.deepEqual(parameters.properties.continuation.enum, ['none', 'clarify', 'image:photo', 'image:detail']);
+      const { canvasSummary } = JSON.parse(body.messages.at(-1).content);
+      assert.equal(canvasSummary.imageRevisionTargets[0].latest, true);
+      args = { skillId: 'creative-design', toolIds: ['visual-analysis'], confidence: 1, reason: '测试分流',
+        continuation: latestRequest === newTask ? 'none' : 'image:photo' };
+    } else if (latestRequest === newTask) {
+      assert.ok(parameters.properties.kind.enum.includes('image_workflow'));
+      assert.ok(!parameters.properties.kind.enum.includes('image_revision'));
+      assert.deepEqual(body.messages.filter(({ role }) => role === 'user').map(({ content }) => content), [newTask]);
+      args = { kind: 'image_workflow', message: null, plan: { ...plan, title: '音乐节海报' } };
+    } else {
+      assert.ok(body.messages.some(({ content }) => content.includes('电商素材设计')));
+      assert.deepEqual(parameters.properties.kind.enum, ['reply', 'clarification', 'image_revision']);
+      assert.deepEqual(parameters.properties.plan.anyOf[0].properties.targetId.enum, ['photo']);
+      assert.ok(!body.messages.some(({ role, content }) => role === 'system' && content.includes('不相关的详情图')));
+      if (latestRequest === secondEdit) assert.ok(body.messages.some(({ content }) => content.includes('已采用自然风景背景')));
+      args = { kind: 'image_revision', message: 'null', plan: {
+        targetId: 'photo', prompt: '以 @product 为主体，后置摄像头留在背面，屏幕显示同一片风景。', summary: '修正摄像头和屏幕', referenceNames: ['product'],
+      } };
+    }
+    const event = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: 'fixture-image-continuation', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
+    return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name, arguments: JSON.stringify(args) } }] })
+      + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  for (latestRequest of [firstEdit, secondEdit, newTask]) {
+    const isNew = latestRequest === newTask;
+    const response = await POST(new Request('http://localhost/api/agent/chat', {
+      method: 'POST', body: JSON.stringify({
+        messages: [{ role: 'user', content: '生成两张手机商品图' }, { role: 'assistant', content: '已交付详情图和摄影图。' }, { role: 'user', content: latestRequest }],
+        canvas: {
+          images: ['product', '生成图-5'].map((referenceName) => ({ referenceName, fileName: 'phone.png' })),
+          imageRevisionTargets: [
+            { id: 'photo', label: plan.title, referenceName: '生成图-5', skillId: 'ecommerce-image-set', latest: true,
+              plan: latestRequest === secondEdit ? { ...plan, prompt: '以 @product 为主体，已采用自然风景背景' } : plan },
+            { id: 'detail', label: '不相关的详情图', referenceName: null, skillId: 'ecommerce-image-set', plan },
+          ],
+        },
+      }),
+    }));
+    assert.equal(response.status, 200);
+    const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
+    assert.deepEqual(frames.map(({type}) => type), ['skill', 'token', 'workflow', 'done']);
+    assert.equal(frames[0].id, isNew ? 'creative-design' : 'ecommerce-image-set');
+    assert.equal(frames[0].continuation, isNew ? undefined : 'revision');
+    assert.equal(frames[2].targetId, isNew ? undefined : 'photo');
+    assert.deepEqual(frames[2].plan.referenceNames, ['product']);
+    assert.equal(frames[2].plan.model, plan.model);
+  }
+  assert.equal(provider.mock.callCount(), 6);
+});
+
+test('one marketplace detail image uses the ecommerce proposal with a single image slot', async (t) => {
   configureModel(t);
   t.mock.method(console, 'error', () => {});
-  const plan = { title: '耳机白底主图', summary: '按白底主图方式生成一张商品图片。',
-    prompt: '以 @image1 为商品参考，纯白背景，耳机完整居中展示。', referenceNames: ['image1'],
-    aspectRatio: '1:1', size: '2K', model: 'gpt-image-2', count: 1 };
+  const item = { slot: '详情图', title: '耳机详情图', direction: '展示耳机外观和续航卖点',
+    prompt: '以 @image2 为商品参考，在同一画面展示外观和 30 小时续航。', referenceNames: ['image2'],
+    aspectRatio: '1:1', size: '2K', model: 'gpt-image-2' };
+  const plan = { title: '耳机详情图', summary: '请确认这张商品详情图的设计方向。', globalStyle: '简洁商业摄影',
+    productInfo: [{ label: '商品名称', values: ['黑色蓝牙耳机'] }], items: [item] };
   t.mock.method(global, 'fetch', async (input, options) => {
     const body = JSON.parse(options?.body ?? await input.text());
     const toolName = body.tool_choice.function.name;
+    if (toolName === 'select_agent_skill') {
+      const { enum: skillIds } = body.tools[0].function.parameters.properties.skillId;
+      assert.ok(!skillIds.includes('ecommerce-single-image'));
+      assert.match(body.messages[0].content, /生成一个淘宝电商详情图/u);
+    } else {
+      const proposalSchema = body.tools[0].function.parameters.properties.plan.anyOf.find(({ properties }) => properties?.items);
+      assert.equal(proposalSchema.properties.items.maxItems, 8);
+    }
     const args = toolName === 'select_agent_skill'
-      ? { skillId: 'ecommerce-single-image', toolIds: [], confidence: 0.96, reason: '用户明确要求白底主图' }
-      : { kind: 'image_workflow', message: null, plan };
+      ? { skillId: 'ecommerce-image-set', toolIds: [], confidence: 0.96, reason: '用户要求一张电商详情图' }
+      : { kind: 'image_set_proposal', message: null, plan };
     const event = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: 'fixture-ecommerce-single', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
     return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name: toolName, arguments: JSON.stringify(args) } }] })
       + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
   });
   const { POST } = createLoader()(path.join(root, 'src/app/api/agent/chat/route.ts'));
   const response = await POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({
-    messages: [{ role: 'user', content: '给 @image1 做一张能放在商品列表里的封面' }],
-    canvas: { images: [{ referenceName: 'image1', fileName: 'headphones.png' }], textNodes: [{ title: '商品信息', content: '蓝牙耳机商品，黑色机身，续航30小时。' }] },
+    messages: [{ role: 'user', content: '@image2 根据这个产品生成一个淘宝电商详情图' }],
+    canvas: { images: [{ referenceName: 'image2', fileName: 'headphones.png' }], textNodes: [{ title: '商品信息', content: '蓝牙耳机商品，黑色机身，续航30小时。' }] },
   }) }));
   assert.equal(response.status, 200);
   const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
-  assert.deepEqual(frames.map((frame) => frame.type), ['skill', 'token', 'workflow', 'done']);
-  assert.equal(frames[0].id, 'ecommerce-single-image');
-  assert.deepEqual(frames[2].plan, plan);
+  assert.deepEqual(frames.map((frame) => frame.type), ['skill', 'token', 'proposal', 'done']);
+  assert.equal(frames[0].id, 'ecommerce-image-set');
+  assert.equal(frames[0].name, '电商素材设计');
+  assert.equal(frames[2].proposal.items.length, 1);
+  assert.equal(frames[2].proposal.items[0].slot, '详情图');
+  assert.equal(frames[2].proposal.items[0].plan.count, 1);
+});
+
+test('creative design routes to an image workflow and passes reference analysis to the planner when selected', async (t) => {
+  configureModel(t);
+  const load = createLoader();
+  const visual = load(path.join(root, 'src/lib/doubao-vision.ts'));
+  const storage = load(path.join(root, 'src/lib/tos-storage.ts'));
+  const reference = { referenceName: 'image1', fileName: 'poster.png', mimeType: 'image/png', url: 'https://storage.fixture.invalid/images/poster.png' };
+  t.mock.method(storage, 'isTosPublicObjectUrl', (url, kind) => url === reference.url && kind === 'image');
+  const analysis = '参考图采用高对比蓝橙配色，主体位于中间。';
+  let visionFails = false;
+  t.mock.method(console, 'warn', () => {});
+  const vision = t.mock.method(visual, 'analyzeWithDoubaoVision', async (_prompt, images, signal) => {
+    assert.deepEqual(images.map(({ url }) => url), [reference.url]);
+    signal.throwIfAborted();
+    if (visionFails) throw new DOMException('Fixture provider timeout', 'TimeoutError');
+    return analysis;
+  });
+  t.mock.method(global, 'fetch', async (input, options) => {
+    const body = JSON.parse(options?.body ?? await input.text());
+    const tool = body.tools[0].function;
+    const hasReference = body.messages.at(-1).content.includes('@image1');
+    let args;
+    if (tool.name === 'select_agent_skill') {
+      assert.ok(tool.parameters.properties.skillId.enum.includes('creative-design'));
+      assert.match(body.messages[0].content, /creative-design[^\n]*\n工具声明：visual-analysis（视觉素材分析）/u);
+      args = { skillId: 'creative-design', toolIds: hasReference ? ['visual-analysis'] : [], confidence: 0.99, reason: '创意海报' };
+    } else {
+      assert.ok(tool.parameters.properties.kind.enum.includes('image_workflow'));
+      assert.equal(body.messages.some((message) => message.role === 'system' && message.content.includes(analysis)), hasReference && !visionFails);
+      assert.equal(body.messages.some((message) => message.role === 'system' && message.content.includes('"visualAnalysisFailed":true')), visionFails);
+      args = { kind: 'image_workflow', message: null, plan: { title: '音乐节海报', summary: '生成音乐节海报。',
+        prompt: hasReference ? '按 @image1的构图和蓝橙配色设计音乐节海报。' : '设计音乐节海报。',
+        referenceNames: hasReference ? ['image1'] : [], model: 'gpt-image-2', aspectRatio: '3:4', size: '2K', count: 1 } };
+    }
+    const event = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: 'fixture-creative', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
+    return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name: tool.name, arguments: JSON.stringify(args) } }] })
+      + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  const { POST } = load(path.join(root, 'src/app/api/agent/chat/route.ts'));
+  for (const [content, shouldFail] of [['用 @image1 的构图和配色做张音乐节海报', false], ['做张音乐节海报', false], ['用 @image1 做张音乐节海报', true]]) {
+    visionFails = shouldFail;
+    const response = await POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({
+      messages: [{ role: 'user', content }],
+      canvas: { images: [{ referenceName: reference.referenceName, fileName: reference.fileName }], visualAssets: [reference] },
+    }) }));
+    assert.equal(response.status, 200);
+    const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
+    const hasReference = content.includes('@image1');
+    assert.deepEqual(frames.map(({ type }) => type), ['skill', ...(hasReference ? ['progress'] : []), 'token', 'workflow', 'done']);
+    assert.equal(frames[0].id, 'creative-design');
+    assert.equal(frames[0].stage, hasReference ? 'vision' : 'planning');
+    assert.equal(Boolean(frames.find(({ type }) => type === 'progress')?.visionFailed), shouldFail);
+    const { plan } = frames.find(({ type }) => type === 'workflow');
+    assert.deepEqual(plan.referenceNames, hasReference ? ['image1'] : []);
+    assert.equal(plan.prompt, hasReference ? '按 @image1 的构图和蓝橙配色设计音乐节海报。' : '设计音乐节海报。');
+  }
+  assert.equal(vision.mock.callCount(), 2);
+});
+
+test('ecommerce research uses the configured search service and preserves only usable evidence', async (t) => {
+  configureModel(t);
+  const load = createLoader();
+  const agent = load(path.join(root, 'src/lib/agent.ts'));
+  const storage = load(path.join(root, 'src/lib/tos-storage.ts'));
+  const reference = { referenceName: 'image1', fileName: 'headphones.png', mimeType: 'image/png', url: 'https://storage.fixture.invalid/images/headphones.png' };
+  const source = { title: '品牌产品页', url: 'https://brand.fixture.invalid/headphones' };
+  const sourceExcerpt = '同款产品完整官方规格摘录。'.repeat(400);
+  const productImage = 'https://brand.fixture.invalid/headphones.jpg';
+  let mode = 'known-information';
+  let prompts = [];
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const errors = t.mock.method(console, 'error', () => {});
+  const { ARK_API_KEY: previousKey, ARK_BASE_URL: previousUrl, DOUBAO_SEARCH_API_KEY: previousSearchKey } = process.env;
+  process.env.ARK_API_KEY = 'test-fixture';
+  process.env.ARK_BASE_URL = 'https://ark.fixture.invalid/api/v3';
+  t.after(() => {
+    if (previousKey === undefined) delete process.env.ARK_API_KEY;
+    else process.env.ARK_API_KEY = previousKey;
+    if (previousUrl === undefined) delete process.env.ARK_BASE_URL;
+    else process.env.ARK_BASE_URL = previousUrl;
+    if (previousSearchKey === undefined) delete process.env.DOUBAO_SEARCH_API_KEY;
+    else process.env.DOUBAO_SEARCH_API_KEY = previousSearchKey;
+  });
+  t.mock.method(storage, 'isTosPublicObjectUrl', () => true);
+  t.mock.method(agent, 'routeAgentSkill', async (_text, _canvas, skills) => {
+    const skill = skills.find(({ id }) => id === 'ecommerce-image-set');
+    return {
+      skill: mode === 'global-search-only' ? { ...skill, webSearchFallback: undefined } : skill,
+      tools: mode === 'known-information' ? [] : mode === 'vision-only' ? ['visual-analysis'] : ['web-search'],
+    };
+  });
+  t.mock.method(global, 'fetch', async (input, options) => {
+    const request = new Request(input, options);
+    const body = await request.json();
+    if (request.url === 'https://open.feedcoopapi.com/search_api/global_search') {
+      assert.equal(request.headers.get('authorization'), 'Bearer independent-search-key');
+      assert.equal(request.method, 'POST');
+      assert.deepEqual(body, { SearchType: 'visual', ImageQuery: { Url: reference.url }, DocCount: 8, MaxSnippetLength: 3000 });
+      prompts.push('image-search');
+      if (mode === 'global-unavailable') return Response.json({ ResponseMetadata: { Error: { Code: 'AccessDenied' } }, Result: null });
+      return Response.json({ ResponseMetadata: {}, Result: { ErrorCode: 0, Documents: [
+        { Title: source.title, Url: source.url, Snippet: [{ Type: 'text', Text: sourceExcerpt }, { Type: 'image', Image: { ImageUrl: productImage } }] },
+        { Title: '相似款', Url: 'https://other.fixture.invalid/headphones', Snippet: [{ Type: 'text', Text: '另一个型号' }] },
+      ] } });
+    }
+    if (request.url === 'https://fixture.invalid/v1/chat/completions') {
+      prompts.push('organize');
+      const { name } = body.tool_choice.function;
+      assert.equal(name, 'select_product_evidence');
+      assert.equal(body.tools[0].function.parameters.properties.confirmedCandidateIds.maxItems, 2);
+      assert.equal(body.tools[0].function.parameters.properties.candidateIds.maxItems, 4);
+      assert.ok(body.messages.at(-1).content.includes(sourceExcerpt));
+      assert.ok(body.messages.at(-1).content.includes('另一个型号'));
+      const needsVision = mode !== 'global-ready';
+      const preservesConfirmedSource = ['global-ready', 'global-review-failed'].includes(mode);
+      const args = {
+        needsVision,
+        confirmedCandidateIds: preservesConfirmedSource ? [1] : [],
+        candidateIds: !needsVision ? [] : preservesConfirmedSource ? [2] : [1, 2],
+      };
+      const event = (delta, finish_reason) => `data: ${JSON.stringify({ id: 'organize', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
+      return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name, arguments: JSON.stringify(args) } }] }, null)
+        + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+    }
+    assert.equal(request.url, 'https://ark.fixture.invalid/api/v3/responses');
+    assert.equal(request.headers.get('authorization'), 'Bearer test-fixture');
+    const text = body.input[0].content[0].text;
+    if (body.text?.format?.type === 'json_object') {
+      assert.equal(body.tools, undefined);
+      assert.match(text, /matchedCandidateIds/);
+      assert.ok(text.includes('另一个型号'));
+      assert.deepEqual(body.input[0].content.filter(({ type }) => type === 'input_image').map(({ image_url }) => image_url),
+        mode === 'global-review-failed' ? [reference.url] : [reference.url, productImage]);
+      prompts.push('review');
+      if (mode === 'global-review-failed') return Response.json({ error: { message: 'Fixture review unavailable' } }, { status: 503 });
+      return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text',
+        text: JSON.stringify({ analysis: '浅色头戴式耳机外观', matchedCandidateIds: mode === 'global-no-match' ? [] : [1] }),
+      }] }] });
+    }
+    prompts.push('vision');
+    assert.equal(body.tools, undefined);
+    return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text',
+      text: '浅色头戴式耳机外观',
+    }] }] });
+  });
+  t.mock.method(agent, 'getAgentGraph', async () => ({ async *stream({ messages }) {
+    prompts.push('plan');
+    const usesGlobal = mode.startsWith('global-');
+    const hasVerifiedEvidence = ['global-ready', 'global-review', 'global-review-failed', 'global-invented'].includes(mode);
+    const plannerContext = messages[0].content;
+    assert.equal(plannerContext.includes(source.url), hasVerifiedEvidence);
+    assert.equal(plannerContext.includes(sourceExcerpt), hasVerifiedEvidence);
+    assert.ok(!plannerContext.includes('另一个型号'));
+    assert.ok(!plannerContext.includes(productImage));
+    assert.equal(plannerContext.includes('浅色头戴式耳机外观'), !['known-information', 'global-ready', 'global-search-only', 'global-review-failed'].includes(mode));
+    if (mode === 'global-review-failed') {
+      assert.ok(plannerContext.includes('"productResearchStatus":"verification-unavailable"'));
+      assert.ok(plannerContext.includes('"visualAnalysisFailed":true'));
+    }
+    if (usesGlobal && !hasVerifiedEvidence) {
+      const status = ['global-no-match', 'global-search-only'].includes(mode) ? 'no-sources' : 'unavailable';
+      assert.ok(plannerContext.includes(`"productResearchStatus":"${status}"`));
+    }
+    const args = { kind: 'image_set_proposal', message: mode === 'global-ready' ? 'null' : null, plan: { title: '耳机套图', summary: '耳机电商展示', globalStyle: '自然光',
+      ...(usesGlobal && mode !== 'global-no-match'
+        ? { productSourceUrls: mode === 'global-invented' ? ['https://invented.fixture.invalid'] : hasVerifiedEvidence ? [source.url] : [] }
+        : {}),
+      productInfo: [{ label: '商品名称', values: ['浅色头戴式耳机'] }],
+      items: [{ slot: '白底图', direction: '展示外观', title: '白底图', prompt: '以 @image1 为商品参考',
+        referenceNames: ['image1'], model: 'doubao-seedream-4-0-20260415', aspectRatio: '1:1', size: '2K' }],
+    } };
+    yield { assistant: { messages: [{ tool_calls: [{ name: 'submit_agent_response', args }], content: '', response_metadata: { finish_reason: 'tool_calls' } }] } };
+  } }));
+  const { POST } = load(path.join(root, 'src/app/api/agent/chat/route.ts'));
+  const expectedCalls = {
+    'known-information': [], 'vision-only': ['vision'], 'global-no-key': ['vision'],
+    'global-ready': ['image-search', 'organize'], 'global-search-only': ['image-search', 'organize'],
+    'global-review': ['image-search', 'organize', 'review'], 'global-review-failed': ['image-search', 'organize', 'review'],
+    'global-no-match': ['image-search', 'organize', 'review'], 'global-unavailable': ['image-search', 'vision'],
+    'global-invented': ['image-search', 'organize', 'review'],
+  };
+  for (mode of Object.keys(expectedCalls)) {
+    if (mode === 'global-no-key') delete process.env.DOUBAO_SEARCH_API_KEY;
+    else process.env.DOUBAO_SEARCH_API_KEY = 'independent-search-key';
+    assert.equal(Boolean(process.env.DOUBAO_SEARCH_API_KEY), mode !== 'global-no-key', `search key setup for ${mode}`);
+    prompts = [];
+    const response = await POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({
+      messages: [{ role: 'user', content: '用 @image1 做电商套图' }],
+      canvas: { images: [{ referenceName: 'image1', fileName: reference.fileName }], visualAssets: [reference] },
+    }) }));
+    const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
+    assert.deepEqual(prompts, [...expectedCalls[mode], 'plan']);
+    assert.deepEqual(frames.flatMap(({ stage }) => stage ? [stage] : []), mode.startsWith('global-')
+      ? ['research', ...(['global-ready', 'global-search-only'].includes(mode) ? [] : ['vision']), 'planning']
+      : mode === 'known-information' ? ['planning'] : ['vision', 'planning']);
+    if (mode === 'global-invented') {
+      assert.deepEqual(frames.map(({ type }) => type), ['skill', 'progress', 'progress', 'error']);
+      continue;
+    }
+    const frame = frames.find(({ type }) => type === 'proposal');
+    assert.ok(frame, JSON.stringify({ mode, frames, prompts, warnings: warnings.mock.calls.map(({ arguments: args }) => args), errors: errors.mock.calls.map(({ arguments: args }) => args) }));
+    const { proposal } = frame;
+    assert.deepEqual(proposal.productSources, ['global-ready', 'global-review', 'global-review-failed'].includes(mode) ? [source] : undefined);
+    assert.deepEqual(proposal.productEvidence, ['global-ready', 'global-review', 'global-review-failed'].includes(mode)
+      ? [{ ...source, excerpt: sourceExcerpt }] : undefined);
+  }
+});
+
+test('a later ecommerce image reuses the full product profile and original web excerpts', async (t) => {
+  configureModel(t);
+  const load = createLoader();
+  const agent = load(path.join(root, 'src/lib/agent.ts'));
+  const excerpt = 'Apple 商品页完整产品摘录'.repeat(700);
+  const source = { title: 'Apple 产品页面', url: 'https://brand.fixture.invalid/macbook-air' };
+  let routingInput;
+  t.mock.method(agent, 'routeAgentSkill', async (_text, canvasSummary, skills, _signal, continuations) => {
+    routingInput = { canvasSummary, continuations };
+    assert.ok(continuations.includes('product'));
+    return { continuation: 'product', tools: [] };
+  });
+  const productInfo = [
+    { label: '商品名称', values: ['MacBook Air'] },
+    { label: '类目', values: ['笔记本电脑'] },
+    { label: '卖点池', values: ['窄边框全面屏', '全尺寸键盘', '长续航'] },
+    { label: '服务人群', values: ['需要移动办公的用户'] },
+    { label: '使用场景', values: ['日常办公'] },
+    { label: '使用风格', values: ['清爽克制'] },
+  ];
+  t.mock.method(agent, 'getAgentGraph', async (_context, _models, _video, skill) => {
+    assert.equal(skill.id, 'ecommerce-image-set');
+    return { async *stream({ messages }) {
+      const planningContext = messages[0].content;
+      assert.match(planningContext, /MacBook Air/);
+      assert.match(planningContext, /窄边框全面屏/);
+      assert.match(planningContext, /清爽克制/);
+      assert.match(planningContext, /简洁商业摄影/);
+      assert.ok(planningContext.includes(excerpt), 'the full previously retrieved web excerpt reaches the planner');
+      assert.match(planningContext, /Apple 产品页面/);
+      const item = { slot: '场景图', direction: '展示程序员工位', title: 'MacBook Air 程序员工位场景图',
+        prompt: '以 @image4 为商品参考，在程序员工位场景中展示 MacBook Air 的窄边框全面屏与全尺寸键盘。',
+        referenceNames: ['image4'], model: 'gpt-image-2', aspectRatio: '4:3', size: '2K' };
+      yield { assistant: { messages: [{ tool_calls: [{ name: 'submit_agent_response', args: {
+        kind: 'image_set_proposal', message: null,
+        plan: { title: item.title, summary: '沿用已确认的 MacBook Air 商品资料，规划一张程序员工位场景图。',
+          productInfo: [], updatedProductFields: [], globalStyle: '自然办公场景',
+          items: [item] },
+      } }], content: '', response_metadata: { finish_reason: 'tool_calls' } }] } };
+    } };
+  });
+  const { POST } = load(path.join(root, 'src/app/api/agent/chat/route.ts'));
+  const response = await POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({
+    messages: [{ role: 'user', content: '@image4 再生成一张程序员工位场景图' }],
+    canvas: {
+      images: [{ referenceName: 'image4', fileName: 'macbook.png' }],
+      previousProductProfiles: [{
+        skillId: 'ecommerce-image-set', referenceNames: ['image4'], productInfo, globalStyle: '简洁商业摄影',
+        productSources: [source], productEvidence: [{ ...source, excerpt }],
+      }],
+    },
+  }) }));
+  assert.equal(response.status, 200);
+  const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
+  const proposal = frames.find(({ type }) => type === 'proposal')?.proposal;
+  assert.equal(frames[0].id, 'ecommerce-image-set');
+  assert.deepEqual(frames.flatMap(({ stage }) => stage ? [stage] : []), ['planning']);
+  assert.deepEqual(proposal.productInfo, productInfo);
+  assert.deepEqual(proposal.productSources, [source]);
+  assert.deepEqual(proposal.productEvidence, [{ ...source, excerpt }]);
+  assert.deepEqual(proposal.items[0].plan.referenceNames, ['image4']);
+  assert.equal(routingInput.canvasSummary.matchingProductProfiles.length, 1);
+  assert.equal(routingInput.canvasSummary.matchingProductProfiles[0].globalStyle, '简洁商业摄影');
+  assert.equal(routingInput.canvasSummary.matchingProductProfiles[0].excerpts[0].excerpt, excerpt);
+});
+
+test('pending ecommerce plan edits retain the original product information and web archive', async (t) => {
+  configureModel(t);
+  const load = createLoader();
+  const agent = load(path.join(root, 'src/lib/agent.ts'));
+  const excerpt = 'MacBook 官方规格、硬件功能与兼容性'.repeat(500);
+  const source = { title: 'Apple 官方产品页', url: 'https://brand.fixture.invalid/macbook-air' };
+  const info = [
+    { label: '商品名称', values: ['MacBook Air'] },
+    { label: '类目', values: ['笔记本电脑'] },
+    { label: '卖点池', values: ['窄边框全面屏', '全尺寸键盘', '长续航'] },
+  ];
+  t.mock.method(agent, 'routeAgentSkill', async (_text, _summary, _skills, _signal, continuations) => {
+    assert.ok(continuations.includes('proposal'));
+    return { continuation: 'proposal', tools: [] };
+  });
+  t.mock.method(agent, 'getAgentGraph', async (context) => {
+    assert.equal(context.productProfile.productEvidence[0].excerpt, excerpt);
+    return { async *stream() {
+      const item = { slot: '场景图', direction: '展示程序员工位', title: 'MacBook Air 场景图',
+        prompt: '以 @image4 展示 MacBook Air 在程序员工位中的窄边框屏幕和键盘。', referenceNames: ['image4'],
+        model: 'gpt-image-2', aspectRatio: '4:3', size: '2K' };
+      yield { assistant: { messages: [{ tool_calls: [{ name: 'submit_agent_response', args: {
+        kind: 'image_set_proposal', message: null,
+        plan: { title: 'MacBook Air 场景图', summary: '新增程序员工位场景图', productInfo: [], updatedProductFields: [],
+          globalStyle: '自然办公场景', items: [item] },
+      } }], content: '', response_metadata: { finish_reason: 'tool_calls' } }] } };
+    } };
+  });
+  const pendingProposal = { id: 'pending-product', skillId: 'ecommerce-image-set', title: 'MacBook Air 白底图',
+    summary: '白底图待确认', globalStyle: '纯白', status: 'awaiting_confirmation',
+    productInfo: info, productSources: [source], productEvidence: [{ ...source, excerpt }],
+    productReferenceKeys: ['https://storage.fixture.invalid/macbook.png'],
+    items: [{ id: 'white', slot: '白底图', direction: '展示外观',
+      plan: { title: 'MacBook Air 白底主图', summary: '白底展示', prompt: '以 @image4 展示 MacBook Air。',
+        referenceNames: ['image4'], model: 'gpt-image-2', aspectRatio: '1:1', size: '2K', count: 1 } }],
+  };
+  const { POST } = load(path.join(root, 'src/app/api/agent/chat/route.ts'));
+  const response = await POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({
+    messages: [
+      { role: 'user', content: '@image4 先做一张 MacBook Air 白底图' },
+      { role: 'assistant', content: '白底方案已整理' },
+      { role: 'user', content: '再增加一张程序员工位场景图' },
+    ],
+    canvas: { images: [{ referenceName: 'image4', fileName: 'macbook.png' }], pendingProposal },
+  }) }));
+  assert.equal(response.status, 200);
+  const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
+  const proposal = frames.find(({ type }) => type === 'proposal')?.proposal;
+  assert.equal(frames[0].continuation, 'proposal');
+  assert.deepEqual(proposal.productInfo, info);
+  assert.deepEqual(proposal.productSources, [source]);
+  assert.deepEqual(proposal.productEvidence, [{ ...source, excerpt }]);
+});
+
+test('upstream routing and planning timeouts are reported without a generation plan', async (t) => {
+  const load = createLoader();
+  const agent = load(path.join(root, 'src/lib/agent.ts'));
+  let routingFails = true;
+  t.mock.method(console, 'error', () => {});
+  t.mock.method(AbortSignal, 'timeout', () => assert.fail('the Agent must not impose a request deadline'));
+  t.mock.method(agent, 'routeAgentSkill', async (_text, _canvas, _skills, signal) => {
+    assert.equal(signal.aborted, false);
+    if (routingFails) throw Object.assign(new Error('Fixture gateway timeout'), { status: 504 });
+  });
+  t.mock.method(agent, 'getAgentGraph', async () => ({ stream: async (_input, { signal }) => {
+    assert.equal(signal.aborted, false);
+    throw new DOMException('Fixture model timeout', 'TimeoutError');
+  } }));
+  const { POST } = load(path.join(root, 'src/app/api/agent/chat/route.ts'));
+  const request = () => new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({
+    messages: [{ role: 'user', content: '生成一张日出风景图' }],
+  }) });
+
+  const routing = await POST(request());
+  assert.equal(routing.status, 504);
+  assert.match((await routing.json()).error, /技能判断超时/);
+
+  routingFails = false;
+  const planning = await POST(request());
+  assert.equal(planning.status, 200);
+  const frames = (await planning.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
+  assert.deepEqual(frames.map(({ type }) => type), ['error']);
+  assert.match(frames[0].error, /对话模型请求超时/);
 });
 
 test('compatible DeepSeek adapter still forces and validates the schema when native strict is disabled', async (t) => {
@@ -443,7 +993,7 @@ test('video planner route validates the video schema, includes model defaults, a
     const url = input instanceof Request ? input.url : String(input);
     assert.equal(url, 'https://fixture.invalid/v1/chat/completions');
     const body = JSON.parse(options?.body ?? await input.text());
-    const routeResponse = generalSkillRouteResponse(body);
+    const routeResponse = skillRouteResponse(body, 'video-generation');
     if (routeResponse) return routeResponse;
     calls.push(body);
     assert.ok(body.tools[0].function.parameters.properties.kind.enum.includes('video_workflow'));
@@ -453,6 +1003,7 @@ test('video planner route validates the video schema, includes model defaults, a
     const system = body.messages.filter((message) => message.role === 'system').map((message) => message.content).join('\n');
     assert.match(system, /人物和背景也可以仅用文字描述/);
     assert.match(system, /defaultDuration/);
+    assert.match(system, /### 时长规则/);
     const args = { kind: 'video_workflow', message: null, plan };
     const event = (delta, finish_reason) => `data: ${JSON.stringify({ id: 'fixture-video-plan', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
     return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name: 'submit_agent_response', arguments: JSON.stringify(args) } }] }, null) + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
@@ -460,23 +1011,24 @@ test('video planner route validates the video schema, includes model defaults, a
   const { POST } = createLoader()(path.join(root, 'src/app/api/agent/chat/route.ts'));
   const response = await POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({ messages: [{ role: 'user', content: '复刻 @video1 的人物动作，人物改为白衣女孩，背景为海边。' }], canvas: { images: [], videos: [{ referenceName: 'video1', fileName: 'dance.mp4', durationSeconds: 8 }] } }) }));
   const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
-  assert.deepEqual(frames.map((frame) => frame.type), ['token', 'workflow', 'done']);
-  assert.deepEqual(frames[1].plan, plan);
-  assert.equal(frames[1].videoProvider, 'xcmapi');
+  assert.deepEqual(frames.map((frame) => frame.type), ['skill', 'token', 'workflow', 'done']);
+  assert.equal(frames[0].id, 'video-generation');
+  assert.deepEqual(frames[2].plan, plan);
+  assert.equal(frames[2].videoProvider, 'xcmapi');
   assert.equal(calls.length, 1);
 });
 
-test('the selected panel specifications override prompt and model values before a workflow is released', async (t) => {
+test('panel settings override display specifications and leave count and duration to the plan', async (t) => {
   configureModel(t);
   const videoEnvironment = { VIDEO_PROVIDER: 'xcmapi', VIDEO_MODEL: 'minimax-h3', VIDEO_BASE_URL: 'https://video-fixture.invalid', VIDEO_API_KEY: 'fixture-video-key' };
   const previous = Object.fromEntries(Object.keys(videoEnvironment).map((key) => [key, process.env[key]]));
   Object.assign(process.env, videoEnvironment);
   t.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
   t.mock.method(console, 'error', () => {});
-  const imageSelection = { kind: 'image', model: 'gpt-image-2', aspectRatio: '9:16', size: '2K', count: 3 };
-  const videoSelection = { kind: 'video', model: 'minimax-h3', aspectRatio: '9:16', resolution: '768p', duration: 10 };
-  const imagePlan = { title: '海边小狗', summary: '准备图片流程并自动生成。', prompt: '海边的小狗，真实质感。', referenceNames: [], model: 'wrong-model-from-text', aspectRatio: '100:1', size: '8K', count: 100 };
-  const videoPlan = { kind: 'video', title: '海边小狗', summary: '准备视频流程并自动生成。', prompt: '小狗在海边奔跑。', referenceNames: [], model: 'wrong-model-from-text', aspectRatio: '100:1', resolution: '8K', duration: 100, useDepth: false, sourceVideoName: null };
+  const imageSelection = { kind: 'image', model: 'gpt-image-2', aspectRatio: '9:16', size: '2K' };
+  const videoSelection = { kind: 'video', model: 'minimax-h3', aspectRatio: '9:16', resolution: '768p' };
+  const imagePlan = { title: '海边小狗', summary: '准备图片流程并自动生成。', prompt: '海边的小狗，真实质感。', referenceNames: [], model: 'wrong-model-from-text', aspectRatio: '100:1', size: '8K', count: 3 };
+  const videoPlan = { kind: 'video', title: '海边小狗', summary: '准备视频流程并自动生成。', prompt: '小狗在海边奔跑。', referenceNames: [], model: 'wrong-model-from-text', aspectRatio: '100:1', resolution: '8K', duration: 8, useDepth: false, sourceVideoName: null };
   let envelope = { kind: 'image_workflow', message: null, plan: imagePlan };
   const requests = [];
   t.mock.method(global, 'fetch', async (input, options) => {
@@ -491,7 +1043,7 @@ test('the selected panel specifications override prompt and model values before 
   const load = createLoader();
   const { POST } = load(path.join(root, 'src/app/api/agent/chat/route.ts'));
   const { buildAgentImageWorkflow, buildAgentVideoWorkflow } = load(path.join(root, 'src/features/agent/workflows.ts'));
-  const post = (generation, canvas = { images: [] }) => POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({ messages: [{ role: 'user', content: '生成100张8K、100:1的图片，视频则100秒，小狗在海边。' }], canvas, generation }) }));
+  const post = (generation, canvas = { images: [] }) => POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({ messages: [{ role: 'user', content: generation?.kind === 'video' ? '生成8秒视频，小狗在海边。' : '生成3张8K、100:1的图片，小狗在海边。' }], canvas, generation }) }));
   const frames = async (response) => (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
   const imageFrames = await frames(await post(imageSelection));
   assert.deepEqual(imageFrames.map((frame) => frame.type), ['token', 'workflow', 'done']);
@@ -499,11 +1051,13 @@ test('the selected panel specifications override prompt and model values before 
   assert.deepEqual(imageFrames[1].plan, { ...imagePlan, ...imageSpecifications });
   const imageBuilt = buildAgentImageWorkflow(imageFrames[1].plan, [], [], [], 1);
   assert.equal(imageBuilt.task.status, 'ready');
-  assert.deepEqual(imageBuilt.nodes[0].data.imageConfig, { prompt: imagePlan.prompt, ...imageSpecifications });
+  assert.deepEqual(imageBuilt.nodes[0].data.imageConfig, { prompt: imagePlan.prompt, ...imageSpecifications, count: 3 });
   const imageSchema = requests.at(-1).tools[0].function.parameters;
   assert.deepEqual(imageSchema.properties.kind.enum, ['reply', 'clarification', 'image_workflow']);
-  for (const key of ['model', 'aspectRatio', 'size', 'count']) assert.deepEqual(imageSchema.properties.plan.anyOf[0].properties[key].enum, [imageSelection[key]]);
-  assert.ok(requests.at(-1).messages.some((message) => message.role === 'system' && message.content.includes('"generation":') && message.content.includes('"count":3')));
+  for (const key of ['model', 'aspectRatio', 'size']) assert.deepEqual(imageSchema.properties.plan.anyOf[0].properties[key].enum, [imageSelection[key]]);
+  assert.equal(imageSchema.properties.plan.anyOf[0].properties.count.enum, undefined);
+  assert.equal((await frames(await post({ ...imageSelection, count: 8 })))[1].plan.count, 3);
+  assert.ok(requests.at(-1).messages.some((message) => message.role === 'system' && message.content.includes('"generation":') && !message.content.includes('"count":')));
 
   envelope = { kind: 'video_workflow', message: null, plan: videoPlan };
   const videoFrames = await frames(await post(videoSelection));
@@ -512,10 +1066,14 @@ test('the selected panel specifications override prompt and model values before 
   assert.deepEqual(videoFrames[1].plan, { ...videoPlan, ...videoSpecifications });
   const videoBuilt = buildAgentVideoWorkflow(videoFrames[1].plan, [], [], [], 1);
   assert.equal(videoBuilt.task.status, 'ready');
-  assert.deepEqual(videoBuilt.nodes[0].data.videoConfig, { provider: 'xcmapi', ...videoSpecifications });
+  assert.deepEqual(videoBuilt.nodes[0].data.videoConfig, { provider: 'xcmapi', ...videoSpecifications, duration: 8 });
   const videoSchema = requests.at(-1).tools[0].function.parameters;
   assert.deepEqual(videoSchema.properties.kind.enum, ['reply', 'clarification', 'video_workflow']);
-  for (const key of ['model', 'aspectRatio', 'resolution', 'duration']) assert.deepEqual(videoSchema.properties.plan.anyOf[0].properties[key].enum, [videoSelection[key]]);
+  for (const key of ['model', 'aspectRatio', 'resolution']) assert.deepEqual(videoSchema.properties.plan.anyOf[0].properties[key].enum, [videoSelection[key]]);
+  assert.equal(videoSchema.properties.plan.anyOf[0].properties.duration.enum, undefined);
+  assert.equal((await frames(await post({ ...videoSelection, duration: 12 })))[1].plan.duration, 8);
+  envelope.plan = { ...videoPlan, duration: 100 };
+  assert.deepEqual((await frames(await post(videoSelection))).map(({ type }) => type), ['error']);
 
   envelope = { kind: 'image_workflow', message: null, plan: imagePlan };
   assert.deepEqual((await frames(await post(videoSelection))).map((frame) => frame.type), ['error'], 'output type also follows the selected tab');
@@ -523,18 +1081,24 @@ test('the selected panel specifications override prompt and model values before 
   assert.deepEqual((await frames(await post(imageSelection))).map((frame) => frame.type), ['error'], 'trusted settings never allow extra model fields');
   envelope.plan = { ...imagePlan, prompt: '@missing 小狗', referenceNames: ['missing'] };
   assert.deepEqual((await frames(await post(imageSelection))).map((frame) => frame.type), ['error'], 'references remain fully validated');
+  envelope.plan = { ...imagePlan, count: 100 };
+  assert.deepEqual((await frames(await post(imageSelection))).map(({ type }) => type), ['error']);
   const calls = requests.length;
-  for (const invalid of [{ ...imageSelection, count: 0 }, { ...imageSelection, count: 2.5 }, { ...imageSelection, size: '8K' }, { ...imageSelection, model: 'unknown' }, { ...videoSelection, duration: 100 }, { ...videoSelection, resolution: '4k' }, { ...videoSelection, model: 'unknown' }, { ...videoSelection, execute: true }, null]) {
+  for (const invalid of [{ ...imageSelection, size: '8K' }, { ...imageSelection, model: 'unknown' }, { ...videoSelection, resolution: '4k' }, { ...videoSelection, model: 'unknown' }, { ...videoSelection, execute: true }, null]) {
     assert.equal((await post(invalid)).status, 400);
   }
   assert.equal(requests.length, calls, 'invalid selections fail before calling the planner');
 });
 
-test('saved specifications retain each tab and repair options when the model changes', () => {
-  const { normalizeAgentGenerationSettings } = createLoader()(path.join(root, 'src/features/agent/generation-settings.ts'));
+test('saved specifications retain each tab and discard legacy count and duration', () => {
+  const { getAgentGenerationSelection, normalizeAgentGenerationSettings } = createLoader()(path.join(root, 'src/features/agent/generation-settings.ts'));
   const saved = { kind: 'video', image: { model: 'gpt-image-2', aspectRatio: '9:16', size: '4K', count: 3 }, video: { model: 'minimax-h3', aspectRatio: '1:1', resolution: '768p', duration: 10 } };
-  assert.deepEqual(normalizeAgentGenerationSettings(saved, ['gpt-image-2'], 'gpt-image-2', 'minimax-h3'), saved);
+  const image = { model: 'gpt-image-2', aspectRatio: '9:16', size: '4K' };
+  const video = { model: 'minimax-h3', aspectRatio: '1:1', resolution: '768p' };
+  assert.deepEqual(getAgentGenerationSelection(saved), { kind: 'video', ...video });
+  assert.deepEqual(getAgentGenerationSelection({ ...saved, kind: 'image' }), { kind: 'image', ...image });
+  assert.deepEqual(normalizeAgentGenerationSettings(saved, ['gpt-image-2'], 'gpt-image-2', 'minimax-h3'), { kind: 'video', image, video });
   const changed = normalizeAgentGenerationSettings({ ...saved, video: { ...saved.video, model: 'old', resolution: '4k', duration: 30 } }, ['gpt-image-2'], 'gpt-image-2', 'minimax-h3');
-  assert.deepEqual(changed.image, saved.image);
-  assert.deepEqual(changed.video, { model: 'minimax-h3', aspectRatio: '1:1', resolution: '768p', duration: 15 });
+  assert.deepEqual(changed.image, image);
+  assert.deepEqual(changed.video, video);
 });

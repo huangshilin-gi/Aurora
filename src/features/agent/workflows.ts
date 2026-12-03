@@ -1,84 +1,100 @@
-import type { AgentImageSetProposal, AgentImagePlan, AgentVideoPlan, AgentWorkflowTask, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
+import type { AgentImageSetProposal, AgentImagePlan, AgentVideoPlan, AgentWorkflowTask, NodeReferenceAsset, WorkflowEdge, WorkflowEdgeImageReference, WorkflowNode } from '@/lib/workflow-types';
 import { createNodeData } from '@/components/canvas/node-palette';
 import { getWorkflowBounds } from '@/lib/workflow-operations';
-import { imageWorkflowSignature } from '@/features/image-generation/workflow';
-import type { AgentImageAsset } from './images';
+import { getImageReferences, imageWorkflowSignature } from '@/features/image-generation/workflow';
+import { imageAssetKey, type AgentImageAsset } from './images';
 import { createUniqueReferenceName } from '@/features/image-generation/references';
 import { videoWorkflowSignature } from '@/features/video-generation/workflow';
+import { getWorkflowImageSource } from '@/lib/workflow-reference-assets';
 
 export const getAgentOutputNodeId = (task: AgentWorkflowTask) => task.kind === 'video' ? task.videoNodeId : task.imageNodeId;
 export const getAgentTaskNodeIds = (task: AgentWorkflowTask) => [getAgentOutputNodeId(task), ...task.materialNodeIds, ...(task.kind === 'video' && task.motionNodeId ? [task.motionNodeId] : [])];
 
+function buildAgentImageReferences(plan: AgentImagePlan, targetId: string, images: AgentImageAsset[], nodes: WorkflowNode[], edges: WorkflowEdge[], target?: WorkflowNode) {
+  const canvasNodes = new Map(nodes.map((node) => [node.id, node]));
+  const existing = target ? getImageReferences(targetId, nodes, edges.filter((edge) => edge.target !== targetId || !edge.data?.imageReferences)) : [];
+  const existingEdges = new Map(edges.filter((edge) => edge.target === targetId && edge.data?.imageReferences).map((edge) => [edge.source, edge]));
+  const linked = new Map<string, WorkflowEdgeImageReference[]>();
+  const referenceAssets: NodeReferenceAsset[] = [];
+  for (const name of plan.referenceNames) {
+    const sameName = (reference: { referenceName: string }) => reference.referenceName.toLowerCase() === name.toLowerCase();
+    const image = images.find((asset) => asset.mediaKind === 'image' && asset.canReference && sameName(asset));
+    const source = image?.canvasSource;
+    const old = target?.data.referenceAssets?.find((asset) => !asset.sourceNodeId && sameName(asset));
+    if (existing.some((reference) => reference.canReference && sameName(reference)
+      && !old && (!source || reference.nodeId === source.nodeId))) continue;
+    if (source && source.nodeId !== targetId) {
+      const current = getWorkflowImageSource(canvasNodes.get(source.nodeId), source.image);
+      if (!current || current.uploadStatus || imageAssetKey(current) !== imageAssetKey(image.media)) {
+        throw new Error(`@${name} 已变化，请重新选择素材。`);
+      }
+      const references = linked.get(source.nodeId) ?? [];
+      references.push({ referenceName: image.referenceName, source: source.image });
+      linked.set(source.nodeId, references);
+      continue;
+    }
+    if (old && !old.media.uploadStatus && (!image || imageAssetKey(old.media) === imageAssetKey(image.media))) {
+      referenceAssets.push(old);
+      continue;
+    }
+    if (!image) throw new Error(`@${name} 已失效，请重新选择素材。`);
+    referenceAssets.push({ id: `reference-${crypto.randomUUID()}`, referenceName: name, media: { ...image.media } });
+  }
+  const connections: WorkflowEdge[] = [...linked].map(([source, imageReferences]) => ({
+    id: existingEdges.get(source)?.id ?? `edge-${crypto.randomUUID()}`,
+    source, target: targetId, type: 'workflow', data: { imageReferences },
+  }));
+  return { referenceAssets, connections };
+}
+
+export function buildAgentImageRevision(plan: AgentImagePlan, target: WorkflowNode, images: AgentImageAsset[], nodes: WorkflowNode[], edges: WorkflowEdge[], version: number) {
+  const { referenceAssets, connections } = buildAgentImageReferences(plan, target.id, images, nodes, edges, target);
+  const nextEdges = [...edges.filter((edge) => edge.target !== target.id || !edge.data?.imageReferences), ...connections];
+  const updated = { ...target, data: { ...target.data, body: plan.prompt, referenceAssets, imageError: undefined,
+    imageConfig: { prompt: plan.prompt, model: plan.model, size: plan.size, aspectRatio: plan.aspectRatio, count: 1 } } };
+  const nextNodes = nodes.map((node) => node.id === target.id ? updated : node);
+  const task: AgentWorkflowTask = { id: crypto.randomUUID(), kind: 'image', revision: true, version, plan,
+    imageNodeId: target.id, materialNodeIds: [], status: 'ready', signature: imageWorkflowSignature(target.id, nextNodes, nextEdges) };
+  return { nodes: nextNodes, edges: nextEdges, target: updated, task };
+}
+
+function buildAgentImageNode(plan: AgentImagePlan, images: AgentImageAsset[], nodes: WorkflowNode[], edges: WorkflowEdge[], version: number, output: Pick<WorkflowNode, 'id' | 'position'>) {
+  const { referenceAssets, connections } = buildAgentImageReferences(plan, output.id, images, nodes, edges);
+  const node: WorkflowNode = { ...output, type: 'image',
+    data: { ...createNodeData('image'), title: plan.title, body: plan.prompt, referenceAssets,
+      imageConfig: { prompt: plan.prompt, aspectRatio: plan.aspectRatio, size: plan.size, model: plan.model, count: plan.count ?? 1 } } };
+  const task: AgentWorkflowTask = { id: crypto.randomUUID(), kind: 'image', version, plan, imageNodeId: node.id,
+    materialNodeIds: [], status: 'ready', signature: imageWorkflowSignature(node.id, [...nodes, node], [...edges, ...connections]) };
+  return { node, task, connections };
+}
+
 /** Each request creates an independent version. Original images, previous nodes and outputs stay intact. */
 export function buildAgentImageWorkflow(plan: AgentImagePlan, images: AgentImageAsset[], nodes: WorkflowNode[], edges: WorkflowEdge[], version: number) {
-  const references = plan.referenceNames.map((name) => {
-    const image = images.find((item) => item.referenceName.toLocaleLowerCase() === name.toLocaleLowerCase() && item.canReference);
-    if (!image) throw new Error(`@${name} 已失效，请重新选择素材。`);
-    return image;
-  });
   const bounds = getWorkflowBounds(nodes);
-  const left = nodes.length ? bounds.x + bounds.width + 160 : 160;
-  const top = nodes.length ? bounds.y : 120;
-  const materials: WorkflowNode[] = references.map((image, index) => ({
-    id: `material-${crypto.randomUUID()}`, type: 'material', position: { x: left, y: top + index * 310 },
-    data: { ...createNodeData('material'), title: `素材 · @${image.referenceName}`, referenceName: image.referenceName,
-      body: image.fileName, media: { ...image.media } },
-  }));
-  const output: WorkflowNode = { id: `image-${crypto.randomUUID()}`, type: 'image',
-    position: { x: references.length ? left + 500 : left, y: top + Math.max(0, references.length - 1) * 155 },
-    data: { ...createNodeData('image'), title: `V${version} · ${plan.title}`, body: plan.prompt,
-      imageConfig: { prompt: plan.prompt, aspectRatio: plan.aspectRatio, size: plan.size, model: plan.model, count: plan.count ?? 1 } } };
-  const connections: WorkflowEdge[] = materials.map((node) => ({ id: `edge-${crypto.randomUUID()}`, source: node.id, target: output.id,
-    type: 'workflow' }));
-  const newNodes = [...materials, output];
-  const task: AgentWorkflowTask = { id: crypto.randomUUID(), version, plan, imageNodeId: output.id,
-    materialNodeIds: materials.map((node) => node.id), status: 'ready',
-    signature: imageWorkflowSignature(output.id, [...nodes, ...newNodes], [...edges, ...connections]) };
-  return { nodes: newNodes, edges: connections, task };
+  const { node, task, connections } = buildAgentImageNode(plan, images, nodes, edges, version, {
+    id: `image-${crypto.randomUUID()}`,
+    position: { x: nodes.length ? bounds.x + bounds.width + 160 : 160, y: nodes.length ? bounds.y : 120 },
+  });
+  return { nodes: [node], edges: connections, task };
 }
 
 export function buildAgentImageSetWorkflows(proposal: AgentImageSetProposal, images: AgentImageAsset[], nodes: WorkflowNode[], edges: WorkflowEdge[], version: number) {
   if (proposal.status !== 'awaiting_confirmation' || proposal.items.length < 1 || proposal.items.length > 12) {
-    throw new Error('电商套图方案状态无效，无法确认生成。');
+    throw new Error('图片方案状态无效，无法确认生成。');
   }
-  const references = new Map<string, AgentImageAsset>();
-  for (const item of proposal.items) {
-    for (const name of item.plan.referenceNames) {
-      const image = images.find((candidate) => candidate.referenceName.toLocaleLowerCase() === name.toLocaleLowerCase() && candidate.canReference);
-      if (!image) throw new Error(`@${name} 已失效，请重新选择素材。`);
-      references.set(name.toLocaleLowerCase(), image);
-    }
-  }
-
   const bounds = getWorkflowBounds(nodes);
   const left = nodes.length ? bounds.x + bounds.width + 160 : 160;
   const top = nodes.length ? bounds.y : 120;
-  const tasks: AgentWorkflowTask[] = [];
-  const outputs = proposal.items.map((item, index): WorkflowNode => {
-    const column = index % 4;
-    const row = Math.floor(index / 4);
-    const output: WorkflowNode = {
+  const outputs = proposal.items.map((item, index) =>
+    buildAgentImageNode({ ...item.plan, count: 1 }, images, nodes, edges, version + index, {
       id: `image-${proposal.id}-${item.id}`,
-      type: 'image',
-      position: { x: left + column * 420, y: top + row * 520 },
-      data: { ...createNodeData('image'), title: item.plan.title, body: item.plan.prompt,
-        imageConfig: { prompt: item.plan.prompt, aspectRatio: item.plan.aspectRatio, size: item.plan.size, model: item.plan.model, count: 1 },
-        referenceAssets: item.plan.referenceNames.map((name) => {
-          const image = references.get(name.toLocaleLowerCase());
-          if (!image) throw new Error(`@${name} 已失效，请重新选择素材。`);
-          return { id: `set-${proposal.id}-${item.id}-${crypto.randomUUID()}`, referenceName: image.referenceName, media: { ...image.media } };
-        }) },
-    };
-    const task: AgentWorkflowTask = { id: crypto.randomUUID(), kind: 'image', version: version + index, plan: item.plan, imageNodeId: output.id,
-      materialNodeIds: [], status: 'ready',
-      signature: imageWorkflowSignature(output.id, [...nodes, output], edges) };
-    tasks.push(task);
-    return output;
-  });
-  return { nodes: outputs, edges: [], tasks };
+      position: { x: left + (index % 4) * 420, y: top + Math.floor(index / 4) * 520 },
+    }));
+  return { nodes: outputs.map(({ node }) => node), edges: outputs.flatMap(({ connections }) => connections), tasks: outputs.map(({ task }) => task) };
 }
 
 export function getAgentTaskStatus(task: AgentWorkflowTask, nodes: WorkflowNode[], edges: WorkflowEdge[]): AgentWorkflowTask['status'] {
+  if (task.result || task.status === 'cancelled' || (task.revision && task.status === 'failed')) return task.status;
   const node = nodes.find((item) => item.id === getAgentOutputNodeId(task));
   if (!node) return 'stale';
   if (task.kind === 'video') {
@@ -89,6 +105,7 @@ export function getAgentTaskStatus(task: AgentWorkflowTask, nodes: WorkflowNode[
     return task.status;
   }
   if (node.data.imageGenerationStatus === 'generating') return 'generating';
+  if (task.revision && task.status === 'ready') return imageWorkflowSignature(task.imageNodeId, nodes, edges) !== task.signature ? 'stale' : 'ready';
   if (node.data.imageGenerationStatus === 'succeeded' && node.data.media) return 'succeeded';
   if (node.data.imageGenerationStatus === 'failed') return 'failed';
   if (task.status === 'ready' && imageWorkflowSignature(task.imageNodeId, nodes, edges) !== task.signature) return 'stale';

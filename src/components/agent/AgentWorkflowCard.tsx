@@ -2,24 +2,21 @@ import { Check, Circle, CircleAlert, Clock3, ExternalLink, LoaderCircle } from '
 import type { AgentWorkflowTask } from '@/lib/workflow-types';
 
 const statusLabels: Record<AgentWorkflowTask['status'], string> = {
-  ready: '流程已准备', cancelled: '已取消', superseded: '已有新版本', generating: '正在生成图片',
-  succeeded: '图片生成完成', failed: '生成未完成', stale: '画布已变更',
+  ready: '流程已准备', cancelled: '已取消', superseded: '已有新版本', generating: '正在生成视频',
+  succeeded: '视频生成完成', failed: '生成未完成', stale: '画布已变更',
 };
 
-export function AgentWorkflowCard({ task, status, error, stage, resultCount, onFocus }: {
-  task: AgentWorkflowTask;
+export function AgentWorkflowCard({ task, status, error, stage, onFocus }: {
+  task: Extract<AgentWorkflowTask, { kind: 'video' }>;
   status: AgentWorkflowTask['status'];
   error?: string;
   stage?: string;
-  resultCount?: number;
   onFocus: () => void;
 }) {
   const { plan } = task;
-  const video = task.kind === 'video' ? task.plan : undefined;
-  const count = task.kind !== 'video' ? task.plan.count ?? 1 : 1;
-  const label = video ? '视频工单' : '图片工单';
-  const settings = video ? `${video.resolution} / ${video.aspectRatio} / ${video.duration}s` : `${task.kind !== 'video' ? task.plan.size : ''} / ${plan.aspectRatio} / ${count} 张`;
-  const statusLabel = status === 'generating' && video ? stage || '正在生成视频' : status === 'succeeded' && video ? '视频生成完成' : statusLabels[status];
+  const label = '视频工单';
+  const settings = `${plan.resolution} / ${plan.aspectRatio} / ${plan.duration}s`;
+  const statusLabel = (status === 'generating' ? stage : undefined) || statusLabels[status];
   return (
     <section className="w-full" aria-label={`${label} V${task.version}`}>
       <div className="flex items-center justify-between gap-2">
@@ -41,13 +38,12 @@ export function AgentWorkflowCard({ task, status, error, stage, resultCount, onF
           <span role="status">{statusLabel}</span>
         </li>
       </ol>
-      {video?.useDepth ? <p className="mt-3 text-[14px] leading-5 text-muted">自动执行顺序：深度捕捉 → 视频生成</p> : null}
+      {plan.useDepth ? <p className="mt-3 text-[14px] leading-5 text-muted">自动执行顺序：深度捕捉 → 视频生成</p> : null}
       <details className="mt-3 pt-3 text-[14px] text-secondary">
         <summary className="cursor-pointer rounded py-1 focus-visible:outline-2 focus-visible:outline-white">查看提示词与生成设置</summary>
         <p className="mt-2 whitespace-pre-wrap break-words leading-relaxed">{plan.prompt}</p>
-        <p className="mt-2 break-all text-muted">{plan.model} · {settings}{video ? ' · 1 段视频' : ''}</p>
+        <p className="mt-2 break-all text-muted">{plan.model} · {settings} · 1 段视频</p>
       </details>
-      {!video && status === 'succeeded' && resultCount !== undefined ? <p className="mt-3 text-[14px] text-muted">{resultCount === count ? `已生成 ${resultCount} 张图片，可在节点中切换查看。` : `本次返回 ${resultCount} / ${count} 张图片，已保留所有结果。`}</p> : null}
       {status === 'cancelled' || status === 'superseded' || status === 'stale' ? (
         <p className="mt-3 text-[14px] leading-relaxed text-muted">节点和参数已保留，可在画布中检查、修改后手动生成。</p>
       ) : null}

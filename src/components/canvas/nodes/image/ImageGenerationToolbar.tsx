@@ -17,7 +17,7 @@ import { ReferenceMediaPicker } from '@/components/canvas/nodes/shared/Reference
 import { useNodeReferenceUploads } from '@/features/node-references/use-node-reference-uploads';
 import { imageReferenceAccept } from '@/features/node-references/uploads';
 import type { PublicImageProviderConfig } from '@/features/image-generation/types';
-import type { ImageNodeConfig, WorkflowNode } from '@/lib/workflow-types';
+import type { ImageNodeConfig, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
 import { getImageReferences, runImageNodeGeneration, syncLinkedPrompt } from '@/features/image-generation/workflow';
 import { maxImageCount } from '@/features/image-generation/count';
 import { ImagePresetDialog } from './ImagePresetDialog';
@@ -39,23 +39,14 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
       .join('\n\n');
   });
   // 图片可直接连入生图节点，也可先连到提示词节点，再由提示词节点把素材与 @ 引用传入。
-  const referenceNodes = useStore(
-    (state) => {
-      const workflowNodes = state.nodes as WorkflowNode[];
-      const directSources = new Set(state.edges.filter((edge) => edge.target === id).map((edge) => edge.source));
-      const linkedPromptIds = new Set(workflowNodes.filter((node) => directSources.has(node.id) && node.data.kind === 'prompt').map((node) => node.id));
-      const connectedNodeIds = new Set([
-        ...directSources,
-        ...state.edges.filter((edge) => linkedPromptIds.has(edge.target)).map((edge) => edge.source),
-      ]);
-      return workflowNodes.filter((node) => node.id === id || (connectedNodeIds.has(node.id)
-        && (node.data.kind === 'material' || node.data.kind === 'image' || node.data.kind === 'draw' || node.data.kind === 'panorama')
-        && node.data.media?.kind === 'image'));
-    },
-    shallow,
-  );
-  const connectedMaterials = useMemo<PromptReferenceCandidate[]>(() => getImageReferences(id, referenceNodes,
-    referenceNodes.filter((node) => node.id !== id).map((node) => ({ id: `candidate-${node.id}`, source: node.id, target: id }))), [id, referenceNodes]);
+  const referenceEdges = useStore((state) => {
+    const incoming = state.edges.filter((edge) => edge.target === id);
+    const linkedPrompts = new Set(incoming.filter((edge) => state.nodeLookup.get(edge.source)?.data.kind === 'prompt').map((edge) => edge.source));
+    return [...incoming, ...state.edges.filter((edge) => linkedPrompts.has(edge.target))] as WorkflowEdge[];
+  }, shallow);
+  const referenceNodeIds = useMemo(() => new Set([id, ...referenceEdges.map((edge) => edge.source)]), [id, referenceEdges]);
+  const referenceNodes = useStore((state) => (state.nodes as WorkflowNode[]).filter((node) => referenceNodeIds.has(node.id)), shallow);
+  const connectedMaterials = useMemo<PromptReferenceCandidate[]>(() => getImageReferences(id, referenceNodes, referenceEdges), [id, referenceNodes, referenceEdges]);
   const uploads = useNodeReferenceUploads(id, 'image', 16);
   const referenceAssets = data.referenceAssets ?? [];
   const isUploading = referenceAssets.some((asset) => asset.media.uploadStatus === 'uploading');

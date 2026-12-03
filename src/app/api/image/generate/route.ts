@@ -163,11 +163,13 @@ export async function POST(request: Request) {
   if (!input) return Response.json({ error: '提示词、引用名称、图片文件或图像参数无效，请检查后重试。' }, { status: 400 });
   const cost = getImagePointsCost(input.model, input.count);
   if (cost === undefined) return Response.json({ error: '该图像模型暂无积分定价。' }, { status: 400 });
+  if (request.signal.aborted) return new Response(null, { status: 499 });
   const reservationError = await reserveGenerationPoints(user.id, cost);
   if (reservationError) return reservationError;
 
   try {
-    const generated = await generateImage(input);
+    request.signal.throwIfAborted();
+    const generated = (await generateImage(input)).slice(0, input.count);
     const batchId = crypto.randomUUID();
     const images = await Promise.all(generated.map(async (image, index) => {
       const extension = image.mimeType === 'image/jpeg' ? 'jpg' : image.mimeType === 'image/webp' ? 'webp' : 'png';
@@ -178,13 +180,13 @@ export async function POST(request: Request) {
       });
       return { name, mimeType: image.mimeType, url: stored.url };
     }));
-    if (images.length < input.count) {
-      await refundPoints(user.id, cost - getImagePointsCost(input.model, images.length)!);
-    }
+    const pointsSpent = getImagePointsCost(input.model, images.length)!;
+    if (pointsSpent < cost) await refundPoints(user.id, cost - pointsSpent);
     // Keep the first-result field for single-image callers such as panorama generation.
-    return Response.json({ image: images[0], images });
+    return Response.json({ image: images[0], images, pointsSpent });
   } catch (error) {
     await refundPoints(user.id, cost);
+    if (request.signal.aborted) return new Response(null, { status: 499 });
     if (error instanceof TosStorageError) return Response.json({ error: error.message }, { status: error.status });
     if (error instanceof ImageGenerationServiceError) {
       if (error.status >= 500) console.error('[image] 图像生成服务不可用', { status: error.status });

@@ -34,8 +34,9 @@ export async function runMotionNode(id: string, flow: MotionFlow, options: {
   flow.updateNodeData(id, { motionCaptureStatus: 'processing', motionCaptureError: undefined, motionCaptureProgress: 0, motionCaptureStage: '正在读取视频' });
   try {
     const capture = options.capture ?? (await import('./client')).captureMotion;
+    signal.throwIfAborted();
     const output = await capture({ media, config, signal, onProgress: (progress, stage) => {
-      if (!flow.getNodes().some((item) => item.id === id)) return;
+      if (signal.aborted || !flow.getNodes().some((item) => item.id === id)) return;
       flow.updateNodeData(id, { motionCaptureProgress: progress, motionCaptureStage: stage });
       options.onProgress?.(progress, stage);
     } });

@@ -27,6 +27,7 @@ export type VideoTask = {
   id: string;
   status: VideoTaskStatus;
   videoUrl?: string;
+  pointsSpent?: number;
   error?: string;
 };
 

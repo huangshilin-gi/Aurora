@@ -1,6 +1,15 @@
-import type { NodeReferenceAsset, WorkflowEdge, WorkflowMediaAsset, WorkflowNode } from './workflow-types';
+import type { NodeReferenceAsset, WorkflowEdge, WorkflowImageSource, WorkflowMediaAsset, WorkflowNode } from './workflow-types';
 
 const referenceMediaKinds = new Set<WorkflowMediaAsset['kind']>(['image', 'video', 'audio']);
+
+export function getWorkflowImageSource(node: WorkflowNode | undefined, source: WorkflowImageSource): WorkflowMediaAsset | undefined {
+  if (!node) return;
+  const { media, storyboardFrames, generatedImages } = node.data;
+  const image = source.kind === 'media' ? media
+    : source.kind === 'generated' ? generatedImages?.[source.index]
+      : storyboardFrames?.find(({ row, column }) => row === source.row && column === source.column)?.media;
+  return image?.kind === 'image' ? image : undefined;
+}
 
 function fallbackReferenceName(node: WorkflowNode, media: WorkflowMediaAsset): string {
   if (node.data.referenceName?.trim()) return node.data.referenceName.trim();
@@ -18,7 +27,9 @@ function createIncomingNodeIds(nodes: WorkflowNode[], edges: WorkflowEdge[]): Ma
     else incoming.set(targetId, [sourceId]);
   };
 
-  for (const edge of edges) addIncoming(edge.target, edge.source);
+  for (const edge of edges) {
+    if (!edge.data?.imageReferences) addIncoming(edge.target, edge.source);
+  }
   for (const node of nodes) {
     for (const sourceId of [node.data.drawSourceNodeId, node.data.storyboardSourceNodeId, node.data.motionCaptureSourceNodeId]) {
       if (sourceId) addIncoming(node.id, sourceId);
@@ -45,11 +56,18 @@ function getUpstreamNodeIds(nodes: WorkflowNode[], incoming: Map<string, string[
 export function syncWorkflowReferenceAssets(nodes: WorkflowNode[], edges: WorkflowEdge[]): WorkflowNode[] {
   const nodesById = new Map(nodes.map((node) => [node.id, node]));
   const incoming = createIncomingNodeIds(nodes, edges);
+  const imageEdgesByTarget = new Map<string, WorkflowEdge[]>();
+  for (const edge of edges) {
+    if (!edge.data?.imageReferences) continue;
+    const targetEdges = imageEdgesByTarget.get(edge.target) ?? [];
+    targetEdges.push(edge);
+    imageEdgesByTarget.set(edge.target, targetEdges);
+  }
   let changed = false;
 
   const nextNodes = nodes.map((node) => {
     const inherited = new Map<string, NodeReferenceAsset>();
-    const addReference = (sourceNodeId: string, referenceName: string, media: WorkflowMediaAsset, sourceAssetId?: string) => {
+    const addReference = (sourceNodeId: string, referenceName: string, media: WorkflowMediaAsset, sourceAssetId?: string, sourceEdgeId?: string) => {
       if (!referenceName || !referenceMediaKinds.has(media.kind)) return;
       const key = `${sourceNodeId}\0${referenceName.toLocaleLowerCase()}\0${media.storageUrl || media.url}`;
       if (inherited.has(key)) return;
@@ -58,6 +76,7 @@ export function syncWorkflowReferenceAssets(nodes: WorkflowNode[], edges: Workfl
         referenceName,
         media: structuredClone(media),
         sourceNodeId,
+        ...(sourceEdgeId ? { sourceEdgeId } : {}),
       });
     };
 
@@ -72,6 +91,13 @@ export function syncWorkflowReferenceAssets(nodes: WorkflowNode[], edges: Workfl
       for (const asset of source.data.referenceAssets ?? []) {
         if (!asset.sourceNodeId) addReference(source.id, asset.referenceName, asset.media, asset.id);
       }
+    }
+
+    for (const edge of imageEdgesByTarget.get(node.id) ?? []) {
+      edge.data?.imageReferences?.forEach(({ referenceName, source }) => {
+        const media = getWorkflowImageSource(nodesById.get(edge.source), source);
+        if (media) addReference(edge.source, referenceName, media, `${edge.id}-${referenceName}`, edge.id);
+      });
     }
 
     const manual = (node.data.referenceAssets ?? []).filter((asset) => !asset.sourceNodeId);

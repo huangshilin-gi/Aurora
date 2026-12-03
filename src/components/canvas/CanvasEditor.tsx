@@ -11,6 +11,7 @@ import {
   ArrowLeft, Check, ChevronDown, ChevronRight, Copy, Grid3X3, LoaderCircle, Minus, PanelLeft, Plus, Redo2, Scan, Undo2,
 } from 'lucide-react';
 import { AgentPanel } from '@/components/agent/AgentPanel';
+import agentPanelStyles from '@/components/agent/AgentPanel.module.css';
 import { CanvasAssetManager } from '@/components/canvas/CanvasAssetManager';
 import { Iconfont } from '@/components/Iconfont';
 import { AccountControls } from '@/components/workspace/AccountControls';
@@ -96,7 +97,7 @@ type MaterialPickerTarget = {
   connection?: CanvasContextMenu['pendingConnection'];
 };
 
-type CanvasEditorProps = { account: string; initialCanvas: CanvasDocument; mediaSession: CanvasMediaSession };
+type CanvasEditorProps = { account: string; initialCanvas: CanvasDocument; mediaSession: CanvasMediaSession; chatModel?: string };
 
 const normalizeCanvasNodes = (items: WorkflowNode[]) => items.map((node) => node.data.kind === 'prompt'
   ? { ...node, dragHandle: undefined, data: node.data.title === '提示词' ? { ...node.data, title: '文本' } : node.data }
@@ -106,7 +107,7 @@ function getFirstAgentWorkflowTask(messages: AgentMessage[]) {
   return messages.flatMap((message) => message.workflow ? [message.workflow] : message.workflows ?? [])[0];
 }
 
-function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEditorProps) {
+function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }: CanvasEditorProps) {
   const router = useRouter();
   const flow = useReactFlow<WorkflowNode>();
   const [viewport, setViewport] = useState<Viewport>(initialCanvas.viewport);
@@ -149,6 +150,8 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
   });
   const [activeAgentSessionId, setActiveAgentSessionId] = useState(initialAgentSession.id);
   const [agentOpen, setAgentOpen] = useState(initialCanvas.agentOpen);
+  const [agentDockedBottom, setAgentDockedBottom] = useState(false);
+  const sideAgentOpen = agentOpen && !agentDockedBottom;
   const [prompt, setPrompt] = useState(initialAgentSession.agentPrompt);
   const [messages, setMessages] = useState<AgentMessage[]>(initialAgentSession.messages);
   const agentGeneration = useAgentGenerationSettings(initialAgentSession.agentGenerationSettings);
@@ -440,6 +443,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
       const leftOverlayRect = document.querySelector<HTMLElement>('[data-canvas-overlay="left"]')?.getBoundingClientRect();
       const rightOverlayRect = document.querySelector<HTMLElement>('[data-canvas-overlay="right"]')?.getBoundingClientRect();
       const topOverlayRect = document.querySelector<HTMLElement>('[data-canvas-overlay="top"]')?.getBoundingClientRect();
+      const bottomOverlayRect = document.querySelector<HTMLElement>('[data-canvas-overlay="bottom"]')?.getBoundingClientRect();
       const overlayGutter = window.innerWidth > 760 ? 16 : 0;
       const overlayLeft = Math.max(rootRect.left + 24, (leftOverlayRect?.right ?? rootRect.left) + overlayGutter);
       const overlayRight = Math.min(rootRect.right - 24, (rightOverlayRect?.left ?? rootRect.right) - overlayGutter);
@@ -448,7 +452,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
         left: canFitPanelBetweenOverlays ? overlayLeft : rootRect.left + 24,
         right: canFitPanelBetweenOverlays ? overlayRight : rootRect.right - 24,
         top: Math.max(rootRect.top + 24, (topOverlayRect?.bottom ?? rootRect.top) + 16),
-        bottom: Math.min(rootRect.bottom - 24, (controlsRect?.top ?? rootRect.bottom - 88) - 16),
+        bottom: Math.min(rootRect.bottom - 24, (controlsRect?.height ? controlsRect.top : rootRect.bottom - 24) - 16, (bottomOverlayRect?.top ?? rootRect.bottom) - 16),
       };
       const safeWidth = safeBounds.right - safeBounds.left;
       const safeHeight = safeBounds.bottom - safeBounds.top;
@@ -690,12 +694,14 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
     const rect = canvasSectionRef.current!.getBoundingClientRect();
     const leftOverlay = document.querySelector<HTMLElement>('[data-canvas-overlay="left"]')?.getBoundingClientRect();
     const rightPanel = document.querySelector<HTMLElement>('aside[data-canvas-overlay="right"]')?.getBoundingClientRect();
+    const bottomPanel = document.querySelector<HTMLElement>('aside[data-canvas-overlay="bottom"]')?.getBoundingClientRect();
     const left = Math.max(rect.left, leftOverlay?.width ? leftOverlay.right : rect.left);
     const right = Math.min(rect.right, rightPanel?.left ?? rect.right);
+    const bottom = bottomPanel && bottomPanel.top - rect.top > 200 ? bottomPanel.top : rect.bottom;
     return { center: flow.screenToFlowPosition({
       x: right > left ? (left + right) / 2 : rect.left + rect.width / 2,
-      y: rect.top + rect.height / 2,
-    }), width: Math.max(200, right - left - 48), height: Math.max(200, rect.height - 200) };
+      y: (rect.top + bottom) / 2,
+    }), width: Math.max(200, right - left - 48), height: Math.max(200, bottom - rect.top - 200) };
   }, [flow]);
 
   const centerNewNode = useCallback((node: WorkflowNode, position?: { x: number; y: number }) => {
@@ -1264,19 +1270,20 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
     const bounds = getWorkflowBounds(items);
     const left = 140;
     const panel = document.querySelector<HTMLElement>('aside[data-canvas-overlay="right"]')?.getBoundingClientRect();
+    const bottomPanel = document.querySelector<HTMLElement>('aside[data-canvas-overlay="bottom"]')?.getBoundingClientRect();
     const right = panel ? window.innerWidth - panel.left + 20 : 80;
     const width = Math.max(200, window.innerWidth - left - right);
-    const height = Math.max(240, window.innerHeight - 200);
+    const height = bottomPanel ? Math.max(60, bottomPanel.top - 110) : Math.max(240, window.innerHeight - 200);
     const zoom = Math.min(1, width / (bounds.width + 100), height / (bounds.height + 80));
     void flow.setViewport({ x: left + (width - bounds.width * zoom) / 2 - bounds.x * zoom,
       y: 90 + (height - bounds.height * zoom) / 2 - bounds.y * zoom, zoom }, { duration: 350 });
   }, [flow]);
-  const agent = useAgentController({ flow, messages, setMessages, prompt, setPrompt, images: agentImages,
+  const agent = useAgentController({ sessionId: activeAgentSessionId, flow, messages, setMessages, prompt, setPrompt, images: agentImages,
     generation: agentGeneration.selection, generationReady: agentGeneration.ready,
     attachments: agentMaterials.attachments, isUploading: agentMaterials.isUploading, clearAttachments: agentMaterials.clear,
     saveHistory, onBeforeBuild: () => { setSelectedNodeId(null); setContextMenu(null); }, flush: autosave.flush, focusNodes: focusAgentNodes });
   const sendAgentMessage = useCallback(() => {
-    if (!prompt.trim() && !agentMaterials.attachments.length) return;
+    if (agent.isLoading || agentMaterials.isUploading || !agentGeneration.ready || (!prompt.trim() && !agentMaterials.attachments.length)) return;
     if (agentSessionDraft?.id === activeAgentSessionId) {
       setAgentSessions((current) => current.some((session) => session.id === agentSessionDraft.id)
         ? current
@@ -1284,7 +1291,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
       setAgentSessionDraft(null);
     }
     void agent.send();
-  }, [activeAgentSessionId, agent, agentMaterials.attachments.length, agentSessionDraft, prompt]);
+  }, [activeAgentSessionId, agent, agentGeneration.ready, agentMaterials.attachments.length, agentMaterials.isUploading, agentSessionDraft, prompt]);
   useEffect(() => {
     const firstTask = getFirstAgentWorkflowTask(messages);
     const sessionTitle = firstTask?.plan.title.trim();
@@ -1293,13 +1300,18 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
       ? { ...session, title: sessionTitle }
       : session));
   }, [activeAgentSessionId, messages]);
+  const focusAgentNodeIds = (ids: string[]) => {
+    const targets = flow.getNodes().filter((node) => ids.includes(node.id));
+    if (!targets.length) return;
+    const bottomPanel = document.querySelector<HTMLElement>('aside[data-canvas-overlay="bottom"]')?.getBoundingClientRect();
+    if (window.innerWidth <= 760 || (bottomPanel && bottomPanel.top < 240)) {
+      setAgentOpen(false);
+      requestAnimationFrame(() => { void flow.fitView({ nodes: targets, padding: 0.25, duration: 350 }); });
+    } else focusAgentNodes(targets);
+  };
   const focusAgentWorkflow = (id: string) => {
     const task = messages.flatMap((message) => message.workflow ? [message.workflow] : message.workflows ?? []).find((item) => item.id === id);
-    if (!task) return;
-    if (window.innerWidth <= 760) {
-      setAgentOpen(false);
-      requestAnimationFrame(() => { void flow.fitView({ nodes: flow.getNodes().filter((node) => getAgentTaskNodeIds(task).includes(node.id)), padding: 0.25, duration: 350 }); });
-    } else focusAgentNodes(flow.getNodes().filter((node) => getAgentTaskNodeIds(task).includes(node.id)));
+    if (task) focusAgentNodeIds(getAgentTaskNodeIds(task));
   };
   const saveActiveAgentSession = useCallback(() => {
     const updateSession = (session: AgentSession) => ({ ...session, messages, agentPrompt: prompt,
@@ -1311,31 +1323,38 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
       return current;
     });
   }, [activeAgentSessionId, agentGeneration.settings, agentImageAliases, agentMaterials.attachments, messages, prompt]);
-  const selectAgentSession = useCallback((sessionId: string) => {
-    if (sessionId === activeAgentSessionId) return;
-    const next = agentSessions.find((session) => session.id === sessionId);
-    if (!next) return;
-    if (agentSessionDraft?.id !== activeAgentSessionId) saveActiveAgentSession();
-    setActiveAgentSessionId(sessionId);
+  const openAgentSession = (next: AgentSession, draft = false) => {
+    setActiveAgentSessionId(next.id);
     setMessages(next.messages);
     setPrompt(next.agentPrompt);
-    setAgentSessionDraft(null);
+    setAgentSessionDraft(draft ? next : null);
     agentMaterials.replace(next.agentAttachments ?? []);
     setAgentImageAliases(next.agentImageAliases ?? {});
     if (next.agentGenerationSettings) agentGeneration.setSettings(next.agentGenerationSettings);
-    setAgentSessionDraft(null);
-  }, [activeAgentSessionId, agentGeneration, agentMaterials, agentSessionDraft, agentSessions, saveActiveAgentSession]);
-  const newAgentSession = useCallback(() => {
-    if (agentSessions.length >= 20 || (agentSessionDraft && (prompt.trim() || agentMaterials.attachments.length))) return;
+  };
+  const selectAgentSession = (sessionId: string) => {
+    if (agent.isLoading || sessionId === activeAgentSessionId) return;
+    const next = agentSessions.find((session) => session.id === sessionId);
+    if (!next) return;
     if (agentSessionDraft?.id !== activeAgentSessionId) saveActiveAgentSession();
-    const next = createAgentSession(undefined, '新会话');
-    setAgentSessionDraft(next);
-    setActiveAgentSessionId(next.id);
-    setMessages(next.messages);
-    setPrompt('');
-    agentMaterials.replace([]);
-    setAgentImageAliases({});
-  }, [activeAgentSessionId, agentMaterials, agentSessionDraft, agentSessions.length, prompt, saveActiveAgentSession]);
+    openAgentSession(next);
+  };
+  const newAgentSession = () => {
+    if (agent.isLoading || agentSessions.length >= 20 || (agentSessionDraft && (prompt.trim() || agentMaterials.attachments.length))) return;
+    if (agentSessionDraft?.id !== activeAgentSessionId) saveActiveAgentSession();
+    openAgentSession(createAgentSession(), true);
+  };
+  const deleteAgentSession = (sessionId: string) => {
+    const index = agentSessions.findIndex((session) => session.id === sessionId);
+    if (index < 0) return;
+    agent.stop(sessionId);
+    setAgentSessions((current) => current.filter((session) => session.id !== sessionId));
+    if (sessionId === activeAgentSessionId) {
+      const next = agentSessions[index + 1] ?? agentSessions[index - 1];
+      if (next) openAgentSession(next);
+      else openAgentSession(createAgentSession(), true);
+    }
+  };
 
   const miniMapColor = useCallback((node: WorkflowNode) => node.data.accent, []);
   const nodeCountLabel = useMemo(() => `节点 ${nodes.length}`, [nodes.length]);
@@ -1343,16 +1362,19 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
   const saveStatusLabel = autosave.status === 'saving' ? '保存中…'
     : autosave.status === 'error' ? '保存失败'
       : autosave.status === 'deleted' ? '画布已删除' : '已保存';
+  const hideObscuredCanvasControls = !agentOpen ? '' : agentDockedBottom
+    ? assetManagerOpen ? 'max-[2340px]:hidden' : 'max-[1700px]:hidden'
+    : 'max-[760px]:hidden';
 
   return (
-    <main className={`relative h-screen w-screen overflow-hidden bg-canvas text-ink [--canvas-edge-gap:18px] [--canvas-assets-width:640px] [--canvas-agent-width:min(400px,calc(100%_-_424px))] max-[760px]:[--canvas-edge-gap:8px] max-[760px]:[--canvas-assets-width:calc(100vw-84px)] max-[760px]:[--canvas-agent-width:min(400px,calc(100%_-_360px))] max-[600px]:[--canvas-agent-width:calc(100%_-_82px)] ${assetManagerOpen ? agentOpen ? assetManagerStyles.panelAndAgentOpen : assetManagerStyles.panelOpen : ''}`}>
+    <main className={`${agentPanelStyles.canvasLayout} relative h-screen w-screen overflow-hidden bg-canvas text-ink [--canvas-edge-gap:18px] [--canvas-assets-width:640px] max-[760px]:[--canvas-edge-gap:8px] max-[760px]:[--canvas-assets-width:calc(100vw-84px)] ${assetManagerOpen ? sideAgentOpen ? assetManagerStyles.panelAndAgentOpen : assetManagerStyles.panelOpen : ''}`}>
       <CanvasAssetManager nodes={nodes} edges={edges} currentCanvasId={initialCanvas.id} open={assetManagerOpen} onLocate={locateCanvasAsset} onCreate={createCanvasAssetAtCenter} onClose={() => setAssetManagerOpen(false)} triggerRef={assetManagerTriggerRef} />
       <ToolRail onAddNode={addNode} onUploadMaterial={() => openMaterialFilePicker()} assetManagerOpen={assetManagerOpen} hideOnNarrow={nodes.some((node) => ['motion', 'image', 'video'].includes(node.data.kind) && node.data.configOpen)} />
       <button data-canvas-navigation type="button" onClick={returnToWorkbench} disabled={leaving} aria-label="返回工作台" title="返回工作台" className="absolute left-[26px] top-6 z-20 grid size-11 place-items-center rounded-xl border border-line-strong bg-panel text-ink transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink disabled:opacity-50 max-[760px]:left-[14px] max-[760px]:top-3">
         {leaving ? <LoaderCircle size={19} className="animate-spin" aria-hidden="true" /> : <ArrowLeft size={19} aria-hidden="true" />}
       </button>
       <header data-canvas-overlay="top"
-        className={`absolute top-[18px] left-[90px] z-[35] flex h-[58px] items-center justify-between border-b border-white/[.06] pl-5 transition-[right] duration-220 ease-out motion-reduce:transition-none max-[760px]:top-2 max-[760px]:left-[72px] max-[760px]:h-[54px] max-[760px]:pl-2 ${agentOpen ? 'right-[calc(var(--canvas-agent-width)_+_var(--canvas-edge-gap)_+_16px)] max-[600px]:invisible max-[600px]:right-[var(--canvas-edge-gap)]' : 'right-[var(--canvas-edge-gap)]'}`}>
+        className={`absolute top-[var(--canvas-edge-gap)] left-[90px] z-[35] flex h-[var(--canvas-header-height)] items-center justify-between border-b border-white/[.06] pl-5 transition-[right] duration-220 ease-out motion-reduce:transition-none max-[760px]:left-[72px] max-[760px]:pl-2 ${sideAgentOpen ? 'right-[calc(var(--canvas-agent-width)_+_var(--canvas-edge-gap)_+_16px)] max-[600px]:invisible max-[600px]:right-[var(--canvas-edge-gap)]' : 'right-[var(--canvas-edge-gap)]'}`}>
         <div ref={canvasMenuRef} onKeyDown={(event) => {
           if (event.key !== 'Escape' || !canvasMenuOpen) return;
           event.stopPropagation();
@@ -1615,14 +1637,16 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession }: CanvasEdi
           ) : null}
         </div>
       ) : null}
-      <AgentPanel isOpen={agentOpen} messages={messages} prompt={prompt} isLoading={agent.isLoading} onPromptChange={setPrompt}
+      <AgentPanel isOpen={agentOpen} messages={messages} prompt={prompt} isLoading={agent.isLoading} onPromptChange={setPrompt} chatModel={chatModel}
+        dockedBottom={agentDockedBottom} onToggleDock={() => setAgentDockedBottom((bottom) => !bottom)}
         generation={agentGeneration}
         attachments={agentMaterials.attachments} isUploading={agentMaterials.isUploading} uploadError={agentMaterials.error}
         onUpload={agentMaterials.upload} onRemoveAttachment={agentMaterials.remove}
-        imageCandidates={agentImages} nodes={nodes} edges={edges} onFocusWorkflow={focusAgentWorkflow}
+        imageCandidates={agentImages} nodes={nodes} edges={edges} onFocusWorkflow={focusAgentWorkflow} onFocusNode={(id) => focusAgentNodeIds([id])}
         onSend={sendAgentMessage} onToggle={() => setAgentOpen((open) => !open)} sessions={agentSessions} draftSession={agentSessionDraft} activeSessionId={activeAgentSessionId}
-        onSelectSession={selectAgentSession} onNewSession={newAgentSession} />
-      <div data-canvas-controls role="group" className={`absolute bottom-5 ${assetManagerOpen ? 'left-[calc(var(--canvas-assets-width)_+_18px)] max-[760px]:left-[calc(var(--canvas-assets-width)_+_8px)]' : 'left-[18px] max-[760px]:left-2'} z-[25] flex h-9 items-center gap-1 rounded-xl border border-white/[.13] bg-panel/80 px-[3px] shadow-[0_12px_34px_rgba(0,0,0,0.32)] backdrop-blur-lg max-[760px]:bottom-3 max-[760px]:z-30 ${agentOpen ? 'max-[760px]:hidden' : ''}`} aria-label="画布操作">
+        onSelectSession={selectAgentSession} onNewSession={newAgentSession} onDeleteSession={deleteAgentSession}
+        onStop={() => agent.stop(activeAgentSessionId)} />
+      <div data-canvas-controls role="group" className={`absolute bottom-5 ${assetManagerOpen ? 'left-[calc(var(--canvas-assets-width)_+_18px)] max-[760px]:left-[calc(var(--canvas-assets-width)_+_8px)]' : 'left-[18px] max-[760px]:left-2'} z-[25] flex h-9 items-center gap-1 rounded-xl border border-white/[.13] bg-panel/80 px-[3px] shadow-[0_12px_34px_rgba(0,0,0,0.32)] backdrop-blur-lg max-[760px]:bottom-3 max-[760px]:z-30 ${hideObscuredCanvasControls}`} aria-label="画布操作">
         <button type="button" className={canvasControlButtonClasses} onClick={() => flow.zoomOut()} aria-label="缩小画布" title="缩小画布"><Minus size={14} aria-hidden="true" /></button>
         <span className="min-w-11 text-center font-mono text-xs tabular-nums text-[#f0f1f2]" aria-label={`缩放比例 ${Math.round(viewport.zoom * 100)}%`}>{Math.round(viewport.zoom * 100)}%</span>
         <button type="button" className={canvasControlButtonClasses} onClick={() => flow.zoomIn()} aria-label="放大画布" title="放大画布"><Plus size={14} aria-hidden="true" /></button>

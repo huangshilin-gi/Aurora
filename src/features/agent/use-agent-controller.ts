@@ -2,11 +2,11 @@
 
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { ReactFlowInstance } from '@xyflow/react';
-import type { AgentAttachment, AgentImageSetProposal, AgentPlan, AgentMessage, AgentWorkflowTask, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
+import type { AgentAttachment, AgentExecutionStep, AgentImageSetProposal, AgentPlan, AgentMessage, AgentResultSummary, AgentWorkflowTask, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
 import { extractMentionedReferenceNames } from '@/features/image-generation/references';
-import { getImageNodeConfig } from '@/features/image-generation/workflow';
-import { buildAgentImageSetWorkflows, buildAgentImageWorkflow, buildAgentVideoWorkflow, getAgentOutputNodeId, getAgentTaskStatus } from './workflows';
-import type { AgentImageAsset } from './images';
+import { getImageNodeConfig, imageWorkflowSignature } from '@/features/image-generation/workflow';
+import { buildAgentImageRevision, buildAgentImageSetWorkflows, buildAgentImageWorkflow, buildAgentVideoWorkflow, getAgentOutputNodeId, getAgentTaskStatus } from './workflows';
+import { collectAgentProductProfiles, imageAssetKey, type AgentImageAsset } from './images';
 import { parseImagePlan, type AgentPlanningContext } from './plans';
 import { isVideoPlan, parseVideoPlan } from './video-plans';
 import { getVideoNodeConfig } from '@/features/video-generation/workflow';
@@ -14,10 +14,17 @@ import { runAgentWorkflow } from './video-execution';
 import type { AgentGenerationSelection } from './generation-settings';
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+const stoppedByUser = new DOMException('已停止执行。', 'AbortError');
 
-export function useAgentController({ flow, messages, setMessages, prompt, setPrompt, images, attachments, isUploading,
+function isCancelledReply(message: AgentMessage | undefined) {
+  return message?.role === 'assistant' && (message.skillCallout?.status === 'cancelled'
+    || message.executionSteps?.some(({ status }) => status === 'cancelled'));
+}
+
+export function useAgentController({ sessionId, flow, messages, setMessages, prompt, setPrompt, images, attachments, isUploading,
   clearAttachments, saveHistory, onBeforeBuild, flush, focusNodes, generation, generationReady,
 }: {
+  sessionId: string;
   flow: ReactFlowInstance<WorkflowNode, WorkflowEdge>;
   messages: AgentMessage[];
   setMessages: Dispatch<SetStateAction<AgentMessage[]>>;
@@ -35,14 +42,41 @@ export function useAgentController({ flow, messages, setMessages, prompt, setPro
   focusNodes: (nodes: WorkflowNode[]) => void;
 }) {
   const [isLoading, setLoading] = useState(false);
-  const sending = useRef(false);
-  const requestController = useRef<AbortController | null>(null);
-  const operations = useRef(new Set<AbortController>());
+  const activeRun = useRef<{ sessionId: string; assistantId: string; controller: AbortController } | null>(null);
   const currentImages = useRef(images);
   useEffect(() => { currentImages.current = images; }, [images]);
-  useEffect(() => () => { requestController.current?.abort(); operations.current.forEach((controller) => controller.abort()); }, []);
+  useEffect(() => () => { activeRun.current?.controller.abort(); }, []);
 
-  const updateTask = (id: string, update: Partial<Pick<AgentWorkflowTask, 'status' | 'error'>>) => setMessages((items) => items.map((message) => {
+  const updateExecution = (assistantId: string, status: AgentExecutionStep['status'], nextStep?: AgentExecutionStep['id']) => {
+    setMessages((items) => items.map((message) => {
+      if (message.id !== assistantId) return message;
+      const currentSteps = message.executionSteps ?? [];
+      if (nextStep && currentSteps.at(-1)?.id === nextStep) return message;
+      const steps = currentSteps.map((step) => step.status === 'running' ? { ...step, status } : step);
+      if (nextStep) steps.push({ id: nextStep, status: 'running' });
+      return { ...message, executionSteps: steps };
+    }));
+  };
+
+  const stop = (targetSessionId: string) => {
+    const run = activeRun.current;
+    if (!run || run.sessionId !== targetSessionId) return;
+    run.controller.abort(stoppedByUser);
+    activeRun.current = null;
+    setLoading(false);
+    const stopTask = (task: AgentWorkflowTask): AgentWorkflowTask => task.status === 'ready' || task.status === 'generating'
+      ? { ...task, status: 'cancelled' }
+      : task;
+    setMessages((items) => items.map((message) => message.id === run.assistantId ? {
+      ...message,
+      ...(message.skillCallout?.status === 'running' ? { skillCallout: { ...message.skillCallout, status: 'cancelled' } } : {}),
+      ...(message.workflow ? { workflow: stopTask(message.workflow) } : {}),
+      ...(message.workflows ? { workflows: message.workflows.map(stopTask) } : {}),
+      executionSteps: message.executionSteps?.map((step) => step.status === 'running' ? { ...step, status: 'cancelled' } : step),
+    } : message));
+  };
+
+  const updateTask = (id: string, update: Partial<Pick<AgentWorkflowTask, 'status' | 'error' | 'result'>>) => setMessages((items) => items.map((message) => {
     if (message.workflow?.id === id) return { ...message, workflow: { ...message.workflow, ...update } };
     if (message.workflows?.some((task) => task.id === id)) {
       return { ...message, workflows: message.workflows.map((task) => task.id === id ? { ...task, ...update } : task) };
@@ -50,21 +84,52 @@ export function useAgentController({ flow, messages, setMessages, prompt, setPro
     return message;
   }));
 
-  const executeWorkflow = async (task: AgentWorkflowTask) => {
-    const operation = new AbortController();
-    operations.current.add(operation);
+  const executeWorkflow = async (assistantId: string, task: AgentWorkflowTask, signal: AbortSignal) => {
     try {
-      await runAgentWorkflow(task, flow, {
-        signal: operation.signal,
+      signal.throwIfAborted();
+      const result = await runAgentWorkflow(task, flow, {
+        signal,
         flush,
+        onStage: (stage) => updateExecution(assistantId, 'complete', stage),
+        wasStopped: () => signal.reason === stoppedByUser,
       });
-      if (!operation.signal.aborted) updateTask(task.id, { status: 'succeeded', error: undefined });
+      if (!result?.outputs.length) throw new Error('生成流程未返回可用的结果。');
+      if (!signal.aborted) updateTask(task.id, { status: 'succeeded', error: undefined, result });
+      return { result };
     } catch (cause) {
-      if (!operation.signal.aborted) {
-        updateTask(task.id, { status: 'failed', error: cause instanceof Error ? cause.message : '生成失败，请到画布检查。' });
-      }
-    } finally {
-      operations.current.delete(operation);
+      const error = cause instanceof Error ? cause.message : '生成失败，请到画布检查。';
+      if (!signal.aborted) updateTask(task.id, { status: 'failed', error });
+      return { error };
+    }
+  };
+
+  const finishWorkflows = async (assistantId: string, tasks: AgentWorkflowTask[], signal: AbortSignal, skillId?: string) => {
+    if (signal.aborted) return;
+    const jobs = await Promise.all(tasks.map(async (task) => {
+      const { result, error } = await executeWorkflow(assistantId, task, signal);
+      return {
+        kind: task.kind ?? 'image',
+        title: task.plan.title,
+        direction: task.plan.summary,
+        expected: task.kind === 'video' ? 1 : task.plan.count ?? 1,
+        outputs: result?.outputs.map(({ title }) => ({ title })) ?? [],
+        error,
+      };
+    }));
+    if (signal.aborted) return;
+    updateExecution(assistantId, jobs.every(({ error }) => error) ? 'failed' : 'complete', 'summary');
+    try {
+      const response = await fetch('/api/agent/results', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobs, skillId, revision: Boolean(tasks[0]?.revision) }),
+        signal });
+      if (!response.ok) throw new Error('结果汇总失败。');
+      const { summary } = await response.json() as { summary?: AgentResultSummary };
+      if (signal.aborted) return;
+      if (!summary) throw new Error('结果汇总为空。');
+      setMessages((items) => items.map((message) => message.id === assistantId ? { ...message, resultSummary: summary } : message));
+      updateExecution(assistantId, 'complete');
+    } catch {
+      if (!signal.aborted) updateExecution(assistantId, 'failed');
     }
   };
 
@@ -73,9 +138,12 @@ export function useAgentController({ flow, messages, setMessages, prompt, setPro
     proposalMessageId: string,
     assistantId: string,
     assistantText: string,
+    signal: AbortSignal,
     callout?: AgentMessage['skillCallout'],
   ) => {
+    updateExecution(assistantId, 'complete', 'canvas');
     await nextFrame();
+    signal.throwIfAborted();
     const currentNodes = flow.getNodes();
     const currentEdges = flow.getEdges();
     const version = messages.reduce((count, message) => count + (message.workflows?.length ?? Number(Boolean(message.workflow))), 0) + 1;
@@ -83,7 +151,7 @@ export function useAgentController({ flow, messages, setMessages, prompt, setPro
     saveHistory();
     onBeforeBuild();
     flow.setNodes([...currentNodes.map((node) => ({ ...node, selected: false, data: { ...node.data, configOpen: false } })), ...built.nodes]);
-    flow.setEdges([...currentEdges, ...built.edges]);
+    if (built.edges.length) flow.setEdges([...currentEdges, ...built.edges]);
     setMessages((items) => items.map((message) => {
       if (message.id === proposalMessageId && message.imageSetProposal?.id === proposal.id) {
         return { ...message, imageSetProposal: { ...message.imageSetProposal, status: 'confirmed' } };
@@ -96,26 +164,28 @@ export function useAgentController({ flow, messages, setMessages, prompt, setPro
         && getAgentTaskStatus(task, currentNodes, currentEdges) === 'ready' ? { ...task, status: 'superseded' } : task) };
       return message;
     }));
-    requestAnimationFrame(() => focusNodes(built.nodes));
+    requestAnimationFrame(() => { if (!signal.aborted) focusNodes(built.nodes); });
     await nextFrame();
-    await Promise.all(built.tasks.map((task) => executeWorkflow(task)));
+    await finishWorkflows(assistantId, built.tasks, signal, callout?.id);
   };
 
   const send = async () => {
     const text = prompt.trim() || (attachments.length ? '请根据这些素材帮我准备一个生成流程。' : '');
-    if (!text || sending.current || isUploading || !generationReady) return;
-    sending.current = true;
-    setLoading(true);
+    if (!text || activeRun.current || isUploading || !generationReady) return;
     const assistantId = crypto.randomUUID();
     const controller = new AbortController();
-    requestController.current = controller;
+    activeRun.current = { sessionId, assistantId, controller };
+    setLoading(true);
     const user: AgentMessage = { id: crypto.randomUUID(), role: 'user', text, ...(attachments.length ? { attachments } : {}) };
-    const history = [...messages.filter((message) => message.text.trim()).slice(-39), user];
-    setMessages((items) => [...items, user, { id: assistantId, role: 'assistant', text: '' }]);
+    const conversation = messages.filter((message, index) => !isCancelledReply(message)
+      && !(message.role === 'user' && isCancelledReply(messages[index + 1])));
+    const history = [...conversation.filter((message) => message.text.trim()).slice(-39), user];
+    setMessages((items) => [...items, user, { id: assistantId, role: 'assistant', text: '', executionSteps: [{ id: 'routing', status: 'running' }] }]);
     setPrompt('');
     clearAttachments();
     let assistantText = '';
     let plan: AgentPlan | null = null;
+    let revisionId: string | undefined;
     let proposal: AgentImageSetProposal | null = null;
     let pendingProposalMessageId: string | undefined;
     let confirmedProposal: AgentImageSetProposal | undefined;
@@ -129,7 +199,7 @@ export function useAgentController({ flow, messages, setMessages, prompt, setPro
     };
     try {
       const available = images.filter((image) => image.canReference);
-      const previousTask = [...messages].reverse().map((message) => message.workflow ?? message.workflows?.at(-1)).find((task) => task !== undefined);
+      const previousTask = [...conversation].reverse().map((message) => message.workflow ?? message.workflows?.at(-1)).find((task) => task !== undefined);
       const previousNode = previousTask ? flow.getNodes().find((node) => node.id === getAgentOutputNodeId(previousTask)) : undefined;
       let previousPlan = previousTask?.plan;
       if (previousTask && previousNode) {
@@ -158,12 +228,39 @@ export function useAgentController({ flow, messages, setMessages, prompt, setPro
       }));
       const canvas: AgentPlanningContext = { images: metadata('image'), videos: metadata('video'), audios: metadata('audio'),
         textNodes, visualAssets, previousPlan, generation };
+      const previousProductProfiles = collectAgentProductProfiles(conversation, available);
+      if (previousProductProfiles.length) canvas.previousProductProfiles = previousProductProfiles;
+      const liveNodes = flow.getNodes();
+      const liveEdges = flow.getEdges();
+      const nodesById = new Map(liveNodes.map((node) => [node.id, node]));
+      const revisionSignatures = new Map<string, string>();
+      const aliasesByUrl = new Map(available.map((asset) => [imageAssetKey(asset.media), asset.referenceName]));
+      const targets: NonNullable<AgentPlanningContext['imageRevisionTargets']> = [];
+      for (const message of [...messages].reverse()) {
+        const latest = targets.length === 0;
+        for (const task of message.workflows ?? (message.workflow ? [message.workflow] : [])) {
+          if (task.kind === 'video') continue;
+          for (const id of new Set(task.result?.outputs.map(({ nodeId }) => nodeId) ?? [task.imageNodeId])) {
+            const node = nodesById.get(id);
+            if (targets.length >= 40 || revisionSignatures.has(id) || node?.data.imageGenerationStatus !== 'succeeded' || !node.data.media) continue;
+            const config = getImageNodeConfig(node, liveNodes, liveEdges);
+            const target = parseImagePlan({ ...task.plan, ...config, count: 1, title: node.data.title.slice(0, 100),
+              referenceNames: extractMentionedReferenceNames(config.prompt) }, canvas, [config.model]);
+            if (!target) continue;
+            targets.push({ id, label: node.data.title.slice(0, 150), plan: target,
+              referenceName: aliasesByUrl.get(imageAssetKey(node.data.media)) ?? null, skillId: message.skillCallout?.id, latest });
+            revisionSignatures.set(id, imageWorkflowSignature(id, liveNodes, liveEdges));
+          }
+        }
+      }
+      if (targets.length) canvas.imageRevisionTargets = targets;
       if (available.length > 500) throw new Error('当前素材数量超过 500 个，请拆分画布后再编排。');
       const required = extractMentionedReferenceNames(text);
       if (required.some((name) => !available.some((image) => image.referenceName.toLocaleLowerCase() === name.toLocaleLowerCase()))) {
         throw new Error('有 @ 素材不可用，请重新选择当前画布中的有效素材。');
       }
-      const pendingProposalMessage = [...messages].reverse().find((message) => message.imageSetProposal?.status === 'awaiting_confirmation');
+      const lastWork = [...conversation].reverse().find((message) => message.imageSetProposal || message.workflow || message.workflows?.length);
+      const pendingProposalMessage = lastWork?.imageSetProposal?.status === 'awaiting_confirmation' ? lastWork : undefined;
       const pendingProposal = pendingProposalMessage?.imageSetProposal;
       pendingProposalMessageId = pendingProposalMessage?.id;
       if (pendingProposal) canvas.pendingProposal = pendingProposal;
@@ -174,50 +271,67 @@ export function useAgentController({ flow, messages, setMessages, prompt, setPro
         throw new Error(payload?.error || '对话请求失败，请稍后重试。');
       }
       if (!response.body) throw new Error('浏览器无法读取流式回复。');
+      controller.signal.throwIfAborted();
+      if (response.headers.get('X-Agent-Stage') === 'planning') updateExecution(assistantId, 'complete', 'planning');
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
       const consume = (frame: string) => {
+        controller.signal.throwIfAborted();
         const lines = frame.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim());
         if (!lines.length) return;
-        const event = JSON.parse(lines.join('\n')) as { type?: string; token?: string; error?: string; plan?: AgentPlan; proposal?: AgentImageSetProposal; proposalId?: string; id?: string; name?: string; videoProvider?: string };
+        const event = JSON.parse(lines.join('\n')) as { type?: string; token?: string; error?: string; plan?: AgentPlan; targetId?: string; proposal?: AgentImageSetProposal; proposalId?: string; id?: string; name?: string; videoProvider?: string; stage?: NonNullable<AgentMessage['skillCallout']>['stage']; continuation?: 'revision' | 'proposal'; visionFailed?: boolean; researchFailed?: boolean };
         if (event.type === 'skill' && typeof event.id === 'string' && typeof event.name === 'string') {
-          skillCallout = { id: event.id, name: event.name, status: 'running' };
+          skillCallout = { id: event.id, name: event.name, status: 'running', stage: event.stage, reused: Boolean(event.continuation) };
+          updateExecution(assistantId, 'complete', event.continuation ?? event.stage ?? 'planning');
           updateAssistant(assistantText, undefined, undefined, skillCallout);
         }
-        if (event.type === 'token' && typeof event.token === 'string') updateAssistant(assistantText + event.token);
+        if (event.type === 'progress' && event.continuation) updateExecution(assistantId, 'complete', event.continuation);
+        if (event.type === 'progress' && (event.stage === 'vision' || event.stage === 'planning') && skillCallout?.status === 'running') {
+          skillCallout = { ...skillCallout, stage: event.stage };
+          updateExecution(assistantId, event.visionFailed || event.researchFailed ? 'failed' : 'complete', event.stage);
+          updateAssistant(assistantText, undefined, undefined, skillCallout);
+        }
+        if (event.type === 'token' && typeof event.token === 'string') {
+          updateAssistant(assistantText + event.token);
+        }
         if (event.type === 'proposal' && event.proposal) {
           proposal = event.proposal;
-          updateAssistant(assistantText || event.proposal.summary, undefined, event.proposal);
         }
         if (event.type === 'image_set_confirmation') {
           if (!pendingProposal || !pendingProposalMessageId || event.proposalId !== pendingProposal.id) {
-            throw new Error('没有找到对应的待确认套图方案，未开始生成。');
+            throw new Error('没有找到对应的待确认图片方案，未开始生成。');
           }
           confirmedProposal = pendingProposal;
-          updateAssistant('已确认方案，现在开始生成。', undefined, undefined, skillCallout);
+          updateAssistant('已确认方案。', undefined, undefined, skillCallout);
         }
         if (event.type === 'error') throw new Error(event.error || '流程规划失败，未修改画布。');
         if (event.type === 'workflow') {
           if (plan) throw new Error('收到重复的流程方案，未修改画布。');
+          const target = canvas.imageRevisionTargets?.find(({ id }) => id === event.targetId);
+          if (event.targetId && (!target || !event.plan || isVideoPlan(event.plan))) throw new Error('要修改的图片节点已不可用。');
+          revisionId = target?.id;
           // The server enforces its model allowlist; the client also checks aliases, options and structure.
           plan = event.plan && isVideoPlan(event.plan)
             ? parseVideoPlan(event.plan, canvas, event.plan.model, required)
-            : parseImagePlan(event.plan, canvas, typeof event.plan?.model === 'string' ? [event.plan.model] : [], required);
+            : parseImagePlan(event.plan, canvas, typeof event.plan?.model === 'string' ? [event.plan.model] : [],
+              required.filter((name) => name.toLowerCase() !== target?.referenceName?.toLowerCase()));
           if (typeof event.videoProvider === 'string') videoProvider = event.videoProvider;
           if (!plan) throw new Error('流程中的素材引用或参数无效，未修改画布。');
-          const specifications = generation.kind === 'image' ? ['model', 'aspectRatio', 'size', 'count'] as const : ['model', 'aspectRatio', 'resolution', 'duration'] as const;
-          if ((isVideoPlan(plan) ? 'video' : 'image') !== generation.kind || specifications.some((key) =>
+          const specifications = generation.kind === 'image' ? ['model', 'aspectRatio', 'size'] as const : ['model', 'aspectRatio', 'resolution'] as const;
+          if (target) {
+            if (isVideoPlan(plan) || plan.count !== 1 || plan.model !== target.plan.model
+              || plan.aspectRatio !== target.plan.aspectRatio || plan.size !== target.plan.size) throw new Error('续改规格与原图片节点不一致。');
+          } else if ((isVideoPlan(plan) ? 'video' : 'image') !== generation.kind || specifications.some((key) =>
             (plan as unknown as Record<string, unknown>)[key] !== (generation as unknown as Record<string, unknown>)[key])) {
             throw new Error('流程规格与本轮选择不一致，请重新发送。');
           }
         }
         if (event.type === 'done') {
           completed = true;
-          if (skillCallout) {
-            skillCallout = { ...skillCallout, status: 'complete' };
-            updateAssistant(assistantText, undefined, undefined, skillCallout);
-          }
+          updateExecution(assistantId, 'complete');
+          if (skillCallout) skillCallout = { ...skillCallout, status: 'complete' };
+          if (!plan || isVideoPlan(plan)) updateAssistant(assistantText, undefined, undefined, skillCallout);
         }
       };
       try {
@@ -226,39 +340,62 @@ export function useAgentController({ flow, messages, setMessages, prompt, setPro
           buffer += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
           let boundary = buffer.indexOf('\n\n');
           while (boundary >= 0) { consume(buffer.slice(0, boundary)); buffer = buffer.slice(boundary + 2); boundary = buffer.indexOf('\n\n'); }
+          if (completed) break;
           if (done) { if (buffer.trim()) consume(buffer); break; }
         }
       } finally { await reader.cancel().catch(() => {}); }
       if (!completed) throw new Error('回复连接已中断，未修改画布。请重新发送。');
       if (controller.signal.aborted) return;
       if (proposal) {
+        const received = proposal as AgentImageSetProposal;
+        const names = new Set(received.items.flatMap(({ plan }) => plan.referenceNames.map((name) => name.toLowerCase())));
+        const keys = available.filter(({ referenceName }) => names.has(referenceName.toLowerCase())).map(({ media }) => imageAssetKey(media));
+        const saved = keys.length && keys.length === names.size ? { ...received, productReferenceKeys: keys } : received;
+        updateAssistant(assistantText || saved.summary, undefined, saved, skillCallout);
         if (pendingProposalMessageId) setMessages((items) => items.map((message) => message.id === pendingProposalMessageId
           && message.imageSetProposal?.status === 'awaiting_confirmation'
           ? { ...message, imageSetProposal: { ...message.imageSetProposal, status: 'replaced' } } : message));
         return;
       }
       if (confirmedProposal && pendingProposalMessageId) {
-        await executeImageSetProposal(confirmedProposal, pendingProposalMessageId, assistantId, assistantText, skillCallout);
+        await executeImageSetProposal(confirmedProposal, pendingProposalMessageId, assistantId, assistantText, controller.signal, skillCallout);
         return;
       }
       if (plan) {
         const preparedPlan = plan as AgentPlan;
-        updateAssistant(assistantText || preparedPlan.summary);
-        // Show the explanation before the new nodes appear. This never starts image generation.
+        assistantText ||= preparedPlan.summary;
+        if (isVideoPlan(preparedPlan)) updateAssistant(assistantText);
+        updateExecution(assistantId, 'complete', 'canvas');
         await nextFrame();
         if (controller.signal.aborted) return;
         const currentNodes = flow.getNodes();
         const currentEdges = flow.getEdges();
         const version = messages.reduce((count, message) => count + (message.workflows?.length ?? Number(Boolean(message.workflow))), 0) + 1;
+        if (revisionId && !isVideoPlan(preparedPlan)) {
+          const target = currentNodes.find((node) => node.id === revisionId);
+          if (!target || target.data.imageGenerationStatus !== 'succeeded'
+            || imageWorkflowSignature(target.id, currentNodes, currentEdges) !== revisionSignatures.get(target.id)) {
+            throw new Error('图片节点或参考素材已变化，请重新发送修改需求。');
+          }
+          const revised = buildAgentImageRevision(preparedPlan, target, currentImages.current, currentNodes, currentEdges, version);
+          saveHistory();
+          flow.setNodes(revised.nodes);
+          flow.setEdges(revised.edges);
+          updateAssistant(assistantText, revised.task, undefined, skillCallout);
+          requestAnimationFrame(() => { if (!controller.signal.aborted) focusNodes([revised.target]); });
+          await nextFrame();
+          if (!controller.signal.aborted) await finishWorkflows(assistantId, [revised.task], controller.signal, skillCallout?.id);
+          return;
+        }
         const built = isVideoPlan(preparedPlan)
           ? buildAgentVideoWorkflow(preparedPlan, currentImages.current, currentNodes, currentEdges, version, videoProvider)
           : buildAgentImageWorkflow(preparedPlan, currentImages.current.filter((asset) => asset.mediaKind === 'image'), currentNodes, currentEdges, version);
         saveHistory();
         onBeforeBuild();
         flow.setNodes([...currentNodes.map((node) => ({ ...node, selected: false, data: { ...node.data, configOpen: false } })), ...built.nodes]);
-        flow.setEdges([...currentEdges, ...built.edges]);
+        if (built.edges.length) flow.setEdges([...currentEdges, ...built.edges]);
         setMessages((items) => items.map((message) => {
-          if (message.id === assistantId) return { ...message, text: assistantText, workflow: built.task };
+          if (message.id === assistantId) return { ...message, text: assistantText, workflow: built.task, skillCallout };
           if (message.workflow?.status === 'ready' && getAgentTaskStatus(message.workflow, currentNodes, currentEdges) === 'ready') {
             return { ...message, workflow: { ...message.workflow, status: 'superseded' } };
           }
@@ -266,22 +403,24 @@ export function useAgentController({ flow, messages, setMessages, prompt, setPro
             && getAgentTaskStatus(task, currentNodes, currentEdges) === 'ready' ? { ...task, status: 'superseded' } : task) };
           return message;
         }));
-        requestAnimationFrame(() => focusNodes(built.nodes));
-        void nextFrame().then(() => {
-          if (!controller.signal.aborted) void executeWorkflow(built.task);
-        });
+        requestAnimationFrame(() => { if (!controller.signal.aborted) focusNodes(built.nodes); });
+        await nextFrame();
+        if (!controller.signal.aborted) await finishWorkflows(assistantId, [built.task], controller.signal, skillCallout?.id);
       } else if (!assistantText) updateAssistant('模型没有返回方案，请重新描述你的需求。');
     } catch (cause) {
       if (!controller.signal.aborted) {
+        updateExecution(assistantId, 'failed');
         if (skillCallout) skillCallout = { ...skillCallout, status: 'failed' };
-        updateAssistant(`${assistantText ? `${assistantText}\n\n` : ''}${cause instanceof Error ? cause.message : '对话失败，请重试。'}`, undefined, undefined, skillCallout);
+        const error = cause instanceof Error ? cause.message : '对话失败，请重试。';
+        updateAssistant(`${assistantText ? `${assistantText}\n\n` : ''}${error}`, undefined, undefined, skillCallout);
       }
     } finally {
-      if (requestController.current === controller) requestController.current = null;
-      sending.current = false;
-      setLoading(false);
+      if (activeRun.current?.controller === controller) {
+        activeRun.current = null;
+        setLoading(false);
+      }
     }
   };
 
-  return { isLoading, send };
+  return { isLoading, send, stop };
 }

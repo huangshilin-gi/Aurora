@@ -192,6 +192,8 @@ export function duplicateWorkflowSelection(
   const originals = nodes.filter((node) => selectedIds.has(node.id));
   if (!originals.length) return { nodes: [], edges: [] };
   const idMap = new Map(originals.map((node) => [node.id, `${node.data.kind}-${crypto.randomUUID()}`]));
+  const internalEdges = edges.filter((edge) => idMap.has(edge.source) && idMap.has(edge.target));
+  const edgeIds = new Map(internalEdges.map((edge) => [edge.id, `edge-${crypto.randomUUID()}`]));
   const usedNames = nodes.flatMap((node) => [getReferenceName(node), ...(node.data.storyboardFrames ?? []).map((frame) => frame.referenceName),
     ...(node.data.referenceAssets ?? []).map((asset) => asset.referenceName)]).filter(Boolean);
   const renamesByNode = new Map<string, Map<string, string>>();
@@ -210,9 +212,12 @@ export function duplicateWorkflowSelection(
       ...frame, id: `frame-${crypto.randomUUID()}`, referenceName: rename(frame.referenceName),
     }));
     data.referenceAssets = data.referenceAssets?.map((asset) => {
-      const { sourceNodeId, ...referenceAsset } = asset;
+      const { sourceNodeId, sourceEdgeId, ...referenceAsset } = asset;
+      const copiedSource = sourceNodeId && idMap.get(sourceNodeId);
+      const copiedEdge = sourceEdgeId && edgeIds.get(sourceEdgeId);
       return { ...referenceAsset, id: `reference-${crypto.randomUUID()}`,
-        ...(sourceNodeId && idMap.has(sourceNodeId) ? { sourceNodeId: idMap.get(sourceNodeId)! } : {}),
+        ...(copiedSource && (!sourceEdgeId || copiedEdge) ? { sourceNodeId: copiedSource } : {}),
+        ...(copiedEdge ? { sourceEdgeId: copiedEdge } : {}),
         referenceName: rename(asset.referenceName), media: { ...asset.media, ...(asset.media.uploadStatus === 'uploading'
           ? { uploadStatus: 'failed' as const, uploadError: '上传尚未完成，请移除后重新上传。' } : {}) } };
     });
@@ -272,8 +277,15 @@ export function duplicateWorkflowSelection(
       position: { x: node.position.x + offset.x, y: node.position.y + offset.y },
     };
   });
-  const copiedEdges = edges.filter((edge) => idMap.has(edge.source) && idMap.has(edge.target)).map((edge) => ({
-    ...structuredClone(edge), id: `edge-${crypto.randomUUID()}`, source: idMap.get(edge.source)!, target: idMap.get(edge.target)!, selected: false,
-  }));
+  const copiedEdges = internalEdges.map((edge) => {
+    const copy = { ...structuredClone(edge), id: edgeIds.get(edge.id)!, source: idMap.get(edge.source)!, target: idMap.get(edge.target)!, selected: false };
+    if (copy.data?.imageReferences) {
+      const renames = renamesByNode.get(edge.target);
+      copy.data.imageReferences = copy.data.imageReferences.map((reference) => ({
+        ...reference, referenceName: renames?.get(reference.referenceName.toLocaleLowerCase()) ?? reference.referenceName,
+      }));
+    }
+    return copy;
+  });
   return { nodes: copies, edges: copiedEdges };
 }

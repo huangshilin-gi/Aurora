@@ -1,4 +1,4 @@
-import type { ImageNodeConfig, WorkflowEdge, WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
+import type { AgentGenerationResult, ImageNodeConfig, WorkflowEdge, WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
 import { defaultImageNodeConfig } from '@/components/canvas/node-palette';
 import { getWorkflowMediaUrl } from '@/lib/media-url';
 import { createUniqueReferenceName, extractMentionedReferenceNames, getSupportedImageMimeType, referenceNamePattern } from './references';
@@ -8,6 +8,7 @@ import { getFixedImagePresetAspectRatio, getImagePresetLabel, getPresetReference
 import { distributeImageBatchResults } from './batch-results';
 import { resizeWorkflowGroup } from '@/lib/workflow-groups';
 import { fetchWithPointsUpdate } from '@/features/points/balance';
+import { getWorkflowImageSource } from '@/lib/workflow-reference-assets';
 
 export type ImageReferenceCandidate = {
   nodeId: string;
@@ -43,20 +44,36 @@ export function getImageNodeConfig(node: WorkflowNode, nodes: WorkflowNode[], ed
 }
 
 export function getImageReferences(id: string, nodes: WorkflowNode[], edges: WorkflowEdge[]): ImageReferenceCandidate[] {
-  const direct = new Set(edges.filter((edge) => edge.target === id).map((edge) => edge.source));
+  const incoming = edges.filter((edge) => edge.target === id);
+  const direct = new Set(incoming.filter((edge) => !edge.data?.imageReferences).map((edge) => edge.source));
   const prompts = new Set(nodes.filter((node) => direct.has(node.id) && node.data.kind === 'prompt').map((node) => node.id));
   const sources = new Set([...direct, ...edges.filter((edge) => prompts.has(edge.target)).map((edge) => edge.source)]);
   const uploaded = getUploadedReferenceNodes(id, nodes, sources);
-  return [...nodes.filter((node) => sources.has(node.id)), ...uploaded].flatMap((node) => {
+  const imageCandidate = (nodeId: string, referenceName: string, media: WorkflowMediaAsset): ImageReferenceCandidate => {
+    const mimeType = getSupportedImageMimeType(media.mimeType, media.name);
+    return { nodeId, referenceName, fileName: media.name, mediaKind: 'image',
+      mimeType: mimeType ?? media.mimeType, url: getWorkflowMediaUrl(media), storageUrl: media.storageUrl,
+      canReference: Boolean(mimeType && referenceNamePattern.test(referenceName) && !media.uploadStatus) };
+  };
+  const candidates = [...nodes.filter((node) => sources.has(node.id)), ...uploaded].flatMap((node) => {
     const media = node.data.media;
     if (media?.kind !== 'image') return [];
     const referenceName = node.data.referenceName?.trim()
       || (node.data.kind === 'image' || node.data.kind === 'panorama' ? `图像-${node.id.replace(/[^\p{L}\p{N}_-]+/gu, '-').slice(-24)}` : '');
-    const mimeType = getSupportedImageMimeType(media.mimeType, media.name);
-    return [{ nodeId: node.id, referenceName, fileName: media.name, mediaKind: 'image' as const,
-      mimeType: mimeType ?? media.mimeType, url: getWorkflowMediaUrl(media), storageUrl: media.storageUrl,
-      canReference: Boolean(mimeType && referenceNamePattern.test(referenceName) && media.uploadStatus !== 'uploading' && media.uploadStatus !== 'failed') }];
+    return [imageCandidate(node.id, referenceName, media)];
   });
+  for (const edge of incoming) {
+    if (!edge.data?.imageReferences) continue;
+    const node = nodes.find(({ id: sourceId }) => sourceId === edge.source);
+    for (const { referenceName, source } of edge.data.imageReferences) {
+      const media = getWorkflowImageSource(node, source);
+      if (media && !candidates.some((ref) => ref.nodeId === edge.source && ref.referenceName.toLowerCase() === referenceName.toLowerCase()
+        && (ref.storageUrl ?? ref.url) === (media.storageUrl ?? media.url))) {
+        candidates.push(imageCandidate(`${edge.id}-${referenceName}`, referenceName, media));
+      }
+    }
+  }
+  return candidates;
 }
 
 export function selectImageReferences(prompt: string, candidates: ImageReferenceCandidate[]): ImageReferenceCandidate[] {
@@ -124,7 +141,10 @@ export function prepareMissingImageNodes(id: string, flow: ImageGenerationFlow):
 export async function runImageNodeGeneration(id: string, flow: ImageGenerationFlow, options: {
   config?: ImageNodeConfig;
   beforeSubmit?: () => Promise<void>;
+  onResult?: (result: AgentGenerationResult) => void;
+  signal?: AbortSignal;
 } = {}): Promise<WorkflowMediaAsset[]> {
+  options.signal?.throwIfAborted();
   const node = flow.getNodes().find((item) => item.id === id && item.data.kind === 'image');
   if (!node) throw new Error('生图节点已被移除。');
   if (activeGenerations.has(id) || node.data.imageGenerationStatus === 'generating') throw new Error('该节点正在生成，请勿重复提交。');
@@ -139,7 +159,7 @@ export async function runImageNodeGeneration(id: string, flow: ImageGenerationFl
   const imagePresetId = node.data.imagePresetId;
   const generationPrompt = usesPromptSkill
     ? getPresetReferencePrompt(config.prompt, imagePresetId)
-    : withUploadedReferenceMentions(config.prompt, node.data.referenceAssets);
+    : withUploadedReferenceMentions(config.prompt, node.data.referenceAssets?.filter((asset) => !asset.sourceEdgeId));
   if (usesPromptSkill && extractMentionedReferenceNames(generationPrompt).length === 0) {
     throw new Error(`${getImagePresetLabel(imagePresetId)}预设需要至少选择一张参考素材，请输入 @ 选择素材。`);
   }
@@ -147,8 +167,10 @@ export async function runImageNodeGeneration(id: string, flow: ImageGenerationFl
   const references = selectImageReferences(generationPrompt, getImageReferences(id, flow.getNodes(), flow.getEdges()));
   activeGenerations.add(id);
   flow.updateNodeData(id, { imageConfig: config, imageGenerationStatus: 'generating', imageError: undefined });
+  const stop = () => flow.updateNodeData(id, { imageGenerationStatus: node.data.imageGenerationStatus, imageError: node.data.imageError });
+  options.signal?.addEventListener('abort', stop, { once: true });
   try {
-    const providerResponse = await fetch('/api/image/config', { cache: 'no-store' });
+    const providerResponse = await fetch('/api/image/config', { cache: 'no-store', signal: options.signal });
     if (!providerResponse.ok) throw new Error('无法读取图像服务配置，请稍后重试。');
     const provider = await providerResponse.json() as { supported: boolean; apiKeyConfigured: boolean; models: Array<{ value: string }> };
     if (!provider.supported || !provider.apiKeyConfigured) throw new Error('图片服务尚未配置，请检查图片 API 设置。');
@@ -163,7 +185,7 @@ export async function runImageNodeGeneration(id: string, flow: ImageGenerationFl
     form.set('referenceNames', JSON.stringify(references.map((ref) => ref.referenceName)));
     const uploads = await Promise.all(references.map(async (ref) => {
       if (ref.storageUrl) return { ref, remoteUrl: ref.storageUrl };
-      const response = await fetch(ref.url);
+      const response = await fetch(ref.url, { signal: options.signal });
       if (!response.ok) throw new Error(`无法读取引用图片：${ref.fileName}`);
       const blob = new Blob([await response.blob()], { type: ref.mimeType });
       if (blob.size > 20 * 1024 * 1024) throw new Error('单张引用图片不能超过 20 MB。');
@@ -173,9 +195,11 @@ export async function runImageNodeGeneration(id: string, flow: ImageGenerationFl
     form.set('referenceUrls', JSON.stringify(uploads.map((upload) => upload.remoteUrl ?? null)));
     uploads.forEach((upload) => { if (upload.blob) form.append('images', upload.blob, upload.ref.fileName); });
     await options.beforeSubmit?.();
-    const response = await fetchWithPointsUpdate('/api/image/generate', { method: 'POST', body: form });
+    options.signal?.throwIfAborted();
+    const response = await fetchWithPointsUpdate('/api/image/generate', { method: 'POST', body: form, signal: options.signal });
     type ImageResult = { name: string; mimeType: string; url: string };
-    const result = await response.json() as { image?: ImageResult; images?: ImageResult[]; error?: string };
+    const result = await response.json() as { image?: ImageResult; images?: ImageResult[]; error?: string; pointsSpent?: number };
+    options.signal?.throwIfAborted();
     const returned = result.images ?? (result.image ? [result.image] : []);
     if (!response.ok || !returned.length || returned.some((image) => !image.url)) throw new Error(result.error || '图像生成失败，请稍后重试。');
     const generatedImages: WorkflowMediaAsset[] = returned.map((image) => ({ ...image, storageUrl: image.url, kind: 'image' }));
@@ -194,7 +218,12 @@ export async function runImageNodeGeneration(id: string, flow: ImageGenerationFl
         referenceName: currentNode?.data.referenceName,
         generatedAt,
       });
-      if (batch && placeImageBatch(flow, batch)) return generatedImages;
+      if (batch && placeImageBatch(flow, batch)) {
+        const outputs = [batch.firstNode, ...batch.addedNodes].flatMap((output) => output.data.media
+          ? [{ nodeId: output.id, title: output.data.title, media: output.data.media }] : []);
+        options.onResult?.({ outputs, pointsSpent: result.pointsSpent });
+        return generatedImages;
+      }
     }
     const existingNames = currentNodes.flatMap((item) => [item.id !== id ? item.data.referenceName ?? '' : '',
       ...(item.data.referenceAssets ?? []).map((asset) => asset.referenceName),
@@ -202,12 +231,15 @@ export async function runImageNodeGeneration(id: string, flow: ImageGenerationFl
     flow.updateNodeData(id, { body: config.prompt, imageConfig: config, media, generatedImages,
       generationId: crypto.randomUUID(), generatedAt,
       referenceName: node.data.referenceName || createUniqueReferenceName('生成图', existingNames), imageGenerationStatus: 'succeeded', imageError: undefined });
+    options.onResult?.({ outputs: generatedImages.map((asset) => ({ nodeId: id, title: currentNode?.data.title ?? node.data.title, media: asset })),
+      pointsSpent: result.pointsSpent });
     return generatedImages;
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : '图像生成失败，请稍后重试。';
-    flow.updateNodeData(id, { imageGenerationStatus: 'failed', imageError: message });
+    if (!options.signal?.aborted) flow.updateNodeData(id, { imageGenerationStatus: 'failed', imageError: message });
     throw cause;
   } finally {
+    options.signal?.removeEventListener('abort', stop);
     activeGenerations.delete(id);
   }
 }

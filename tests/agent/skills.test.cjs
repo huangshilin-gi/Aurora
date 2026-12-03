@@ -20,20 +20,26 @@ function createLoader() {
   };
 }
 
-test('the Agent registry loads routable ecommerce skills from Markdown frontmatter', async () => {
+test('the Agent registry loads creative and ecommerce skills from Markdown frontmatter', async () => {
   const { loadAgentSkills } = createLoader()(path.join(root, 'src/features/agent/skill-registry.ts'));
   const skills = await loadAgentSkills();
-  assert.deepEqual(skills.map((skill) => skill.id), ['ecommerce-image-set', 'ecommerce-single-image']);
-  assert.deepEqual(skills.map((skill) => skill.name), ['电商套图设计', '电商单图设计']);
+  const creative = skills.find((skill) => skill.id === 'creative-design');
   const imageSet = skills.find((skill) => skill.id === 'ecommerce-image-set');
-  const singleImage = skills.find((skill) => skill.id === 'ecommerce-single-image');
+  assert.equal(creative.name, '创意设计');
+  assert.equal(creative.executor, 'image-workflow');
+  assert.deepEqual(creative.requires, []);
+  assert.deepEqual(creative.tools.map((tool) => tool.id), ['visual-analysis']);
+  assert.match(creative.body, /^## 生成结果总结$/m);
+  assert.equal(imageSet.name, '电商素材设计');
   assert.equal(imageSet.executor, 'image-set-workflow');
+  assert.equal(imageSet.supportsImageRevision, true);
   assert.deepEqual(imageSet.requires, ['product-image']);
-  assert.deepEqual(imageSet.tools.map((tool) => tool.id), ['visual-analysis']);
-  assert.match(imageSet.tools[0].invocationTiming, /没有描述商品可见特征/u);
-  assert.equal(singleImage.executor, 'image-workflow');
-  assert.deepEqual(singleImage.requires, ['product-image']);
-  assert.deepEqual(singleImage.tools.map((tool) => tool.id), ['visual-analysis']);
+  assert.deepEqual(imageSet.tools.map((tool) => tool.id), ['web-search', 'visual-analysis']);
+  assert.match(imageSet.tools[0].invocationTiming, /已有足够且明确的同款商品文案时直接使用文案/u);
+  assert.equal(imageSet.webSearchFallback, 'visual-analysis');
+  assert.equal(imageSet.maxImageSetItems, 8);
+  assert.deepEqual(imageSet.reusableProductFields, ['商品名称', '类目', '卖点池', '服务人群', '使用场景', '使用风格']);
+  assert.ok(!skills.some(({ id }) => id === 'ecommerce-single-image'));
 
   for (const skill of skills) {
     const source = readFileSync(path.join(root, `src/features/agent/skills/${skill.id}.md`), 'utf8');
@@ -47,8 +53,32 @@ test('the Agent registry loads routable ecommerce skills from Markdown frontmatt
   }
 });
 
-test('visual analysis assets are exposed only when the selected skill declares the tool and the router selects it', async () => {
-  const { loadAgentSkills, selectSkillVisualAnalysisAssets } = createLoader()(path.join(root, 'src/features/agent/skill-registry.ts'));
+test('a skill can revise a single known image using its original options, independently of composer settings', async () => {
+  const load = createLoader();
+  const { loadAgentSkills } = load(path.join(root, 'src/features/agent/skill-registry.ts'));
+  const { parseAgentResponse } = load(path.join(root, 'src/features/agent/responses.ts'));
+  const skill = (await loadAgentSkills()).find(({ id }) => id === 'ecommerce-image-set');
+  const model = 'gpt-image-2';
+  const plan = { title: '生活场景图', summary: '桌上耳机', prompt: '@product 的原木桌场景', referenceNames: ['product'], model, size: '2K', aspectRatio: '1:1', count: 1 };
+  const target = { id: 'target', label: plan.title, referenceName: 'generated1', plan };
+  const context = {
+    images: ['product', 'generated1'].map((referenceName) => ({ referenceName, fileName: referenceName + '.png' })),
+    imageRevisionTargets: [target],
+    generation: { kind: 'image', model, size: '4K', aspectRatio: '16:9', count: 8 },
+  };
+  const submit = { kind: 'image_revision', message: null, plan: { targetId: 'target', prompt: '将 @product 挂在电脑屏幕上，保留原木桌。', referenceNames: ['product'], summary: '修改生活场景图' } };
+  const result = parseAgentResponse(submit, context, [model], ['generated1'], '', skill);
+  assert.equal(result.targetId, 'target');
+  assert.equal(result.plan.count, 1);
+  assert.equal(result.plan.size, '2K');
+  assert.equal(result.plan.aspectRatio, '1:1');
+  assert.deepEqual(result.plan.referenceNames, ['product']);
+  assert.equal(parseAgentResponse({ ...submit, plan: { ...submit.plan, targetId: 'unlisted' } }, context, [model], [], '', skill), null);
+  assert.equal(parseAgentResponse(submit, context, [model], [], '', { ...skill, supportsImageRevision: false }), null);
+});
+
+test('reference images are exposed only for tools both declared by the skill and selected by the router', async () => {
+  const { loadAgentSkills, selectSkillReferenceImages } = createLoader()(path.join(root, 'src/features/agent/skill-registry.ts'));
   const skills = await loadAgentSkills();
   const imageSet = skills.find((skill) => skill.id === 'ecommerce-image-set');
   const assets = [
@@ -56,17 +86,19 @@ test('visual analysis assets are exposed only when the selected skill declares t
     { referenceName: 'image2', fileName: 'scene.png', mimeType: 'image/png', url: 'https://assets.example/2.png', selected: true },
   ];
   const canvas = { images: assets.map(({ referenceName, fileName }) => ({ referenceName, fileName })), visualAssets: assets };
-  assert.deepEqual(selectSkillVisualAnalysisAssets(undefined, ['visual-analysis'], canvas, []), []);
-  assert.deepEqual(selectSkillVisualAnalysisAssets({ ...imageSet, tools: [] }, ['visual-analysis'], canvas, []), []);
-  assert.deepEqual(selectSkillVisualAnalysisAssets(imageSet, [], canvas, []), []);
-  assert.deepEqual(selectSkillVisualAnalysisAssets(imageSet, { id: 'visual-analysis' }, canvas, []), []);
-  assert.deepEqual(selectSkillVisualAnalysisAssets(imageSet, ['visual-analysis'], canvas, []), [assets[1]]);
-  assert.deepEqual(selectSkillVisualAnalysisAssets(imageSet, ['visual-analysis'], canvas, ['image1']), [assets[0]]);
+  assert.deepEqual(selectSkillReferenceImages(undefined, ['visual-analysis'], canvas, []), []);
+  assert.deepEqual(selectSkillReferenceImages({ ...imageSet, tools: [] }, ['visual-analysis'], canvas, []), []);
+  assert.deepEqual(selectSkillReferenceImages(imageSet, [], canvas, []), []);
+  assert.deepEqual(selectSkillReferenceImages(imageSet, { id: 'visual-analysis' }, canvas, []), []);
+  assert.deepEqual(selectSkillReferenceImages(imageSet, ['visual-analysis'], canvas, []), [assets[1]]);
+  assert.deepEqual(selectSkillReferenceImages(imageSet, ['web-search'], canvas, ['image1']), [assets[0]]);
 });
 
-test('suite proposals are schema-validated, force the selected image settings, and wait for confirmation', () => {
-  const { createAgentResponseSchema, parseAgentResponse } = createLoader()(path.join(root, 'src/features/agent/responses.ts'));
-  const skill = { id: 'ecommerce-image-set', executor: 'image-set-workflow' };
+test('ecommerce proposals enforce the skill limit, use the selected image settings, and wait for confirmation', async () => {
+  const load = createLoader();
+  const { createAgentResponseSchema, parseAgentResponse } = load(path.join(root, 'src/features/agent/responses.ts'));
+  const { loadAgentSkills } = load(path.join(root, 'src/features/agent/skill-registry.ts'));
+  const skill = (await loadAgentSkills()).find(({ id }) => id === 'ecommerce-image-set');
   const context = { images: [{ referenceName: 'image1', fileName: '耳机.png' }], generation: {
     kind: 'image', model: 'gpt-image-2', aspectRatio: '1:1', size: '2K', count: 3,
   } };
@@ -95,19 +127,25 @@ test('suite proposals are schema-validated, force the selected image settings, a
   const defaultSchema = createAgentResponseSchema(defaultContext, ['gpt-image-2'], '', skill);
   const defaultProposal = defaultSchema.properties.plan.anyOf.find((entry) => entry.properties?.items);
   assert.equal(defaultProposal.properties.items.minItems, 1);
-  assert.equal(defaultProposal.properties.items.maxItems, 12);
+  assert.equal(defaultProposal.properties.items.maxItems, 8);
   const productInfoSchema = defaultProposal.properties.productInfo;
   assert.equal(productInfoSchema.type, 'array');
   assert.deepEqual(productInfoSchema.items.required, ['label', 'values']);
   assert.equal(productInfoSchema.items.properties.product, undefined);
-  const skillText = readFileSync(path.join(root, 'src/features/agent/skills/ecommerce-image-set.md'), 'utf8');
-  assert.match(skillText, /默认 8 张/u);
+  assert.match(skill.body, /默认 8 张/u);
   const parsed = parseAgentResponse(proposal, context, ['gpt-image-2'], [], '', skill);
   assert.equal(parsed.kind, 'image_set_proposal');
   assert.equal(parsed.plan.status, 'awaiting_confirmation');
   assert.equal(parsed.plan.items.length, 2);
   assert.ok(parsed.plan.items.every((item) => item.plan.count === 1 && item.plan.aspectRatio === '1:1' && item.plan.size === '2K'));
   assert.notEqual(parsed.plan.items[0].id, parsed.plan.items[1].id);
+  for (const count of [1, 5, 8, 9]) {
+    const sizedProposal = { ...proposal, plan: { ...proposal.plan,
+      items: Array.from({ length: count }, () => proposal.plan.items[1]) } };
+    const sizedResult = parseAgentResponse(sizedProposal, context, ['gpt-image-2'], ['image1'], '', skill);
+    if (count === 9) assert.equal(sizedResult, null);
+    else assert.equal(sizedResult.plan.items.length, count);
+  }
   const customFields = structuredClone(proposal);
   customFields.plan.productInfo = [
     { label: '品牌调性', values: ['克制、轻盈'] },

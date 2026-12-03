@@ -16,11 +16,13 @@ function load(file) {
   cache.set(file, module.exports);
   return module.exports;
 }
-const { collectAgentImages, imageAssetKey } = load(path.join(root, 'src/features/agent/images.ts'));
+const { collectAgentImages, collectAgentProductProfiles, imageAssetKey } = load(path.join(root, 'src/features/agent/images.ts'));
 const { parseImagePlan, parsePlanningContext } = load(path.join(root, 'src/features/agent/plans.ts'));
-const { buildAgentImageSetWorkflows, buildAgentImageWorkflow, getAgentTaskStatus } = load(path.join(root, 'src/features/agent/workflows.ts'));
+const { parseProductEvidence } = load(path.join(root, 'src/lib/web-sources.ts'));
+const { buildAgentImageRevision, buildAgentImageSetWorkflows, buildAgentImageWorkflow, getAgentTaskStatus } = load(path.join(root, 'src/features/agent/workflows.ts'));
 const { syncWorkflowReferenceAssets } = load(path.join(root, 'src/lib/workflow-reference-assets.ts'));
-const { imageWorkflowSignature, runImageNodeGeneration, getImageNodeConfig, prepareMissingImageNodes } = load(path.join(root, 'src/features/image-generation/workflow.ts'));
+const { imageWorkflowSignature, runImageNodeGeneration, getImageNodeConfig, getImageReferences, prepareMissingImageNodes } = load(path.join(root, 'src/features/image-generation/workflow.ts'));
+const { duplicateWorkflowSelection } = load(path.join(root, 'src/lib/workflow-operations.ts'));
 const { runAgentWorkflow } = load(path.join(root, 'src/features/agent/video-execution.ts'));
 
 const media = (name) => ({ kind: 'image', name: `${name}.png`, mimeType: 'image/png', url: `https://assets.example/${name}.png`, storageUrl: `https://assets.example/${name}.png` });
@@ -60,6 +62,11 @@ test('confirming an ecommerce set builds one independently prompted image node p
   assert.ok(built.tasks.every((task) => task.status === 'ready' && task.kind === 'image'));
   const synced = load(path.join(root, 'src/lib/workflow-reference-assets.ts')).syncWorkflowReferenceAssets(built.nodes, built.edges);
   assert.ok(built.tasks.every((task) => imageWorkflowSignature(task.imageNodeId, synced, built.edges) === task.signature));
+  const product = { id: 'existing-product', type: 'material', position: { x: 0, y: 0 },
+    data: { kind: 'material', title: '商品', referenceName: 'image1', body: '', accent: '', media: media('product') } };
+  const connected = buildAgentImageSetWorkflows(proposal, collectAgentImages([product], [], []), [product], [], 1);
+  assert.deepEqual(connected.edges.map(({ source, target }) => [source, target]), connected.nodes.map(({ id }) => [product.id, id]));
+  assert.ok(connected.nodes.every((node) => !node.data.referenceAssets.length));
 });
 
 test('catalogue includes old uploads, drafts, canvas results and frames; aliases survive reload and deletion', () => {
@@ -68,10 +75,59 @@ test('catalogue includes old uploads, drafts, canvas results and frames; aliases
   const all = collectAgentImages([node], history, [attachment('draft'), attachment('old')]);
   assert.equal(all.length, 4);
   assert.deepEqual(new Set(all.map((asset) => asset.fileName)), new Set(['result.png', 'frame.png', 'old.png', 'draft.png']));
+  assert.deepEqual(all.filter(({ menuGroup }) => menuGroup === 'direct').map(({ fileName }) => fileName), ['old.png', 'draft.png']);
+  assert.deepEqual(all.filter(({ menuGroup }) => menuGroup === 'category').map(({ fileName }) => fileName), ['result.png', 'frame.png']);
   const aliases = Object.fromEntries(all.map((asset) => [imageAssetKey(asset.media), asset.referenceName]));
   const next = collectAgentImages([], history, [attachment('new')], aliases);
   assert.equal(next.find((asset) => asset.fileName === 'old.png').referenceName, aliases[media('old').url]);
   assert.ok(!Object.values(aliases).includes(next.find((asset) => asset.fileName === 'new.png').referenceName));
+});
+
+test('product evidence remains complete and reusable for the exact source product', () => {
+  const product = attachment('macbook');
+  const referenceName = collectAgentImages([], [], [product])[0].referenceName;
+  const key = imageAssetKey(product);
+  const excerpt = '官方商品页资料'.repeat(1800);
+  const proposal = {
+    id: 'research-plan',
+    skillId: 'ecommerce-image-set',
+    title: 'MacBook Air 白底图',
+    summary: '白底图方案',
+    productInfo: [
+      { label: '商品名称', values: ['MacBook Air'] },
+      { label: '类目', values: ['笔记本电脑'] },
+      { label: '卖点池', values: ['窄边框全面屏', '全尺寸键盘', '长续航'] },
+    ],
+    productSources: [{ title: 'Apple 产品页面', url: 'https://www.apple.com/macbook-air/' }],
+    productEvidence: [{ title: 'Apple 产品页面', url: 'https://www.apple.com/macbook-air/', excerpt }],
+    productReferenceKeys: [key],
+    globalStyle: '简洁', status: 'confirmed',
+    items: [{ id: 'main', slot: '白底图', direction: '展示外观',
+      plan: { ...plan, title: 'MacBook Air 白底图', referenceNames: [referenceName] } }],
+  };
+  const conversations = [
+    { role: 'assistant', text: '第一次已经确认商品资料', imageSetProposal: proposal },
+    { role: 'assistant', text: '后来新增的图位', imageSetProposal: {
+      ...proposal, id: 'later-plan', productReferenceKeys: undefined, productEvidence: undefined,
+      productSources: undefined, productInfo: [{ label: '商品名称', values: ['MacBook Air'] }],
+    } },
+  ];
+  const profiles = collectAgentProductProfiles(conversations, collectAgentImages([], [], [product]));
+  assert.equal(profiles.length, 1);
+  assert.deepEqual(profiles[0].referenceNames, [referenceName]);
+  assert.deepEqual(profiles[0].productInfo, proposal.productInfo);
+  assert.equal(profiles[0].globalStyle, proposal.globalStyle);
+  assert.equal(profiles[0].productEvidence[0].excerpt, excerpt);
+  assert.equal(parseProductEvidence([{ ...proposal.productEvidence[0], excerpt: '再次出现的来源摘录' }])[0].excerpt, '再次出现的来源摘录');
+  const repeated = parseProductEvidence([
+    { ...proposal.productEvidence[0], excerpt: '前半段' },
+    { ...proposal.productEvidence[0], excerpt: '后半段' },
+  ]);
+  assert.equal(repeated[0].excerpt, '前半段\n后半段');
+
+  const anotherProduct = attachment('camera');
+  const otherProfile = collectAgentProductProfiles([proposal], collectAgentImages([], [], [anotherProduct]));
+  assert.deepEqual(otherProfile, [], 'a profile cannot cross to a different product image');
 });
 
 test('renamed material and layer aliases replace cached names and follow undo without renaming other gallery images', () => {
@@ -132,13 +188,16 @@ test('plans reject fabricated references, omitted explicit mentions, invalid siz
   assert.deepEqual(parsePlanningContext({ ...context(), previousPlan: plan }, [plan.model]).previousPlan, plan);
 });
 
-test('canvas setup creates two material nodes and one configured image node without generating; new versions preserve old results', (t) => {
+test('canvas setup stores both references in one image node without creating links; new versions preserve old results', (t) => {
   const request = t.mock.method(global, 'fetch', async () => { throw new Error('unexpected paid call'); });
   const first = build();
-  assert.equal(first.nodes.length, 3);
-  assert.equal(first.edges.length, 2);
+  assert.equal(first.nodes.length, 1);
+  assert.equal(first.edges.length, 0);
+  assert.deepEqual(first.task.materialNodeIds, []);
   assert.equal(first.task.status, 'ready');
   const output = first.nodes.find((node) => node.id === first.task.imageNodeId);
+  assert.deepEqual(output.data.referenceAssets.map(({ referenceName, media }) => [referenceName, media.url]), images().map(({ referenceName, media }) => [referenceName, media.url]));
+  assert.ok(output.data.referenceAssets.every((asset) => asset.sourceNodeId === undefined));
   assert.deepEqual(output.data.imageConfig, { prompt: plan.prompt, size: '2K', aspectRatio: '1:1', model: plan.model, count: 1 });
   first.nodes[first.nodes.length - 1].data.media = media('first-result');
   first.nodes[first.nodes.length - 1].data.imageGenerationStatus = 'succeeded';
@@ -151,12 +210,66 @@ test('canvas setup creates two material nodes and one configured image node with
   assert.equal(request.mock.callCount(), 0);
 });
 
-test('automatic upstream reference snapshots do not invalidate an Agent image workflow signature', () => {
+test('automatic reference snapshots preserve direct Agent references and do not invalidate the signature', () => {
   const built = build();
   const syncedNodes = syncWorkflowReferenceAssets(built.nodes, built.edges);
   const output = syncedNodes.find((node) => node.id === built.task.imageNodeId);
-  assert.ok(output.data.referenceAssets.every((asset) => asset.sourceNodeId));
+  assert.equal(output.data.referenceAssets.length, 2);
+  assert.ok(output.data.referenceAssets.every((asset) => asset.sourceNodeId === undefined));
   assert.equal(imageWorkflowSignature(output.id, syncedNodes, built.edges), built.task.signature);
+});
+
+test('Agent generation uses the original canvas node for a connected reference and an embedded copy for a chat upload', async (t) => {
+  const background = { id: 'existing', type: 'image', position: { x: 0, y: 0 },
+    data: { kind: 'image', title: '既有背景', referenceName: '生成图-3', body: '', accent: '', media: media('background') } };
+  const assets = collectAgentImages([background], [], [attachment('dog')], {
+    [imageAssetKey(background.data.media)]: 'image1', [media('dog').storageUrl]: 'dog',
+  });
+  const mixedPlan = { ...plan, prompt: '以 @image1 为背景，加入 @dog。', referenceNames: ['image1', 'dog'] };
+  const built = buildAgentImageWorkflow(mixedPlan, assets, [background], [], 1);
+  const [output] = built.nodes;
+  assert.equal(built.nodes.length, 1);
+  assert.deepEqual(built.edges.map(({ source, target }) => [source, target]), [[background.id, output.id]]);
+  assert.deepEqual(output.data.referenceAssets.map(({ referenceName }) => referenceName), ['dog']);
+  const nodes = syncWorkflowReferenceAssets([background, output], built.edges);
+  assert.equal(imageWorkflowSignature(output.id, nodes, built.edges), built.task.signature);
+  assert.deepEqual(getImageReferences(output.id, nodes, []).map(({ referenceName }) => referenceName), ['dog']);
+  const nextPlan = { ...mixedPlan, prompt: '以 @image1 为背景。', referenceNames: ['image1'] };
+  const revised = buildAgentImageRevision(nextPlan, nodes[1], assets, nodes, built.edges, 2);
+  assert.deepEqual(revised.edges, built.edges);
+  assert.deepEqual(revised.target.data.referenceAssets, []);
+  const standalone = duplicateWorkflowSelection(nodes, built.edges, [output.id]);
+  assert.equal(standalone.edges.length, 0);
+  assert.equal(getImageReferences(standalone.nodes[0].id, standalone.nodes, standalone.edges).length, 2);
+  const pair = duplicateWorkflowSelection(nodes, built.edges, [background.id, output.id]);
+  assert.deepEqual(getImageReferences(pair.nodes[1].id, pair.nodes, pair.edges).map(({ storageUrl }) => storageUrl).sort(),
+    [media('background').storageUrl, media('dog').storageUrl].sort());
+
+  const flow = fakeFlow({ nodes, edges: built.edges });
+  const fetch = t.mock.method(global, 'fetch', async (url, options) => {
+    if (url === '/api/image/config') return Response.json({ supported: true, apiKeyConfigured: true, models: [{ value: plan.model }] });
+    assert.equal(url, '/api/image/generate');
+    assert.deepEqual(JSON.parse(options.body.get('referenceNames')), ['image1', 'dog']);
+    assert.deepEqual(JSON.parse(options.body.get('referenceUrls')), [media('background').storageUrl, media('dog').storageUrl]);
+    return Response.json({ image: media('result') });
+  });
+  await runAgentWorkflow(built.task, flow, { signal: new AbortController().signal, flush: async () => true });
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test('Agent image edges carry only the requested storyboard frames', () => {
+  const story = { id: 'story', type: 'storyboard', position: { x: 0, y: 0 },
+    data: { kind: 'storyboard', title: '分镜', body: '', accent: '',
+      storyboardFrames: [1, 2, 3].map((column) => ({ id: `frame-${column}`, row: 1, column, referenceName: `分镜${column}`, media: media(`frame-${column}`) })) } };
+  const currentPlan = { ...plan, prompt: '结合 @分镜2 和 @分镜3 。', referenceNames: ['分镜2', '分镜3'] };
+  const built = buildAgentImageWorkflow(currentPlan, collectAgentImages([story], [], []), [story], [], 1);
+  const [output] = built.nodes;
+  assert.equal(built.edges.length, 1);
+  assert.equal(built.edges[0].source, story.id);
+  const nodes = syncWorkflowReferenceAssets([story, output], built.edges);
+  const names = ['分镜2', '分镜3'];
+  assert.deepEqual(getImageReferences(output.id, nodes, built.edges).map(({ referenceName }) => referenceName), names);
+  assert.deepEqual(nodes[1].data.referenceAssets.map(({ referenceName }) => referenceName), names);
 });
 
 test('workflow signatures become stale when prompt, size, image or connection changes; moving a node is safe', () => {
@@ -167,8 +280,8 @@ test('workflow signatures become stale when prompt, size, image or connection ch
     (flow) => flow.updateNodeData(built.task.imageNodeId, { imageConfig: { ...plan, prompt: 'different' } }),
     (flow) => flow.updateNodeData(built.task.imageNodeId, { imageConfig: { ...plan, size: '4K' } }),
     (flow) => flow.updateNodeData(built.task.imageNodeId, { imageConfig: { ...plan, count: 3 } }),
-    (flow) => flow.updateNodeData(built.task.materialNodeIds[0], { media: media('changed') }),
-    (flow) => flow.setEdges([]),
+    (flow) => flow.updateNodeData(built.task.imageNodeId, { referenceAssets: built.nodes[0].data.referenceAssets.map((asset) => ({ ...asset, media: media('changed') })) }),
+    (flow) => flow.updateNodeData(built.task.imageNodeId, { referenceAssets: [] }),
   ]) { const flow = fakeFlow(built); change(flow); assert.equal(getAgentTaskStatus(built.task, flow.getNodes(), flow.getEdges()), 'stale'); }
   assert.equal(getAgentTaskStatus({ ...built.task, status: 'cancelled' }, built.nodes, built.edges), 'cancelled');
 });
@@ -235,7 +348,8 @@ test('rejected pre-submit guards, missing images and interrupted requests never 
   await assert.rejects(runImageNodeGeneration(built.task.imageNodeId, flow, { beforeSubmit: async () => { throw new Error('canvas changed'); } }), /canvas changed/);
   assert.equal(paid, 0);
   assert.equal(getAgentTaskStatus({ ...built.task, status: 'generating' }, flow.getNodes(), flow.getEdges()), 'failed');
-  const missing = fakeFlow(built); missing.setEdges([]);
+  const missing = fakeFlow(built);
+  missing.updateNodeData(built.task.imageNodeId, { referenceAssets: [] });
   await assert.rejects(runImageNodeGeneration(built.task.imageNodeId, missing), /找不到/);
   assert.equal(paid, 0);
   assert.equal(imageWorkflowSignature('deleted', [], []), '');
@@ -278,13 +392,15 @@ test('three-image plans use one request then split into independent grouped resu
   assert.ok(outputs.every((node) => node.data.group?.id === outputs[0].data.group?.id));
   assert.ok(outputs.every((node) => node.data.imageConfig.count === 3 && node.data.imageConfig.size === '2K'));
   assert.notEqual(outputs[0].data.imageConfig, outputs[1].data.imageConfig);
-  assert.equal(flow.getEdges().filter((edge) => outputs.some((node) => node.id === edge.target)).length, 6);
+  assert.equal(flow.getEdges().length, 0);
+  assert.ok(outputs.every((node) => node.data.referenceAssets.length === 2));
+  assert.notEqual(outputs[0].data.referenceAssets[0].id, outputs[1].data.referenceAssets[0].id);
   const catalogue = collectAgentImages(flow.getNodes(), [], []);
   assert.equal(catalogue.length, 5, 'selected image is not duplicated in the catalogue');
   assert.equal(new Set(outputs.map((node) => node.data.referenceName)).size, 3);
 });
 
-test('partial image responses reserve an empty node for each missing result without resubmitting from the canvas', async (t) => {
+test('partial image responses report only the generated node IDs and actual points, leaving the missing node for a later retry', async (t) => {
   const { count: _count, ...legacy } = plan;
   assert.equal(parseImagePlan(legacy, context(), [plan.model]).count, 1);
   const built = buildAgentImageWorkflow({ ...plan, count: 3 }, images(), [], [], 1);
@@ -293,9 +409,10 @@ test('partial image responses reserve an empty node for each missing result with
   t.mock.method(global, 'fetch', async (url) => {
     if (url === '/api/image/config') return Response.json({ supported: true, apiKeyConfigured: true, models: [{ value: plan.model }] });
     calls++;
-    return Response.json({ images: [media('partial1'), media('partial2')] });
+    return Response.json({ images: [media('partial1'), media('partial2')], pointsSpent: 40 });
   });
-  await runImageNodeGeneration(built.task.imageNodeId, flow);
+  let receipt;
+  await runImageNodeGeneration(built.task.imageNodeId, flow, { onResult: (result) => { receipt = result; } });
   assert.equal(calls, 1);
   const outputs = flow.getNodes().filter((node) => node.data.kind === 'image');
   assert.equal(outputs.length, 3);
@@ -303,7 +420,10 @@ test('partial image responses reserve an empty node for each missing result with
   assert.equal(outputs[2].data.imageGenerationStatus, 'failed');
   assert.equal(outputs[2].data.imageConfig.count, 1);
   assert.equal(outputs[2].data.generationId, undefined);
-  assert.deepEqual(flow.getEdges().filter((edge) => edge.target === outputs[2].id).map((edge) => edge.source), built.edges.map((edge) => edge.source));
+  assert.deepEqual(receipt.outputs.map(({ nodeId }) => nodeId), [outputs[0].id, outputs[1].id]);
+  assert.equal(receipt.pointsSpent, 40);
+  assert.equal(flow.getEdges().length, 0);
+  assert.deepEqual(outputs[2].data.referenceAssets.map(({ referenceName }) => referenceName), plan.referenceNames);
   assert.ok(outputs.every((node) => node.data.group?.id === outputs[0].data.group?.id));
   assert.equal(getAgentTaskStatus(built.task, flow.getNodes(), flow.getEdges()), 'succeeded');
   for (const count of [0, 11, 1.5, '3', NaN]) {
@@ -311,6 +431,24 @@ test('partial image responses reserve an empty node for each missing result with
     await assert.rejects(runImageNodeGeneration(invalid.getNodes().at(-1).id, invalid), /生成张数/);
   }
   assert.equal(calls, 1);
+});
+
+test('revising a completed image changes only that node and keeps its output until replacement', () => {
+  const built = buildAgentImageWorkflow(plan, images(), [], [], 1);
+  const original = built.nodes.find((node) => node.id === built.task.imageNodeId);
+  original.data.media = media('old-output');
+  original.data.imageGenerationStatus = 'succeeded';
+  const neighbor = { ...original, id: 'another-node' };
+  const nodes = [...built.nodes, neighbor];
+  const revised = buildAgentImageRevision({ ...plan, prompt: plan.prompt + ' 背景加一台笔记本电脑。' },
+    original, images(), nodes, built.edges, 2);
+  assert.equal(revised.task.imageNodeId, original.id);
+  assert.equal(revised.target.data.media, original.data.media);
+  assert.equal(revised.target.data.imageConfig.count, 1);
+  assert.match(revised.target.data.imageConfig.prompt, /笔记本电脑/);
+  assert.equal(revised.nodes.find((node) => node.id === neighbor.id), neighbor);
+  assert.equal(revised.nodes.length, nodes.length);
+  assert.equal(getAgentTaskStatus(revised.task, revised.nodes, built.edges), 'ready');
 });
 
 test('a saved one-of-two result can add and fill a second node without replacing the first image', async (t) => {

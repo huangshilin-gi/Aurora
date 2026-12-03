@@ -3,7 +3,8 @@ import type { NodeReferenceAsset, WorkflowNode } from '@/lib/workflow-types';
 
 /** Expose node uploads through the same reference resolver as connected materials. */
 export function getUploadedReferenceNodes(id: string, nodes: WorkflowNode[], connectedSourceIds: ReadonlySet<string> = new Set()): WorkflowNode[] {
-  return (nodes.find((node) => node.id === id)?.data.referenceAssets ?? []).filter((asset) => !asset.sourceNodeId || !connectedSourceIds.has(asset.sourceNodeId)).map((asset) => ({
+  return (nodes.find((node) => node.id === id)?.data.referenceAssets ?? []).filter((asset) =>
+    !asset.sourceEdgeId && (!asset.sourceNodeId || !connectedSourceIds.has(asset.sourceNodeId))).map((asset) => ({
     id: asset.id,
     position: { x: 0, y: 0 },
     data: { kind: 'material', title: asset.referenceName, body: '', accent: '', referenceName: asset.referenceName, media: asset.media },

@@ -7,7 +7,6 @@ import { useElasticPopover } from '@/components/elastic-dialog-motion';
 import { GenerationOptions, moveOptionFocus, type GenerationOptionGroup } from '@/components/canvas/nodes/shared/GenerationControls';
 import { agentGenerationSummary, getAgentGenerationSelection, imagePlanAspectRatios, imagePlanSizes, type AgentGenerationSettings } from '@/features/agent/generation-settings';
 import { getVideoModelProfile } from '@/features/video-generation/models';
-import { maxImageCount } from '@/features/image-generation/count';
 import type { PublicImageProviderConfig } from '@/features/image-generation/types';
 import type { PublicVideoProviderConfig } from '@/features/video-generation/types';
 import styles from './AgentGenerationPicker.module.css';
@@ -40,11 +39,9 @@ export function AgentGenerationPicker({ settings, onChange, imageConfig, videoCo
   const groups: GenerationOptionGroup[] = settings.kind === 'image' ? [
     { label: '比例', kind: 'ratio', value: settings.image.aspectRatio, options: options(imagePlanAspectRatios), onChange: (value) => changeImage({ aspectRatio: value as AgentGenerationSettings['image']['aspectRatio'] }) },
     { label: '清晰度', value: settings.image.size, options: options(imagePlanSizes), onChange: (value) => changeImage({ size: value as AgentGenerationSettings['image']['size'] }) },
-    { label: '生成张数', value: String(settings.image.count), options: options(Array.from({ length: maxImageCount }, (_, index) => String(index + 1))), onChange: (value) => changeImage({ count: Number(value) }) },
   ] : [
     { label: '比例', kind: 'ratio', value: settings.video.aspectRatio, options: options(profile.aspectRatios), onChange: (value) => changeVideo({ aspectRatio: value as AgentGenerationSettings['video']['aspectRatio'] }) },
     { label: '清晰度', value: settings.video.resolution, options: options(profile.resolutions), onChange: (value) => changeVideo({ resolution: value as AgentGenerationSettings['video']['resolution'] }) },
-    { label: '视频时长', kind: 'slider', value: String(settings.video.duration), min: profile.minDuration, max: profile.maxDuration, onChange: (value) => changeVideo({ duration: Number(value) }) },
   ];
 
   useLayoutEffect(() => {
@@ -124,7 +121,6 @@ export function AgentGenerationPicker({ settings, onChange, imageConfig, videoCo
           {error ? <div className={styles.notice} role="status">{error}<button type="button" className={styles.retry} onClick={onRetry}>重新读取</button></div> : null}
         </div>
       </div>
-      <p className={styles.hint}>生成规格以此处选择为准</p>
     </div>, document.body) : null}
   </>;
 }

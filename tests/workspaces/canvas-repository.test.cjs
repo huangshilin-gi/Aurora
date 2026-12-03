@@ -331,6 +331,29 @@ test('reopening an Agent video workflow keeps submitted task IDs and stops unsub
   assert.match(reopened.messages[0].workflow.error, /未提交的步骤请在画布中手动处理/);
 });
 
+test('reopening a canvas stops interrupted Agent skill callouts in both saved message formats', async (t) => {
+  const skillCallout = { id: 'creative-design', name: '创意设计', status: 'running' };
+  const messages = [{ role: 'assistant', text: '', skillCallout }];
+  const sessionMessages = [{ role: 'assistant', text: '已有回复', skillCallout: { ...skillCallout, stage: 'planning' },
+    executionSteps: [{ id: 'routing', status: 'complete' }, { id: 'generation', status: 'running' }],
+    workflows: [{ status: 'succeeded' }, { status: 'ready' }] }];
+  const canvas = { id: 'agent-chat', title: 'Agent 对话', createdAt: 1, updatedAt: 1, nodes: [], edges: [], messages,
+    agentSessions: [{ id: 'saved-session', messages: sessionMessages }], agentOpen: true, viewport: { x: 0, y: 0, zoom: 1 } };
+  t.mock.method(global, 'fetch', async (url) => {
+    assert.equal(url, `/api/canvases/${canvas.id}`);
+    return Response.json({ canvas });
+  });
+  const repository = loadRepository();
+  const reopened = await repository.loadCanvas(canvas.id, new repository.CanvasMediaSession());
+  assert.equal(reopened.messages[0].skillCallout.status, 'failed');
+  assert.match(reopened.messages[0].text, /上次对话已中断/);
+  assert.equal(reopened.agentSessions[0].messages[0].skillCallout.status, 'failed');
+  assert.equal(reopened.agentSessions[0].messages[0].skillCallout.stage, undefined);
+  assert.equal(reopened.agentSessions[0].messages[0].text, '已有回复');
+  assert.deepEqual(reopened.agentSessions[0].messages[0].executionSteps.map(({ status }) => status), ['complete', 'failed']);
+  assert.deepEqual(reopened.agentSessions[0].messages[0].workflows.map(({ status }) => status), ['succeeded', 'failed']);
+});
+
 test('all generated images and the selected result survive save, reopen and canvas duplication', async () => {
   const generatedImages = Array.from({ length: 3 }, (_, i) => ({ kind: 'image', name: `result${i}.png`, mimeType: 'image/png', url: `https://example.com/result${i}.png`, storageUrl: `https://example.com/result${i}.png` }));
   const canvas = { id: 'three-images', title: '多图', createdAt: 1, updatedAt: 1,

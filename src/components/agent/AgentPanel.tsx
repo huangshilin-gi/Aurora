@@ -1,21 +1,21 @@
 'use client';
 
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Circle, CircleAlert, Clock3, LoaderCircle, MessageSquarePlus, Minus, Send, Upload } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { Check, ChevronDown, ChevronRight, Circle, CircleAlert, Clock3, LoaderCircle, MessageSquarePlus, Minus, PanelBottom, PanelRight, Send, Square, Upload, X } from 'lucide-react';
 import { Iconfont } from '@/components/Iconfont';
-import { GenerationPointsCost } from '@/components/GenerationPointsCost';
-import { getImagePointsCost, getVideoPointsCost } from '@/features/points/pricing';
-import type { AgentAttachment, AgentImageSetProposal, AgentMessage, AgentSession, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
+import { getImagePointsCost } from '@/features/points/pricing';
+import type { AgentAttachment, AgentExecutionStep, AgentImageSetProposal, AgentMessage, AgentSession, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
 import { agentMaterialAccept } from '@/features/agent/materials';
 import { getAgentOutputNodeId, getAgentTaskStatus } from '@/features/agent/workflows';
-import { getImageNodeConfig } from '@/features/image-generation/workflow';
 import { extractMentionedReferenceNames } from '@/features/image-generation/references';
 import { useElasticPopover } from '@/components/elastic-dialog-motion';
 import { PromptReferenceEditor, PromptReferenceText, type PromptReferenceCandidate } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
 import { AgentMaterialList, AgentMaterialTags } from './AgentMaterialList';
 import { AgentWorkflowCard } from './AgentWorkflowCard';
+import { AgentGenerationResult, AgentOutputThumbnail, getAgentTaskOutputs } from './AgentGenerationResult';
 import { AgentGenerationPicker } from './AgentGenerationPicker';
 import type { useAgentGenerationSettings } from '@/features/agent/use-agent-generation-settings';
+import styles from './AgentPanel.module.css';
 
 const suggestions = ['帮我搭建一个文生图流程', '帮我搭建一个文生视频流程', '根据参考视频复刻人物动作'];
 
@@ -56,7 +56,7 @@ function groupLegacyImageSetMessages(messages: AgentMessage[]) {
   let previousProposal: string | undefined;
   for (const message of messages) {
     const { workflow, ...rest } = message;
-    const proposal = workflow && message.role === 'assistant' && !message.workflows?.length
+    const proposal = workflow && !workflow.revision && message.role === 'assistant' && !message.workflows?.length
       ? proposalByNode.get(getAgentOutputNodeId(workflow)) : undefined;
     if (proposal && workflow) {
       const previousGroup = visibleMessages.at(-1)?.workflows;
@@ -70,16 +70,54 @@ function groupLegacyImageSetMessages(messages: AgentMessage[]) {
   return visibleMessages;
 }
 
-function SkillCallout({ callout }: { callout: NonNullable<AgentMessage['skillCallout']> }) {
+function SkillCallout({ callout, showStage }: { callout: NonNullable<AgentMessage['skillCallout']>; showStage: boolean }) {
   return (
     <div data-agent-skill-callout className="flex min-h-8 w-full max-w-full items-center gap-2 text-[14px] font-medium text-secondary" role="status">
       <Iconfont name="icon-yushewenti4" size={15} className="shrink-0" />
       <span className="min-w-0 [overflow-wrap:anywhere]">使用技能：{callout.name}</span>
-      {callout.status === 'running' ? <LoaderCircle size={15} className="shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+      {showStage && callout.status === 'running' ? <LoaderCircle size={15} className="shrink-0 motion-safe:animate-spin" aria-hidden="true" />
         : callout.status === 'failed' ? <CircleAlert size={15} className="shrink-0 text-red-300" aria-hidden="true" /> : null}
-      {callout.status === 'running' ? <span className="sr-only">正在执行</span>
+      {showStage && callout.status === 'running' ? <span className="text-[13px]">正在{executionStepLabels[callout.stage ?? 'planning']}</span>
         : callout.status === 'failed' ? <span className="sr-only">执行失败</span> : null}
     </div>
+  );
+}
+
+const executionStepLabels: Record<AgentExecutionStep['id'], string> = {
+  routing: '理解需求与素材', research: '检索商品资料', vision: '分析参考图', planning: '规划工单',
+  revision: '修改图片提示词', proposal: '处理已有方案', canvas: '准备画布节点',
+  depth: '捕捉参考视频深度', generation: '执行生成工单', summary: '汇总生成结果',
+};
+
+const executionStatusLabels: Record<AgentExecutionStep['status'], string> = {
+  running: '进行中', complete: '已完成', failed: '未完成', cancelled: '已停止',
+};
+
+function ExecutionSteps({ steps }: { steps: AgentExecutionStep[] }) {
+  const last = steps.at(-1);
+  if (!last) return null;
+  const failed = steps.some(({ id, status }) => id !== 'vision' && id !== 'research' && status === 'failed');
+  const label = last.status === 'running' ? `正在${executionStepLabels[last.id]}`
+    : last.status === 'complete' && failed ? '未完成' : executionStatusLabels[last.status];
+  return (
+    <details className="group/execution min-w-0 text-[14px] text-secondary">
+      <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 rounded-md focus-visible:outline-2 focus-visible:outline-white [&::-webkit-details-marker]:hidden" aria-label={`${label}，查看执行步骤`}>
+        {last.status === 'running' ? <LoaderCircle size={15} className="shrink-0 motion-safe:animate-spin" aria-hidden="true" /> : null}
+        <span role="status">{label}</span>
+        <ChevronRight size={14} className="shrink-0 group-open/execution:rotate-90" aria-hidden="true" />
+      </summary>
+      <ol aria-label="执行步骤" className="grid gap-1.5 py-1 pl-2">
+        {steps.map(({ id, status }) => (
+          <li key={id} className="flex min-w-0 items-center gap-2">
+            {status === 'complete' ? <Check size={14} className="shrink-0" aria-hidden="true" />
+              : status === 'failed' ? <CircleAlert size={14} className="shrink-0" aria-hidden="true" />
+              : <Circle size={14} className="shrink-0" aria-hidden="true" />}
+            <span className="min-w-0 flex-1">{executionStepLabels[id]}</span>
+            <span className="shrink-0 text-muted">{executionStatusLabels[status]}</span>
+          </li>
+        ))}
+      </ol>
+    </details>
   );
 }
 
@@ -105,23 +143,29 @@ const imageTaskStatusLabels = {
   superseded: '已有新版本',
 } as const;
 
-function ImageSetWorkflowGroup({ tasks, nodes, edges, onFocus }: {
+function ImageWorkflowGroup({ tasks, nodes, nodesById, edges }: {
   tasks: NonNullable<AgentMessage['workflows']>;
   nodes: WorkflowNode[];
+  nodesById: Map<string, WorkflowNode>;
   edges: WorkflowEdge[];
-  onFocus: (taskId: string) => void;
 }) {
-  const entries = tasks.map((task) => ({
-    task,
-    node: nodes.find((node) => node.id === getAgentOutputNodeId(task)),
-    status: getAgentTaskStatus(task, nodes, edges),
-  }));
-  const generating = entries.filter((entry) => entry.status === 'generating').length;
-  const ready = entries.filter((entry) => entry.status === 'ready').length;
-  const succeeded = entries.filter((entry) => entry.status === 'succeeded').length;
-  const failed = entries.filter((entry) => entry.status === 'failed' || entry.status === 'stale').length;
-  const stopped = entries.length - generating - ready - succeeded - failed;
-  const complete = succeeded === tasks.length;
+  const entries = tasks.flatMap((task) => {
+    if (task.kind === 'video') return [];
+    const node = nodesById.get(task.imageNodeId);
+    const status = getAgentTaskStatus(task, nodes, edges);
+    const outputs = status === 'succeeded' ? getAgentTaskOutputs(task, node, nodesById) : [];
+    const count = task.plan.count ?? 1;
+    const points = task.result?.pointsSpent ?? (outputs.length ? getImagePointsCost(task.plan.model, outputs.length) : undefined);
+    return [{ task, node, status, outputs, count, points }];
+  });
+  const total = entries.reduce((sum, entry) => sum + entry.count, 0);
+  const generating = entries.reduce((sum, entry) => sum + (entry.status === 'generating' ? entry.count : 0), 0);
+  const ready = entries.reduce((sum, entry) => sum + (entry.status === 'ready' ? entry.count : 0), 0);
+  const succeeded = entries.reduce((sum, entry) => sum + entry.outputs.length, 0);
+  const failed = entries.reduce((sum, entry) => sum + (entry.status === 'failed' || entry.status === 'stale'
+    ? entry.count : entry.status === 'succeeded' ? Math.max(0, entry.count - entry.outputs.length) : 0), 0);
+  const stopped = total - generating - ready - succeeded - failed;
+  const complete = succeeded >= total;
   const active = generating > 0 || ready > 0;
   const label = generating ? '正在生成' : ready ? '正在准备生成' : complete ? '已完成' : failed ? '有图片生成失败' : '已停止';
   const statusIcon = active ? <LoaderCircle size={16} className="shrink-0 motion-safe:animate-spin" aria-hidden="true" />
@@ -137,13 +181,13 @@ function ImageSetWorkflowGroup({ tasks, nodes, edges, onFocus }: {
         <ChevronRight size={14} className="shrink-0 motion-safe:transition-transform group-open/workflows:rotate-90" aria-hidden="true" />
       </summary>
       <div>
-        <p className="px-1 py-2.5 text-[14px] text-secondary">{succeeded} / {tasks.length} 张完成{generating ? ` · ${generating} 张生成中` : ''}{failed ? ` · ${failed} 张失败` : ''}{stopped ? ` · ${stopped} 张已停止` : ''}</p>
+        <p className="px-1 py-2.5 text-[14px] text-secondary">{succeeded} / {total} 张完成{generating ? ` · ${generating} 张生成中` : ''}{failed ? ` · ${failed} 张失败` : ''}{stopped > 0 ? ` · ${stopped} 张已停止` : ''}</p>
         <ol className="grid">
-          {entries.map(({ task, node, status }) => (
+          {entries.map(({ task, node, status, outputs, count, points }) => (
             <li key={task.id} className="relative min-w-0">
               <details className="group/item text-[14px] text-secondary">
-                <summary title={task.plan.title} className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-1 pr-12 focus-visible:outline-2 focus-visible:outline-white [&::-webkit-details-marker]:hidden">
-                  {status === 'succeeded' ? <Check size={14} className="shrink-0" aria-hidden="true" />
+                <summary title={task.plan.title} className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-1 focus-visible:outline-2 focus-visible:outline-white [&::-webkit-details-marker]:hidden">
+                  {status === 'succeeded' ? <AgentOutputThumbnail media={outputs[0]?.media} />
                     : status === 'failed' || status === 'stale' ? <CircleAlert size={14} className="shrink-0 text-red-300" aria-hidden="true" />
                     : status === 'generating' ? <LoaderCircle size={14} className="shrink-0 motion-safe:animate-spin" aria-hidden="true" />
                     : status === 'ready' ? <Clock3 size={14} className="shrink-0" aria-hidden="true" />
@@ -151,18 +195,19 @@ function ImageSetWorkflowGroup({ tasks, nodes, edges, onFocus }: {
                   <span className="min-w-0 flex-1 truncate group-open/item:whitespace-normal group-open/item:[overflow-wrap:anywhere]">{task.plan.title}</span>
                   <span className="sr-only">{imageTaskStatusLabels[status]}，查看提示词与生成设置</span>
                   <ChevronRight size={13} className="shrink-0 motion-safe:transition-transform group-open/item:rotate-90" aria-hidden="true" />
+                  {points !== undefined ? (
+                    <span className="ml-1 inline-flex min-w-9 shrink-0 items-center justify-end gap-1 tabular-nums" aria-label="生成消耗积分">
+                      <Iconfont name="icon-jifen" size={14} />
+                      {points}
+                    </span>
+                  ) : null}
                 </summary>
                 <div className="px-6 pb-3">
-                  <p className="text-muted">{imageTaskStatusLabels[status]} · {task.plan.model} · {task.kind === 'video' ? `${task.plan.resolution} / ${task.plan.aspectRatio} / ${task.plan.duration}s` : `${task.plan.size} / ${task.plan.aspectRatio}`}</p>
-                  <p className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed">{node?.data.body || task.plan.prompt}</p>
+                  <p className="break-words text-muted">{imageTaskStatusLabels[status]} · {task.plan.model} · {task.plan.size} / {task.plan.aspectRatio} / {count} 张</p>
+                  {entries.length === 1 ? <p className="mt-1 [overflow-wrap:anywhere]">{task.plan.summary}</p> : null}
+                  <p className="mt-1 whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed">{task.plan.prompt}</p>
                 </div>
               </details>
-              {node ? (
-                <button type="button" className="absolute right-0 top-0 grid size-11 place-items-center rounded-md text-[#323338] transition-colors hover:text-white focus-visible:outline-2 focus-visible:outline-white"
-                  onClick={() => onFocus(task.id)} aria-label={`查看画布节点 ${task.plan.title}`} title="查看画布节点">
-                  <Iconfont name="icon-dingwei" size={14} />
-                </button>
-              ) : null}
               {status === 'failed' || status === 'stale' ? <p className="break-words px-6 pb-2 text-[14px] leading-relaxed text-red-200">{node?.data.imageError || task.error || '生成已停止，请检查画布后重试。'}</p> : null}
             </li>
           ))}
@@ -206,8 +251,8 @@ function ImageSetProposalCard({ proposal }: {
               </dl>
             </section>
           ) : null}
-          <section aria-label="套图方案">
-            <h4 className="font-semibold text-ink">套图方案（共 {proposal.items.length} 张）</h4>
+          <section aria-label="图片方案">
+            <h4 className="font-semibold text-ink">图片方案（共 {proposal.items.length} 张）</h4>
             <div data-image-set-table-scroll className="mt-2 block w-full min-w-0 max-w-full overflow-x-auto [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]">
               <table className="w-full min-w-[520px] border-collapse text-left">
                 <thead>
@@ -239,19 +284,76 @@ function ImageSetProposalCard({ proposal }: {
   );
 }
 
+function AgentPanelResizeHandle({ bottom, panelId }: { bottom: boolean; panelId: string }) {
+  const drag = useRef<{ pointerId: number; position: number; size: number } | null>(null);
+  const dimension = bottom ? 'height' : 'width';
+  const getSize = (panel: HTMLElement) => bottom ? panel.offsetHeight : panel.offsetWidth;
+  const setSize = (handle: HTMLDivElement, size: number) => {
+    const canvas = handle.parentElement?.parentElement;
+    if (!canvas) return;
+    const max = bottom ? canvas.clientHeight : canvas.clientWidth / 2;
+    canvas.style.setProperty(`--canvas-agent-resize-${dimension}`, `${Math.max(0, Math.min(size, max))}px`);
+  };
+  const positionOf = (event: ReactPointerEvent<HTMLDivElement>) => bottom ? event.clientY : event.clientX;
+
+  return (
+    <div role="separator" aria-controls={panelId} aria-orientation={bottom ? 'horizontal' : 'vertical'}
+      aria-label={bottom ? '调整 AI助手高度' : '调整 AI助手宽度'} tabIndex={0}
+      className={`${styles.handle} ${bottom ? styles.heightHandle : styles.widthHandle} pointer-events-auto`}
+      onPointerDown={(event) => {
+        const handle = event.currentTarget;
+        if (event.button !== 0 || drag.current || !handle.parentElement) return;
+        event.preventDefault();
+        event.stopPropagation();
+        drag.current = { pointerId: event.pointerId, position: positionOf(event), size: getSize(handle.parentElement) };
+        handle.setPointerCapture(event.pointerId);
+        handle.dataset.dragging = '';
+      }}
+      onPointerMove={(event) => {
+        const start = drag.current;
+        if (start?.pointerId === event.pointerId) setSize(event.currentTarget, start.size + start.position - positionOf(event));
+      }}
+      onLostPointerCapture={(event) => {
+        if (drag.current?.pointerId !== event.pointerId) return;
+        drag.current = null;
+        delete event.currentTarget.dataset.dragging;
+      }}
+      onKeyDown={(event) => {
+        const panel = event.currentTarget.parentElement;
+        if (!panel) return;
+        const size = getSize(panel);
+        const bigger = bottom ? 'ArrowUp' : 'ArrowLeft';
+        const smaller = bottom ? 'ArrowDown' : 'ArrowRight';
+        const nextSize = event.key === bigger ? size + 24
+          : event.key === smaller ? size - 24
+          : event.key === 'Home' ? 0
+          : event.key === 'End' ? Number.POSITIVE_INFINITY : undefined;
+        if (nextSize === undefined) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setSize(event.currentTarget, nextSize);
+      }} />
+  );
+}
+
 export function AgentPanel({
-  isOpen, messages, prompt, isLoading, onPromptChange, onSend, onToggle,
+  isOpen, messages, prompt, isLoading, onPromptChange, onSend, onStop, onToggle, chatModel,
+  dockedBottom, onToggleDock,
   attachments, isUploading, uploadError, onUpload, onRemoveAttachment,
-  imageCandidates, nodes, edges, onFocusWorkflow,
-  generation, sessions, draftSession, activeSessionId, onSelectSession, onNewSession,
+  imageCandidates, nodes, edges, onFocusWorkflow, onFocusNode,
+  generation, sessions, draftSession, activeSessionId, onSelectSession, onNewSession, onDeleteSession,
 }: {
   isOpen: boolean;
   messages: AgentMessage[];
   prompt: string;
   isLoading: boolean;
+  chatModel?: string;
   onPromptChange: (value: string) => void;
   onSend: () => void;
+  onStop: () => void;
   onToggle: () => void;
+  dockedBottom: boolean;
+  onToggleDock: () => void;
   attachments: AgentAttachment[];
   isUploading: boolean;
   uploadError: string;
@@ -261,12 +363,14 @@ export function AgentPanel({
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   onFocusWorkflow: (id: string) => void;
+  onFocusNode: (id: string) => void;
   generation: ReturnType<typeof useAgentGenerationSettings>;
   sessions: AgentSession[];
   draftSession: AgentSession | null;
   activeSessionId: string;
   onSelectSession: (id: string) => void;
   onNewSession: () => void;
+  onDeleteSession: (id: string) => void;
 }) {
   const materialInput = useRef<HTMLInputElement>(null);
   const conversation = useRef<HTMLDivElement>(null);
@@ -319,9 +423,12 @@ export function AgentPanel({
       document.removeEventListener('keydown', closeOnEscape, true);
     };
   }, [sessionMenuOpen]);
-  const send = () => { followConversation.current = true; onSend(); };
-  const { selection } = generation;
-  const points = selection.kind === 'image' ? getImagePointsCost(selection.model, selection.count) : getVideoPointsCost(selection.model);
+  const send = () => {
+    if (isLoading || isUploading || !generation.ready) return;
+    followConversation.current = true;
+    onSend();
+  };
+  const nodesById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
 
   return (
     <>
@@ -331,28 +438,44 @@ export function AgentPanel({
         <span>AI助手</span>
       </button>
       {panelPresent ? (
-        <aside id={panelId} data-canvas-overlay={isOpen ? 'right' : undefined} inert={!isOpen}
-          className="pointer-events-none absolute inset-y-[var(--canvas-edge-gap)] right-[var(--canvas-edge-gap)] z-20 w-[var(--canvas-agent-width)]" aria-label="AI助手">
+        <aside id={panelId} data-canvas-overlay={isOpen ? dockedBottom ? 'bottom' : 'right' : undefined} inert={!isOpen}
+          className={`pointer-events-none absolute ${dockedBottom ? `${styles.bottom} z-30` : 'inset-y-[var(--canvas-edge-gap)] right-[var(--canvas-edge-gap)] z-20 w-[var(--canvas-agent-width)]'}`} aria-label="AI助手">
+          {isOpen ? <AgentPanelResizeHandle key={String(dockedBottom)} bottom={dockedBottom} panelId={panelId} /> : null}
           <div ref={panel} className={`flex h-full min-h-0 flex-col rounded-[22px] border border-white/[.14] bg-panel/85 backdrop-blur-2xl ${isOpen ? 'pointer-events-auto' : ''}`}>
             <header className="flex h-[58px] shrink-0 items-center justify-between gap-3 border-b border-white/[.06] px-3">
               <div ref={sessionSelector} className="relative min-w-0 flex-1">
                 <button ref={sessionTrigger} type="button" aria-expanded={sessionMenuOpen} aria-controls={sessionMenuId} aria-haspopup="true"
-                  onClick={() => setSessionMenuOpen((open) => !open)} disabled={isLoading}
-                  className="flex h-10 w-full min-w-0 items-center justify-between gap-3 rounded-[10px] px-3 text-left text-[14px] font-medium text-ink transition-colors hover:bg-white/[.06] focus-visible:outline-2 focus-visible:outline-white disabled:cursor-wait disabled:opacity-60">
+                  onClick={() => setSessionMenuOpen((open) => !open)}
+                  className="flex h-10 w-full min-w-0 items-center justify-between gap-3 rounded-[10px] px-3 text-left text-[14px] font-medium text-ink transition-colors hover:bg-white/[.06] focus-visible:outline-2 focus-visible:outline-white">
                   <span className="min-w-0 flex-1 truncate" title={activeTitle}>{activeTitle}</span>
                   <ChevronDown size={17} className={`shrink-0 text-secondary transition-transform ${sessionMenuOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
                 </button>
                 {sessionMenuOpen ? <div id={sessionMenuId} role="group" aria-label="Agent 会话" className="absolute left-0 top-[calc(100%+6px)] z-50 max-h-[min(45vh,320px)] w-full min-w-[220px] overflow-y-auto rounded-[12px] bg-[#242424] p-1.5 shadow-[0_16px_40px_rgba(0,0,0,.48)] [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]">
-                  {sessions.map((session) => <button key={session.id} type="button" aria-current={session.id === activeSessionId ? 'true' : undefined}
-                    onClick={() => { onSelectSession(session.id); setSessionMenuOpen(false); }}
-                    className={`flex min-h-11 w-full items-center gap-3 rounded-[10px] px-3 text-left text-[14px] transition-colors hover:bg-white/[.08] focus-visible:outline-2 focus-visible:outline-white ${session.id === activeSessionId ? 'bg-white/[.09]' : ''}`}>
-                    <span className="min-w-0 flex-1 truncate" title={getSessionTitle(session)}>{getSessionTitle(session)}</span>
-                    {session.id === activeSessionId ? <Check size={18} className="shrink-0 text-ink" aria-hidden="true" /> : null}
-                  </button>)}
+                  {sessions.map((session) => {
+                    const selected = session.id === activeSessionId;
+                    const title = getSessionTitle(session);
+                    return <div key={session.id} className={`group/session relative flex min-h-11 items-center rounded-[10px] transition-colors hover:bg-white/[.08] focus-within:bg-white/[.08] ${selected ? 'bg-white/[.09]' : ''}`}>
+                      <button type="button" aria-current={selected ? 'true' : undefined} disabled={isLoading && !selected}
+                        onClick={() => { onSelectSession(session.id); setSessionMenuOpen(false); }}
+                        className="flex min-h-11 min-w-0 flex-1 items-center rounded-[10px] pl-3 pr-11 text-left text-[14px] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white">
+                        <span className="truncate" title={title}>{title}</span>
+                      </button>
+                      {selected ? <Check size={18} className="pointer-events-none absolute right-[13px] text-ink group-hover/session:hidden group-focus-within/session:hidden [@media(hover:none)]:hidden" aria-hidden="true" /> : null}
+                      <button type="button" aria-label={`删除会话 ${title}`} title="删除会话"
+                        onClick={() => { onDeleteSession(session.id); setSessionMenuOpen(false); sessionTrigger.current?.focus(); }}
+                        className="pointer-events-none absolute right-0 grid size-11 cursor-pointer place-items-center rounded-[10px] text-secondary opacity-0 group-hover/session:pointer-events-auto group-hover/session:opacity-100 group-focus-within/session:pointer-events-auto group-focus-within/session:opacity-100 hover:text-white focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
+                        <X size={18} aria-hidden="true" />
+                      </button>
+                    </div>;
+                  })}
                 </div> : null}
               </div>
               <button type="button" className="grid size-10 shrink-0 place-items-center rounded-[9px] text-secondary transition-colors hover:bg-white/[.07] hover:text-ink focus-visible:outline-2 focus-visible:outline-white disabled:cursor-wait disabled:opacity-50" onClick={onNewSession} disabled={isLoading || sessions.length >= 20 || Boolean(draftSession && (prompt.trim() || attachments.length))} aria-label="新建会话" title={draftSession && (prompt.trim() || attachments.length) ? '先发送问题或素材以创建会话' : '新建会话'}>
                 <MessageSquarePlus size={21} aria-hidden="true" />
+              </button>
+              <button type="button" className="grid size-8 shrink-0 cursor-pointer place-items-center rounded-[9px] text-secondary transition-colors hover:bg-white/[.07] hover:text-ink focus-visible:outline-2 focus-visible:outline-white"
+                onClick={onToggleDock} aria-label={dockedBottom ? '停靠到右侧' : '停靠到底部中心'} title={dockedBottom ? '停靠到右侧' : '停靠到底部中心'}>
+                {dockedBottom ? <PanelRight size={17} aria-hidden="true" /> : <PanelBottom size={17} aria-hidden="true" />}
               </button>
               <button type="button" className="grid size-8 place-items-center rounded-[10px] text-muted transition-colors hover:bg-white/[.07] hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white" onClick={() => {
                 onToggle();
@@ -377,24 +500,29 @@ export function AgentPanel({
               <div ref={conversationContent} className="min-w-0 max-w-full">
               <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-[10px]">
                 {visibleMessages.map((message, index) => {
-                  const tasks = message.workflows;
+                  const workflow = message.workflow;
+                  const imageTasks = message.workflows?.length ? message.workflows : workflow && workflow.kind !== 'video' ? [workflow] : undefined;
+                  const videoTask = workflow?.kind === 'video' ? workflow : undefined;
                   const messageText = getVisibleMessageText(message);
                   const materialTags = message.role === 'user' ? getMessageMaterialTags(message, imageCandidates) : [];
-                  const task = message.workflow;
-                  const taskNode = task ? nodes.find((node) => node.id === getAgentOutputNodeId(task)) : undefined;
-                  const status = task ? getAgentTaskStatus(task, nodes, edges) : undefined;
-                  const displayTask = task && task.kind !== 'video' && taskNode && status === 'succeeded' ? { ...task, plan: { ...task.plan, ...getImageNodeConfig(taskNode, nodes, edges) } } : task;
-                  const waiting = isLoading && index === visibleMessages.length - 1 && !message.skillCallout;
+                  const videoNode = videoTask ? nodesById.get(videoTask.videoNodeId) : undefined;
+                  const motionNode = videoTask?.motionNodeId ? nodesById.get(videoTask.motionNodeId) : undefined;
+                  const resultTasks = imageTasks ?? (videoTask ? [videoTask] : undefined);
+                  const waiting = isLoading && index === visibleMessages.length - 1 && !message.skillCallout && !message.executionSteps?.length;
                   return (
                   <div className={`flex w-full min-w-0 flex-col gap-2 ${message.role === 'user' ? 'items-end' : 'items-stretch'}`} key={message.id ?? `${message.role}-${index}`}>
-                    {message.skillCallout ? <SkillCallout callout={message.skillCallout} /> : null}
-                    {!tasks?.length && !message.imageSetProposal && (messageText || materialTags.length || waiting) ? <div data-agent-message-text className={`min-w-0 max-w-[92%] text-[14px] leading-[1.65] ${message.role === 'user' ? 'rounded-xl bg-white/[.08] px-2.5 py-2 text-[#f0f1f2]' : 'text-secondary'}`}>
+                    {message.skillCallout && !message.skillCallout.reused ? <SkillCallout callout={message.skillCallout} showStage={!message.executionSteps?.length} /> : null}
+                    {message.executionSteps?.length ? <ExecutionSteps steps={message.executionSteps} /> : null}
+                    {!imageTasks && !message.imageSetProposal && (messageText || materialTags.length || waiting) ? <div data-agent-message-text className={`min-w-0 max-w-[92%] text-[14px] leading-[1.65] ${message.role === 'user' ? 'rounded-xl bg-white/[.08] px-2.5 py-2 text-[#f0f1f2]' : 'text-secondary'}`}>
                       {materialTags.length ? <div className="mb-1.5"><AgentMaterialTags attachments={materialTags} /></div> : null}
                       <div className="whitespace-pre-wrap break-words"><PromptReferenceText value={messageText || (waiting ? '正在解析需求与素材引用…' : '')} candidates={imageCandidates} largeText /></div>
                     </div> : null}
                     {message.imageSetProposal ? <ImageSetProposalCard proposal={message.imageSetProposal} /> : null}
-                    {tasks?.length ? <ImageSetWorkflowGroup tasks={tasks} nodes={nodes} edges={edges} onFocus={onFocusWorkflow} />
-                      : displayTask && status ? <AgentWorkflowCard task={displayTask} status={status} resultCount={taskNode?.data.generatedImages?.length ?? (taskNode?.data.media?.kind === 'image' ? 1 : undefined)} error={task?.kind === 'video' ? taskNode?.data.videoError : taskNode?.data.imageError} stage={task?.kind === 'video' ? nodes.find((node) => node.id === task.motionNodeId && node.data.motionCaptureStatus === 'processing')?.data.motionCaptureStage || taskNode?.data.videoGenerationStage : undefined} onFocus={() => onFocusWorkflow(displayTask.id)} /> : null}
+                    {imageTasks ? <ImageWorkflowGroup tasks={imageTasks} nodes={nodes} nodesById={nodesById} edges={edges} />
+                      : videoTask ? <AgentWorkflowCard task={videoTask} status={getAgentTaskStatus(videoTask, nodes, edges)} error={videoNode?.data.videoError}
+                        stage={(motionNode?.data.motionCaptureStatus === 'processing' ? motionNode.data.motionCaptureStage : undefined) || videoNode?.data.videoGenerationStage}
+                        onFocus={() => onFocusWorkflow(videoTask.id)} /> : null}
+                    {resultTasks ? <AgentGenerationResult message={message} tasks={resultTasks} nodes={nodesById} onFocus={onFocusNode} /> : null}
                   </div>
                   );
                 })}
@@ -411,7 +539,7 @@ export function AgentPanel({
               </div> : null}
               </div>
             </div>
-            <form className="shrink-0 p-2.5" onSubmit={(event) => { event.preventDefault(); if (!isUploading && generation.ready) send(); }}>
+            <form className="shrink-0 p-2.5" onSubmit={(event) => { event.preventDefault(); send(); }}>
               <input ref={materialInput} type="file" accept={agentMaterialAccept} multiple hidden aria-label="选择 Agent 素材" onChange={(event) => {
                 const files = Array.from(event.target.files ?? []);
                 event.target.value = '';
@@ -420,7 +548,7 @@ export function AgentPanel({
               {attachments.length ? <div className="mb-3 max-h-[min(9rem,22dvh)] overflow-y-auto overscroll-contain p-0.5 [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]"><AgentMaterialList attachments={attachments} onRemove={onRemoveAttachment} disabled={isLoading || isUploading} /></div> : null}
               <PromptReferenceEditor value={prompt} candidates={imageCandidates} textNodes={textNodes} onChange={onPromptChange} menuPlacement="top" largeText
                 ariaLabel="发送给 AI助手" placeholder="描述创作需求，输入 @ 引用素材…" emptyHint="当前画布没有匹配的可用素材"
-                onSubmit={() => { if (!isUploading && generation.ready) send(); }}
+                onSubmit={send}
                 footer={
                   <div className="flex items-center justify-between px-1.5 pb-1.5">
                     <button type="button" className="group grid size-11 shrink-0 place-items-center rounded-full text-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white disabled:cursor-wait disabled:opacity-50" onClick={() => materialInput.current?.click()} disabled={isLoading || isUploading} aria-label={isUploading ? '上传中…' : '上传素材'} title={isUploading ? '上传中…' : '上传素材'}>
@@ -430,11 +558,15 @@ export function AgentPanel({
                     </button>
                     <AgentGenerationPicker settings={generation.settings} onChange={generation.setSettings} imageConfig={generation.imageConfig} videoConfig={generation.videoConfig}
                       loading={generation.loading} disabled={isLoading} error={generation.error} onRetry={generation.retry} />
-                    <div className="ml-auto flex shrink-0 items-center">
-                      <GenerationPointsCost points={points} largeText />
-                      <button type="submit" className="group grid size-11 shrink-0 place-items-center rounded-full focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-40" disabled={isLoading || isUploading || !generation.ready || (!prompt.trim() && !attachments.length)} aria-label={isLoading ? '编排中…' : '发送'} title={isLoading ? '编排中…' : '发送'}>
+                    <div className="ml-auto flex min-w-0 items-center">
+                      {chatModel ? (
+                        <span className="min-w-0 px-1 text-[14px] leading-4 text-secondary [overflow-wrap:anywhere]" title={`当前对话模型：${chatModel}`}>
+                          <span className="sr-only">当前对话模型：</span>{chatModel}
+                        </span>
+                      ) : null}
+                      <button type={isLoading ? 'button' : 'submit'} onClick={isLoading ? onStop : undefined} className="group grid size-11 shrink-0 cursor-pointer place-items-center rounded-full focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-40" disabled={!isLoading && (isUploading || !generation.ready || (!prompt.trim() && !attachments.length))} aria-label={isLoading ? '停止执行' : '发送'} title={isLoading ? '停止执行' : '发送'}>
                         <span className="grid size-8 place-items-center rounded-full bg-[#eceeef] text-[#171819] transition-colors group-hover:bg-white">
-                          {isLoading ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : <Send size={15} aria-hidden="true" />}
+                          {isLoading ? <Square size={13} strokeWidth={0} fill="currentColor" aria-hidden="true" /> : <Send size={15} aria-hidden="true" />}
                         </span>
                       </button>
                     </div>

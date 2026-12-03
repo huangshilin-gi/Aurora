@@ -1,6 +1,6 @@
 import { Validator, type Schema } from '@cfworker/json-schema';
 import type { AgentVideoPlan } from '@/lib/workflow-types';
-import { extractMentionedReferenceNames, referenceNamePattern } from '@/features/image-generation/references';
+import { extractMentionedReferenceNames, referenceNamePattern, separatePromptReferenceAliases } from '@/features/image-generation/references';
 import { getVideoModelProfile } from '@/features/video-generation/models';
 import type { AgentPlanningContext } from './plans';
 
@@ -21,12 +21,11 @@ export function createVideoPlanSchema(context: AgentPlanningContext, model: stri
         items: { type: 'string', pattern: referenceNamePattern.source, ...(names.length ? { enum: names } : {}) } },
       aspectRatio: { type: 'string', enum: profile.aspectRatios },
       resolution: { type: 'string', enum: profile.resolutions },
-      duration: { type: 'integer', minimum: profile.minDuration, maximum: profile.maxDuration },
+      duration: { type: 'integer', minimum: profile.minDuration, maximum: profile.maxDuration, description: '视频输出时长（秒）。按当前技能和用户需求在模型支持范围内规划。' },
       model: { type: 'string', enum: model ? [model] : [] },
       ...(selection ? {
         aspectRatio: { type: 'string', enum: [selection.aspectRatio] },
         resolution: { type: 'string', enum: [selection.resolution] },
-        duration: { type: 'integer', enum: [selection.duration] },
         model: { type: 'string', enum: [selection.model] },
       } : {}),
       useDepth: { type: 'boolean', description: '意图为深度捕捉、深度视频、视频复刻、保留人物动作等复刻参考视频时为 true；明确不要深度时为 false' },
@@ -39,7 +38,9 @@ export function parseVideoPlan(value: unknown, context: AgentPlanningContext, mo
   if (!model || !new Validator(createVideoPlanSchema(context, model)).validate(value).valid) return null;
   const plan = value as AgentVideoPlan;
   const lower = plan.referenceNames.map((name) => name.toLocaleLowerCase());
-  const mentions = extractMentionedReferenceNames(plan.prompt).map((name) => name.toLocaleLowerCase());
+  const available = new Set([...context.images, ...(context.videos ?? []), ...(context.audios ?? [])].map(({ referenceName }) => referenceName.toLocaleLowerCase()));
+  const prompt = separatePromptReferenceAliases(plan.prompt, plan.referenceNames, available);
+  const mentions = extractMentionedReferenceNames(prompt).map((name) => name.toLocaleLowerCase());
   const selectedVideos = (context.videos ?? []).filter((asset) => lower.includes(asset.referenceName.toLocaleLowerCase()));
   if (mentions.length !== lower.length || mentions.some((name, index) => name !== lower[index])
     || new Set(lower).size !== lower.length || requiredNames.some((name) => !lower.includes(name.toLocaleLowerCase()))) return null;
@@ -50,7 +51,7 @@ export function parseVideoPlan(value: unknown, context: AgentPlanningContext, mo
   if ((profile.maxImages !== undefined && context.images.filter((asset) => lower.includes(asset.referenceName.toLocaleLowerCase())).length > profile.maxImages)
     || (profile.maxVideos !== undefined && selectedVideos.length > profile.maxVideos)
     || (profile.maxAudios !== undefined && (context.audios ?? []).filter((asset) => lower.includes(asset.referenceName.toLocaleLowerCase())).length > profile.maxAudios)) return null;
-  return { ...plan, title: plan.title.trim(), summary: plan.summary.trim(), prompt: plan.prompt.trim() };
+  return { ...plan, title: plan.title.trim(), summary: plan.summary.trim(), prompt: prompt.trim() };
 }
 
 export const isVideoPlan = (plan: import('@/lib/workflow-types').AgentPlan): plan is AgentVideoPlan => 'kind' in plan && plan.kind === 'video';

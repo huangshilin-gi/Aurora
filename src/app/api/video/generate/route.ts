@@ -5,7 +5,9 @@ import { VideoGenerationServiceError, createVideoTask } from '@/features/video-g
 import type { CreateVideoInput, VideoReferenceFile } from '@/features/video-generation/types';
 import type { VideoAspectRatio, VideoResolution } from '@/lib/workflow-types';
 import { getVideoPointsCost } from '@/features/points/pricing';
-import { refundPoints, requirePointsUser, reserveGenerationPoints } from '@/lib/points';
+import { insufficientPoints, requirePointsUser } from '@/lib/points';
+import { databaseErrorResponse } from '@/lib/database';
+import { holdVideoPoints, linkVideoTask, reportVideoTask, settleVideoPoints } from '@/features/video-generation/points';
 import { isTosPublicObjectUrl, isTosStorageConfigured, TosStorageError, uploadToTos, type TosMediaKind } from '@/lib/tos-storage';
 
 export const runtime = 'nodejs';
@@ -192,15 +194,21 @@ export async function POST(request: Request) {
     return Response.json({ error: error instanceof Error ? error.message : '连接素材无效，请检查格式和大小。' }, { status: 400 });
   }
   if (!input) return Response.json({ error: '提示词、引用素材或视频参数无效，请检查后重试。' }, { status: 400 });
-  const reservationError = await reserveGenerationPoints(user.id, cost);
-  if (reservationError) return reservationError;
-
+  if (request.signal.aborted) return new Response(null, { status: 499 });
+  const id = crypto.randomUUID();
   try {
-    const task = await createVideoTask(input);
-    if (task.status === 'failed') await refundPoints(user.id, cost);
-    return Response.json({ task: { id: task.id, status: task.status, videoUrl: task.videoUrl, error: task.error } });
+    if (!await holdVideoPoints(id, user.id, cost)) return insufficientPoints(cost);
   } catch (error) {
-    await refundPoints(user.id, cost);
+    return databaseErrorResponse(error);
+  }
+  try {
+    request.signal.throwIfAborted();
+    const task = await createVideoTask(input);
+    await linkVideoTask(id, task.id);
+    return Response.json({ task: await reportVideoTask(task, id, cost) });
+  } catch (error) {
+    await settleVideoPoints(id, 'failed').catch(() => console.error('[video] 无法释放积分预留', { id }));
+    if (request.signal.aborted) return new Response(null, { status: 499 });
     if (error instanceof TosStorageError) return Response.json({ error: error.message }, { status: error.status });
     if (error instanceof VideoGenerationServiceError) return Response.json({ error: error.message }, { status: error.status });
     return Response.json({ error: '视频生成任务创建失败，请稍后重试。' }, { status: 500 });

@@ -1,9 +1,14 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { load as loadYaml } from 'js-yaml';
-import type { AgentPlanningContext } from './plans';
+import { maxImageSetPlanItems, type AgentPlanningContext } from './plans';
 
-export type AgentSkillTool = 'visual-analysis';
+export type AgentSkillTool = 'visual-analysis' | 'web-search';
+
+const skillToolIds = new Map<string, AgentSkillTool>([
+  ['视觉素材分析', 'visual-analysis'],
+  ['Web 搜索', 'web-search'],
+]);
 export type AgentSkillExecutor = 'conversation' | 'image-workflow' | 'image-set-workflow' | 'video-workflow';
 export type AgentSkillToolDeclaration = {
   id: AgentSkillTool;
@@ -20,6 +25,11 @@ export type AgentSkill = {
   requires: string[];
   tools: AgentSkillToolDeclaration[];
   body: string;
+  supportsImageRevision?: boolean;
+  maxImageSetItems?: number;
+  reusableProductFields?: string[];
+  webSearchInstructions?: string;
+  webSearchFallback?: 'visual-analysis';
 };
 
 const skillDirectory = join(process.cwd(), 'src', 'features', 'agent', 'skills');
@@ -56,6 +66,11 @@ export async function loadAgentSkills(): Promise<AgentSkill[]> {
       requires: runtime.requires,
       tools: runtime.tools,
       body,
+      supportsImageRevision: runtime.supportsImageRevision,
+      maxImageSetItems: runtime.maxImageSetItems,
+      reusableProductFields: runtime.reusableProductFields,
+      webSearchInstructions: runtime.webSearchInstructions,
+      webSearchFallback: runtime.webSearchFallback,
     } satisfies AgentSkill;
   }));
 
@@ -67,9 +82,9 @@ export async function loadAgentSkills(): Promise<AgentSkill[]> {
   return skills;
 }
 
-export function selectSkillVisualAnalysisAssets(skill: AgentSkill | undefined, tools: AgentSkillTool[], context: AgentPlanningContext, requiredNames: string[]) {
+export function selectSkillReferenceImages(skill: AgentSkill | undefined, tools: AgentSkillTool[], context: AgentPlanningContext, requiredNames: string[]) {
   const selectedToolIds = Array.isArray(tools) ? tools : [];
-  if (!skill?.tools.some((tool) => tool.id === 'visual-analysis' && selectedToolIds.includes(tool.id))) return [];
+  if (!skill?.tools.some((tool) => selectedToolIds.includes(tool.id))) return [];
 
   const assets = context.visualAssets ?? [];
   const imageNames = new Set(context.images.map((image) => image.referenceName.toLocaleLowerCase()));
@@ -91,21 +106,31 @@ function parseRuntimeCapabilities(body: string, file: string) {
   const workflowType = workflowMatch?.[1].trim() ?? '普通对话';
   const executor = workflowTypes[workflowType];
   if (!executor) throw new Error(`技能文件「${file}」声明了不支持的工作流类型「${workflowType}」。`);
+  const maxItemsMatch = runtimeSection?.match(/^\s*-\s*最多图位：([^\r\n]+)$/m);
+  const maxImageSetItems = maxItemsMatch ? Number(maxItemsMatch[1].trim()) : undefined;
+  const reusableProductFields = runtimeSection?.match(/^\s*-\s*复用商品字段：([^\r\n]+)$/m)?.[1].split('、').map((field) => field.trim()).filter(Boolean);
+  if (maxImageSetItems !== undefined && (executor !== 'image-set-workflow' || !Number.isInteger(maxImageSetItems)
+    || maxImageSetItems < 1 || maxImageSetItems > maxImageSetPlanItems)) {
+    throw new Error(`技能文件「${file}」的最多图位设置无效。`);
+  }
 
   const toolSection = getSection(body, '工具使用规范');
   const tools = toolSection?.split(/\r?\n/).map(parseTableRow)
     .filter((cells): cells is string[] => Boolean(cells))
-    .flatMap((cells) => cells[0].includes('视觉素材分析') ? [{
-      id: 'visual-analysis' as const,
-      name: cells[0],
-      invocationTiming: cells[1] ?? '',
-      description: cells[2] ?? '',
-    }] : []) ?? [];
+    .flatMap(([name, invocationTiming = '', description = '']) => {
+      const id = skillToolIds.get(name);
+      return id ? [{ id, name, invocationTiming, description }] : [];
+    }) ?? [];
   const requires = requiredInputMatch?.[1].includes('商品参考图') ? ['product-image'] : [];
   return {
     executor,
     requires,
     tools,
+    supportsImageRevision: /^\s*-\s*单图续改：支持\s*$/m.test(runtimeSection ?? ''),
+    maxImageSetItems,
+    reusableProductFields,
+    webSearchInstructions: getSection(body, '参考素材检索')?.trim() || undefined,
+    webSearchFallback: /^\s*-\s*Web 搜索资料不足时：视觉素材分析\s*$/m.test(runtimeSection ?? '') ? 'visual-analysis' as const : undefined,
   };
 }
 

@@ -1,0 +1,79 @@
+.canvasLayout {
+  --canvas-header-height: 58px;
+  --canvas-agent-base-width: min(400px, calc(100vw - 424px));
+  --canvas-agent-width: clamp(min(var(--canvas-agent-base-width), 50vw), var(--canvas-agent-resize-width, var(--canvas-agent-base-width)), 50vw);
+  --canvas-agent-max-height: max(0px, calc(100% - var(--canvas-header-height) - 2 * var(--canvas-edge-gap)));
+}
+
+.canvasLayout:has(.widthHandle[data-dragging]) > :global(header[data-canvas-overlay='top']) {
+  transition: none;
+}
+
+.bottom {
+  inset: auto var(--canvas-edge-gap) var(--canvas-edge-gap);
+  width: auto;
+  max-width: 1200px;
+  margin-inline: auto;
+  height: clamp(min(410px, var(--canvas-agent-max-height)), var(--canvas-agent-resize-height, 410px), var(--canvas-agent-max-height));
+}
+
+.handle {
+  position: absolute;
+  z-index: 1;
+  outline: none;
+  touch-action: none;
+  user-select: none;
+}
+
+.handle::after {
+  position: absolute;
+  content: '';
+  border-radius: 2px;
+  background: var(--color-ink);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.handle:is(:hover, :focus-visible, [data-dragging])::after {
+  opacity: .8;
+}
+
+.widthHandle {
+  inset: 14px auto 14px -5px;
+  width: 10px;
+  cursor: ew-resize;
+}
+
+.widthHandle::after {
+  inset: 0 auto 0 5px;
+  width: 1px;
+}
+
+.heightHandle {
+  inset: 0 14px auto;
+  height: 7px;
+  cursor: ns-resize;
+}
+
+.heightHandle::after {
+  inset: 0 0 auto;
+  height: 1px;
+}
+
+@media (max-width: 760px) {
+  .canvasLayout {
+    --canvas-header-height: 54px;
+    --canvas-agent-base-width: min(400px, calc(100vw - 360px));
+  }
+}
+
+@media (max-width: 600px) {
+  .canvasLayout {
+    --canvas-agent-base-width: calc(100vw - 82px);
+    --canvas-agent-width: var(--canvas-agent-base-width);
+  }
+
+  .widthHandle {
+    display: none;
+  }
+}

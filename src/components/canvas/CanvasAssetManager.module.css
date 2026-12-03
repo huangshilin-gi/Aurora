@@ -13,6 +13,6 @@
 
   .panelAndAgentOpen {
     --canvas-assets-width: calc(50vw - 48px) !important;
-    --canvas-agent-width: calc(50vw - 48px) !important;
+    --canvas-agent-base-width: calc(50vw - 48px) !important;
   }
 }

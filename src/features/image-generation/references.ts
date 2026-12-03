@@ -70,6 +70,20 @@ export function extractMentionedReferenceNames(prompt: string): string[] {
   return names;
 }
 
+/** Recover missing separators in model-written prompts using declared canvas references. */
+export function separatePromptReferenceAliases(prompt: string, names: string[], available: ReadonlySet<string>): string {
+  if (!names.length) return prompt;
+  const declared = new Set(names.map((name) => name.toLocaleLowerCase()));
+  const aliases = [...available].sort((a, b) => b.length - a.length);
+  return prompt.replace(/@([\p{L}\p{N}_-]+)/gu, (mention, token: string) => {
+    const key = token.toLocaleLowerCase();
+    if (available.has(key)) return mention;
+    const alias = aliases.find((name) => key.startsWith(name));
+    if (!alias || !declared.has(alias) || !/^\p{Script=Han}/u.test(token.slice(alias.length))) return mention;
+    return `@${token.slice(0, alias.length)} ${token.slice(alias.length)}`;
+  });
+}
+
 /** 校验引用名唯一，避免一次 @ 引用意外对应到多个素材。 */
 export function findDuplicateReferenceNames(nodes: WorkflowNode[], mediaKinds: WorkflowMediaAsset['kind'][] = ['image']): string[] {
   const counts = new Map<string, { label: string; count: number }>();

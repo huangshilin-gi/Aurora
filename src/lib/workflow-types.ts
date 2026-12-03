@@ -23,7 +23,7 @@ export type VideoNodeConfig = {
 };
 
 export type ImageGenerationStatus = 'generating' | 'succeeded' | 'failed';
-export type VideoGenerationStatus = 'generating' | 'succeeded' | 'failed';
+export type VideoGenerationStatus = 'generating' | 'succeeded' | 'failed' | 'cancelled';
 
 export type WorkflowMediaAsset = {
   name: string;
@@ -51,6 +51,7 @@ export type NodeReferenceAsset = {
   referenceName: string;
   media: WorkflowMediaAsset;
   sourceNodeId?: string;
+  sourceEdgeId?: string;
 };
 
 export type DrawingMark = {
@@ -87,6 +88,7 @@ export type WorkflowNodeData = {
   imageError?: string;
   videoGenerationStatus?: VideoGenerationStatus;
   videoTaskId?: string;
+  videoPointsSpent?: number;
   videoError?: string;
   videoGenerationStage?: string;
   motionCaptureConfig?: { contrast?: number; invert?: boolean; quality?: 'low' | 'medium' | 'high'; threshold?: number; background?: number };
@@ -116,7 +118,9 @@ export type WorkflowNodeData = {
 };
 
 export type WorkflowNode = Node<WorkflowNodeData>;
-export type WorkflowEdge = Edge;
+export type WorkflowImageSource = { kind: 'media' } | { kind: 'frame'; row: number; column: number } | { kind: 'generated'; index: number };
+export type WorkflowEdgeImageReference = { referenceName: string; source: WorkflowImageSource };
+export type WorkflowEdge = Edge<{ imageReferences?: WorkflowEdgeImageReference[] }>;
 export type WorkflowSnapshot = { nodes: WorkflowNode[]; edges: WorkflowEdge[] };
 export type AgentAttachment = Pick<WorkflowMediaAsset, 'name' | 'mimeType' | 'url' | 'durationSeconds'> & {
   id: string;
@@ -170,15 +174,38 @@ export type AgentImageSetProductInfoLegacy = {
   usageScenarios: string[];
 };
 
+export type WebSource = { title: string; url: string };
+export type ProductEvidence = WebSource & { excerpt: string };
+
 export type AgentImageSetProposal = {
   id: string;
   skillId: string;
   title: string;
   summary: string;
   productInfo?: AgentImageSetProductInfoRow[] | AgentImageSetProductInfoLegacy;
+  productSources?: WebSource[];
+  productEvidence?: ProductEvidence[];
+  productResearchStatus?: 'unavailable' | 'no-sources' | 'verification-unavailable';
+  productReferenceKeys?: string[];
   globalStyle: string;
   status: 'awaiting_confirmation' | 'confirmed' | 'replaced';
   items: AgentImageSetProposalItem[];
+};
+
+export type AgentGeneratedOutput = {
+  nodeId: string;
+  title: string;
+  media: WorkflowMediaAsset;
+};
+
+export type AgentGenerationResult = {
+  outputs: AgentGeneratedOutput[];
+  pointsSpent?: number;
+};
+
+export type AgentResultSummary = {
+  text: string;
+  table?: { headers: string[]; rows: string[][] };
 };
 
 type AgentWorkflowTaskBase = {
@@ -188,6 +215,8 @@ type AgentWorkflowTaskBase = {
   signature: string;
   status: 'ready' | 'cancelled' | 'superseded' | 'generating' | 'succeeded' | 'failed' | 'stale';
   error?: string;
+  result?: AgentGenerationResult;
+  revision?: boolean;
 };
 
 export type AgentWorkflowTask = AgentWorkflowTaskBase & ({
@@ -201,7 +230,12 @@ export type AgentWorkflowTask = AgentWorkflowTaskBase & ({
   motionNodeId?: string;
 });
 
-export type AgentSkillCallout = { id: string; name: string; status: 'running' | 'complete' | 'failed' };
+export type AgentSkillCallout = { id: string; name: string; status: 'running' | 'complete' | 'failed' | 'cancelled'; stage?: 'research' | 'vision' | 'planning'; reused?: boolean };
+
+export type AgentExecutionStep = {
+  id: 'routing' | 'research' | 'vision' | 'planning' | 'revision' | 'proposal' | 'canvas' | 'depth' | 'generation' | 'summary';
+  status: 'running' | 'complete' | 'failed' | 'cancelled';
+};
 
 export type AgentMessage = {
   id?: string;
@@ -212,6 +246,8 @@ export type AgentMessage = {
   workflows?: AgentWorkflowTask[];
   imageSetProposal?: AgentImageSetProposal;
   skillCallout?: AgentSkillCallout;
+  executionSteps?: AgentExecutionStep[];
+  resultSummary?: AgentResultSummary;
 };
 
 export type AgentSession = {

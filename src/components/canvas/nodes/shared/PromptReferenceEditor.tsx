@@ -2,7 +2,7 @@
 
 import { useCallback, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CompositionEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronRight, Image as ImageIcon, Type, Video } from 'lucide-react';
+import { AudioLines, ChevronRight, File as FileIcon, Image as ImageIcon, Type, Video } from 'lucide-react';
 import type { IconfontName } from '@/components/Iconfont';
 import type { WorkflowMediaAsset } from '@/lib/workflow-types';
 
@@ -16,6 +16,7 @@ export type PromptReferenceCandidate = {
   storageUrl?: string;
   durationSeconds?: number;
   canReference: boolean;
+  menuGroup?: 'direct' | 'category' | 'hidden';
 };
 
 export type PromptTextNodeReference = {
@@ -46,11 +47,12 @@ type PromptReferenceEditorProps = {
 };
 
 type MentionRange = { node: Text; start: number; end: number; query: string };
-type ReferenceCategoryId = 'image' | 'video' | 'text';
+type ReferenceCategoryId = 'image' | 'video' | 'audio' | 'text';
 
 const referenceCategories: Array<{ id: ReferenceCategoryId; label: string; icon: typeof ImageIcon }> = [
   { id: 'image', label: '图片', icon: ImageIcon },
   { id: 'video', label: '视频', icon: Video },
+  { id: 'audio', label: '音频', icon: AudioLines },
   { id: 'text', label: '文本', icon: Type },
 ];
 
@@ -60,6 +62,36 @@ const mediaKindLabels: Record<WorkflowMediaAsset['kind'], string> = {
   audio: '音频',
   file: '文件',
 };
+
+const mediaKindIcons = { image: ImageIcon, video: Video, audio: AudioLines, file: FileIcon };
+
+function ReferenceMediaMenuItem({ candidate, id, group, active, onHighlight, onChoose }: {
+  candidate: PromptReferenceCandidate;
+  id: string;
+  group: 'direct' | 'category';
+  active: boolean;
+  onHighlight: () => void;
+  onChoose: () => void;
+}) {
+  const Icon = mediaKindIcons[candidate.mediaKind];
+  const label = group === 'direct' ? candidate.fileName : candidate.referenceName;
+  return (
+    <button id={id} type="button" role={group === 'direct' ? 'menuitem' : 'option'} tabIndex={-1}
+      aria-selected={group === 'category' ? active : undefined} title={candidate.fileName}
+      className={'flex min-h-[52px] w-full items-center gap-3 rounded-[12px] px-3 text-left text-[14px] transition-colors focus-visible:outline-2 focus-visible:outline-white '
+        + (active ? 'bg-white/[.1]' : 'hover:bg-white/[.08]')}
+      onMouseEnter={onHighlight} onClick={onChoose}>
+      {candidate.mediaKind === 'image' && candidate.url ? (
+        <img className="size-8 shrink-0 rounded-[9px] object-cover" src={candidate.url} alt="" />
+      ) : (
+        <span className="grid size-8 shrink-0 place-items-center rounded-[9px] bg-white/[.08] text-[#b8b8b8]">
+          <Icon size={18} aria-hidden="true" />
+        </span>
+      )}
+      <span className="min-w-0 flex-1 truncate" title={label}>{label}</span>
+    </button>
+  );
+}
 
 const referenceChipClassName = 'mx-0.5 inline-flex max-w-full translate-y-[2px] items-center gap-1.5 rounded-[7px] border border-white/[.2] bg-white/[.1] px-1.5 py-1 align-baseline text-[11px] leading-none text-[#ededed]';
 const largeReferenceChipClassName = referenceChipClassName.replace('text-[11px]', 'text-[14px]');
@@ -288,7 +320,7 @@ export function PromptReferenceEditor({
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [activeOption, setActiveOption] = useState(0);
   const [activeCategory, setActiveCategory] = useState<ReferenceCategoryId | null>(null);
-  const [activeCategoryIndex, setActiveCategoryIndex] = useState(0);
+  const [activeRootIndex, setActiveRootIndex] = useState(0);
   const [menuPosition, setMenuPosition] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
   const [submenuPosition, setSubmenuPosition] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
   const isCategoryMenu = textNodes !== undefined;
@@ -297,39 +329,49 @@ export function PromptReferenceEditor({
   const matchingCandidates = useMemo(() => {
     if (mentionQuery === null) return [];
     const query = mentionQuery.toLocaleLowerCase();
-    return candidates.filter((candidate) => candidate.canReference
-      && candidate.referenceName.toLocaleLowerCase().includes(query));
+    return candidates.filter((candidate) => candidate.canReference && candidate.menuGroup !== 'hidden'
+      && (candidate.referenceName.toLocaleLowerCase().includes(query)
+        || (candidate.menuGroup === 'direct' && candidate.fileName.toLocaleLowerCase().includes(query))));
   }, [candidates, mentionQuery]);
   const matchingTextNodes = useMemo(() => {
     if (mentionQuery === null) return [];
     const query = mentionQuery.toLocaleLowerCase();
     return (textNodes ?? []).filter((node) => node.title.toLocaleLowerCase().includes(query));
   }, [mentionQuery, textNodes]);
-  const categoryCandidates = useMemo(() => ({
-    image: matchingCandidates.filter((candidate) => candidate.mediaKind === 'image'),
-    video: matchingCandidates.filter((candidate) => candidate.mediaKind === 'video'),
-  }), [matchingCandidates]);
-  const availableCategories = referenceCategories;
+  const { directCandidates, categoryCandidates } = useMemo(() => {
+    const directCandidates: PromptReferenceCandidate[] = [];
+    const categoryCandidates = { image: [] as PromptReferenceCandidate[], video: [] as PromptReferenceCandidate[], audio: [] as PromptReferenceCandidate[] };
+    for (const candidate of matchingCandidates) {
+      if (candidate.menuGroup === 'direct') directCandidates.push(candidate);
+      else if (candidate.mediaKind !== 'file') categoryCandidates[candidate.mediaKind].push(candidate);
+    }
+    return { directCandidates, categoryCandidates };
+  }, [matchingCandidates]);
+  const hasCanvasAudio = candidates.some(({ mediaKind, menuGroup, canReference }) => mediaKind === 'audio'
+    && menuGroup !== 'direct' && menuGroup !== 'hidden' && canReference);
+  const availableCategories = hasCanvasAudio ? referenceCategories : referenceCategories.filter(({ id }) => id !== 'audio');
+  const rootOptionCount = directCandidates.length + availableCategories.length;
+  const rootIndex = Math.min(activeRootIndex, rootOptionCount - 1);
   const activeCategoryOptionCount = activeCategory === 'text'
     ? matchingTextNodes.length
     : activeCategory ? categoryCandidates[activeCategory].length : 0;
-  const activeMediaCandidates = activeCategory === 'image'
-    ? categoryCandidates.image
-    : activeCategory === 'video' ? categoryCandidates.video : [];
+  const optionCount = isCategoryMenu ? activeCategoryOptionCount : matchingCandidates.length;
+  const optionIndex = Math.min(activeOption, Math.max(0, optionCount - 1));
+  const activeMediaCandidates = activeCategory && activeCategory !== 'text' ? categoryCandidates[activeCategory] : [];
   const activeCategoryLabel = referenceCategories.find((category) => category.id === activeCategory)?.label;
+  const activeOptionId = isCategoryMenu
+    ? activeCategory ? activeCategoryOptionCount ? listId + '-option-' + optionIndex : undefined : listId + '-root-' + rootIndex
+    : matchingCandidates.length ? listId + '-' + optionIndex : undefined;
   useLayoutEffect(() => {
     if (!menuOpen) return;
     const menu = isCategoryMenu && activeCategory ? submenuRef.current : menuRef.current;
-    const optionId = isCategoryMenu
-      ? activeCategory ? listId + '-option-' + activeOption : listId + '-category-' + activeCategoryIndex
-      : listId + '-' + activeOption;
-    const option = document.getElementById(optionId);
+    const option = activeOptionId ? document.getElementById(activeOptionId) : null;
     if (!menu || !option) return;
     if (option.offsetTop < menu.scrollTop) menu.scrollTop = option.offsetTop;
     else if (option.offsetTop + option.offsetHeight > menu.scrollTop + menu.clientHeight) {
       menu.scrollTop = option.offsetTop + option.offsetHeight - menu.clientHeight;
     }
-  }, [activeCategory, activeCategoryIndex, activeOption, isCategoryMenu, listId, menuOpen, mentionQuery]);
+  }, [activeCategory, activeOptionId, isCategoryMenu, menuOpen, mentionQuery]);
 
   useLayoutEffect(() => {
     if (!menuOpen) {
@@ -350,9 +392,12 @@ export function PromptReferenceEditor({
       const above = rect.top - 20;
       const below = window.innerHeight - rect.bottom - 20;
       const placeAbove = menuPlacement === 'top' ? above >= 60 || above >= below : !(below >= 60 || below >= above);
-      const maxHeight = Math.max(44, Math.min(isCategoryMenu ? 280 : 224, placeAbove ? above : below));
+      const maxHeight = Math.max(44, Math.min(isCategoryMenu ? 420 : 224, placeAbove ? above : below));
       const height = Math.min(menu.scrollHeight, maxHeight);
-      const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+      const alignedLeft = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+      const left = isCategoryMenu && alignedLeft - width - 8 < 12
+        ? Math.max(12, Math.min(alignedLeft, window.innerWidth - 2 * width - 20))
+        : alignedLeft;
       const top = Math.max(12, Math.min(placeAbove ? rect.top - height - 8 : rect.bottom + 8, window.innerHeight - height - 12));
       let nextSubmenuPosition: { left: number; top: number; width: number; maxHeight: number } | null = null;
       if (isCategoryMenu && activeCategory && submenuRef.current) {
@@ -428,7 +473,7 @@ export function PromptReferenceEditor({
     if (mentionQueryRef.current !== match[1]) {
       setActiveOption(0);
       setActiveCategory(null);
-      setActiveCategoryIndex(0);
+      setActiveRootIndex(0);
     }
     mentionQueryRef.current = match[1];
     setMentionQuery(match[1]);
@@ -561,20 +606,27 @@ export function PromptReferenceEditor({
         } else if ((event.key === 'Enter' || event.key === 'Tab') && activeCategoryOptionCount > 0) {
           event.preventDefault();
           if (activeCategory === 'text') {
-            insertTextNode(matchingTextNodes[Math.min(activeOption, matchingTextNodes.length - 1)]);
+            insertTextNode(matchingTextNodes[optionIndex]);
           } else {
             const options = categoryCandidates[activeCategory];
-            insertReference(options[Math.min(activeOption, options.length - 1)]);
+            insertReference(options[optionIndex]);
           }
         }
       } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         const direction = event.key === 'ArrowDown' ? 1 : -1;
-        setActiveCategoryIndex((current) => (current + direction + availableCategories.length) % availableCategories.length);
-      } else if (event.key === 'ArrowRight' || event.key === 'Enter') {
-        event.preventDefault();
-        setActiveCategory(availableCategories[activeCategoryIndex]?.id ?? 'image');
-        setActiveOption(0);
+        setActiveRootIndex((rootIndex + direction + rootOptionCount) % rootOptionCount);
+      } else {
+        const directCandidate = directCandidates[rootIndex];
+        const category = availableCategories[rootIndex - directCandidates.length];
+        if (directCandidate && (event.key === 'Enter' || event.key === 'Tab')) {
+          event.preventDefault();
+          insertReference(directCandidate);
+        } else if (category && (event.key === 'ArrowRight' || event.key === 'Enter')) {
+          event.preventDefault();
+          setActiveCategory(category.id);
+          setActiveOption(0);
+        }
       }
     } else if (mentionQuery !== null && matchingCandidates.length > 0) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -614,15 +666,11 @@ export function PromptReferenceEditor({
         aria-label={ariaLabel}
         aria-multiline="true"
         aria-controls={menuOpen ? listId : undefined}
-        aria-activedescendant={menuOpen ? isCategoryMenu
-          ? activeCategory
-            ? activeCategoryOptionCount ? listId + '-option-' + activeOption : undefined
-            : listId + '-category-' + activeCategoryIndex
-          : matchingCandidates.length ? listId + '-' + activeOption : undefined : undefined}
+        aria-activedescendant={menuOpen ? activeOptionId : undefined}
         data-placeholder={placeholder}
         onInput={() => { if (!disabled && !isComposingRef.current) syncValue(); }}
         onKeyDown={handleKeyDown}
-        onKeyUp={refreshMention}
+        onKeyUp={(event) => { if (event.key !== 'Escape') refreshMention(); }}
         onMouseUp={refreshMention}
         onCompositionStart={handleCompositionStart}
         onCompositionEnd={handleCompositionEnd}
@@ -634,15 +682,29 @@ export function PromptReferenceEditor({
         <>
           <div ref={menuRef} id={listId} data-prompt-reference-menu
             className="nodrag nopan nowheel fixed z-[110] overflow-y-auto overscroll-contain rounded-[20px] bg-[#252525] p-2 text-[#ededed] shadow-[0_16px_40px_rgba(0,0,0,.48)] [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]"
-            style={menuPosition ?? { visibility: 'hidden', left: 0, top: 0, width: 248, maxHeight: 280 }}
+            style={menuPosition ?? { visibility: 'hidden', left: 0, top: 0, width: 248, maxHeight: 420 }}
             role="menu" aria-label="添加参考" onMouseDown={(event) => event.preventDefault()}>
-            <div className={`px-3 pb-1 pt-1.5 leading-6 text-[#858585] ${largeText ? 'text-[14px]' : 'text-[13px]'}`}>添加参考</div>
+            {directCandidates.length ? (
+              <div role="group" aria-labelledby={listId + '-uploads'} className="mb-1.5 border-b border-white/10 pb-1.5">
+                <div id={listId + '-uploads'} className="px-3 pb-1 pt-1.5 text-[13px] leading-6 text-[#a1a1a1]">对话上传</div>
+                {directCandidates.map((candidate, index) => (
+                  <ReferenceMediaMenuItem key={candidate.nodeId} candidate={candidate} id={listId + '-root-' + index}
+                    group="direct" active={activeCategory === null && rootIndex === index}
+                    onHighlight={() => {
+                      setActiveCategory(null);
+                      setActiveRootIndex(index);
+                    }} onChoose={() => insertReference(candidate)} />
+                ))}
+              </div>
+            ) : null}
+            <div className="px-3 pb-1 pt-1.5 text-[13px] leading-6 text-[#a1a1a1]">画布节点</div>
             {availableCategories.map((category, index) => {
               const CategoryIcon = category.icon;
+              const categoryIndex = directCandidates.length + index;
               const isActive = activeCategory === category.id;
-              const isKeyboardActive = activeCategory === null && activeCategoryIndex === index;
+              const isKeyboardActive = activeCategory === null && rootIndex === categoryIndex;
               return (
-                <button key={category.id} id={listId + '-category-' + index} type="button"
+                <button key={category.id} id={listId + '-root-' + categoryIndex} type="button"
                   data-reference-category={category.id} role="menuitem" tabIndex={-1}
                   aria-haspopup="listbox" aria-expanded={isActive}
                   aria-controls={isActive ? listId + '-submenu' : undefined}
@@ -651,12 +713,12 @@ export function PromptReferenceEditor({
                   onMouseDown={(event) => event.preventDefault()}
                   onMouseEnter={() => {
                     setActiveCategory(category.id);
-                    setActiveCategoryIndex(index);
+                    setActiveRootIndex(categoryIndex);
                     setActiveOption(0);
                   }}
                   onClick={() => {
                     setActiveCategory(category.id);
-                    setActiveCategoryIndex(index);
+                    setActiveRootIndex(categoryIndex);
                     setActiveOption(0);
                   }}>
                   <CategoryIcon size={20} strokeWidth={2} aria-hidden="true" />
@@ -674,8 +736,8 @@ export function PromptReferenceEditor({
               {activeCategory === 'text' ? matchingTextNodes.map((node, index) => (
                 <button key={node.nodeId} id={listId + '-option-' + index} type="button"
                   className={'flex min-h-[52px] w-full items-center gap-3 rounded-[12px] px-3 text-left text-[14px] transition-colors focus-visible:outline-2 focus-visible:outline-white '
-                    + (index === activeOption ? 'bg-white/[.1]' : 'hover:bg-white/[.08]')}
-                  role="option" tabIndex={-1} aria-selected={index === activeOption}
+                    + (index === optionIndex ? 'bg-white/[.1]' : 'hover:bg-white/[.08]')}
+                  role="option" tabIndex={-1} aria-selected={index === optionIndex}
                   onMouseDown={(event) => event.preventDefault()}
                   onMouseEnter={() => setActiveOption(index)}
                   onClick={() => insertTextNode(node)}>
@@ -685,23 +747,9 @@ export function PromptReferenceEditor({
                   <span className="min-w-0 flex-1 truncate" title={node.title}>{node.title}</span>
                 </button>
               )) : activeMediaCandidates.map((candidate, index) => (
-                <button key={candidate.nodeId + '-' + index} id={listId + '-option-' + index} type="button"
-                  className={'flex min-h-[52px] w-full items-center gap-3 rounded-[12px] px-3 text-left text-[14px] transition-colors focus-visible:outline-2 focus-visible:outline-white '
-                    + (index === activeOption ? 'bg-white/[.1]' : 'hover:bg-white/[.08]')}
-                  role="option" tabIndex={-1} aria-selected={index === activeOption}
-                  title={candidate.fileName}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onMouseEnter={() => setActiveOption(index)}
-                  onClick={() => insertReference(candidate)}>
-                  {candidate.mediaKind === 'image' && candidate.url ? (
-                    <img className="size-8 shrink-0 rounded-[9px] object-cover" src={candidate.url} alt="" />
-                  ) : (
-                    <span className="grid size-8 shrink-0 place-items-center rounded-[9px] bg-white/[.08] text-[#b8b8b8]">
-                      {candidate.mediaKind === 'video' ? <Video size={18} aria-hidden="true" /> : <ImageIcon size={18} aria-hidden="true" />}
-                    </span>
-                  )}
-                  <span className="min-w-0 flex-1 truncate" title={candidate.referenceName}>{candidate.referenceName}</span>
-                </button>
+                <ReferenceMediaMenuItem key={candidate.nodeId + '-' + index} candidate={candidate} id={listId + '-option-' + index}
+                  group="category" active={index === optionIndex} onHighlight={() => setActiveOption(index)}
+                  onChoose={() => insertReference(candidate)} />
               ))}
               {activeCategoryOptionCount === 0 ? (
                 <div role="status" className={`px-3 py-3 leading-5 text-[#a1a1a1] ${largeText ? 'text-[14px]' : 'text-[12px]'}`}>

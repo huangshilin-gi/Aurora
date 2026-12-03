@@ -403,7 +403,7 @@ test('Agent automatically submits a text-to-video workflow and records its resul
   t.mock.method(global, 'fetch', async (url, options) => {
     calls.push(url)
     if (url === '/api/video/config') return provider()
-    if (url === '/api/video/generation')
+    if (url === '/api/video/generate')
       return Response.json({ task: { id: 'automatic-task', status: 'queued' } })
     assert.equal(url, '/api/video/tasks/automatic-task')
     return Response.json({
@@ -422,7 +422,7 @@ test('Agent automatically submits a text-to-video workflow and records its resul
 
   assert.deepEqual(calls, [
     '/api/video/config',
-    '/api/video/generation',
+    '/api/video/generate',
     '/api/video/tasks/automatic-task'
   ])
   assert.equal(flow.getNodes().at(-1).data.videoGenerationStatus, 'succeeded')
@@ -485,7 +485,7 @@ test('video runner submits once after its pre-submit guard, keeps output duratio
     queries = []
   t.mock.method(global, 'fetch', async (url, options) => {
     if (url === '/api/video/config') return provider()
-    if (url === '/api/video/generation') {
+    if (url === '/api/video/generate') {
       paid.push(options.body)
       return Response.json({ task: { id: 'task-1', status: 'queued' } })
     }
@@ -527,6 +527,46 @@ test('video runner submits once after its pre-submit guard, keeps output duratio
     getAgentTaskStatus(built.task, flow.getNodes(), flow.getEdges()),
     'succeeded'
   )
+})
+
+test('stopping an Agent while video submission is in flight keeps the receipt for settlement', { timeout: 5000 }, async (t) => {
+  const built = build({ referenceNames: [], useDepth: false, sourceVideoName: null, prompt: '生成一段城市夜景' })
+  const flow = fakeFlow(built)
+  const id = built.task.videoNodeId
+  const controller = new AbortController()
+  let releaseSubmission, submitted
+  const receipt = new Promise((resolve) => { releaseSubmission = resolve })
+  const reached = new Promise((resolve) => { submitted = resolve })
+  const urls = []
+  t.mock.method(global, 'fetch', async (url) => {
+    urls.push(url)
+    if (url === '/api/video/config') return provider()
+    if (url === '/api/video/generate') {
+      submitted()
+      return receipt
+    }
+    assert.equal(url, '/api/video/tasks/task-stopped')
+    return Response.json({ task: { id: 'task-stopped', status: 'succeeded',
+      videoUrl: 'https://assets.example/output.mp4', pointsSpent: 20 } })
+  })
+  const running = runAgentVideoWorkflow(built.task, flow, {
+    signal: controller.signal, flush: async () => true, wasStopped: () => controller.signal.aborted
+  })
+  const readNode = () => flow.getNodes().find((node) => node.id === id).data
+  const stopped = assert.rejects(running, { name: 'AbortError' })
+  await reached
+  controller.abort()
+  assert.equal(readNode().videoGenerationStatus, 'cancelled')
+  releaseSubmission(Response.json({ task: { id: 'task-stopped', status: 'queued' } }))
+  await stopped
+  assert.equal(readNode().videoTaskId, 'task-stopped')
+  assert.deepEqual(urls, ['/api/video/config', '/api/video/generate'])
+  await resumeVideoNode(id, flow, new AbortController().signal)
+  assert.equal(readNode().videoGenerationStatus, 'cancelled')
+  assert.equal(readNode().videoTaskId, undefined)
+  assert.equal(readNode().videoPointsSpent, 20)
+  assert.equal(readNode().media, undefined)
+  assert.deepEqual(urls, ['/api/video/config', '/api/video/generate', '/api/video/tasks/task-stopped'])
 })
 
 test('video submission failure is not retried and changed settings never reach the paid endpoint', async (t) => {
