@@ -3,6 +3,7 @@
 import { CircleAlert, ImageIcon, Link2, LoaderCircle, Music2, Plus, Type, Video, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useId, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { WorkflowNodeIcon } from '@/components/canvas/WorkflowNodeIcon';
 import type { NodeReferenceAsset } from '@/lib/workflow-types';
 import type { PromptReferenceCandidate, PromptTextNodeReference } from './PromptReferenceEditor';
 
@@ -84,21 +85,45 @@ export function ReferenceMediaPicker({ candidates, textNodes = [], uploads, acce
         {candidates.map((candidate) => {
           const upload = uploadedById.get(candidate.nodeId);
           const status = upload?.media.uploadStatus;
+          const storyboardPreview = candidate.storyboardGridPreview;
           const Icon = candidate.mediaKind === 'audio' ? Music2 : candidate.mediaKind === 'video' ? Video : ImageIcon;
-          const tooltipLabel = `${candidate.fileName}${candidate.referenceName ? ` · @${candidate.referenceName}` : ''} · ${upload ? '直接上传' : '连线素材'}`;
+          const tooltipLabel = storyboardPreview
+            ? `${storyboardPreview.title} · ${storyboardPreview.rows}×${storyboardPreview.columns} · ${storyboardPreview.frameCount} 格分镜`
+            : `${candidate.fileName}${candidate.referenceName ? ` · @${candidate.referenceName}` : ''} · ${upload ? '直接上传' : '连线素材'}`;
           return (
             <ReferenceTooltip key={candidate.nodeId} label={tooltipLabel}>
               <div className="group relative">
                 <div className={`relative grid size-16 place-items-center overflow-hidden rounded-xl border bg-white/[.035] ${status === 'failed' ? 'border-danger/60 text-danger' : 'border-white/[.12] text-secondary'}`}>
-                  {status === 'uploading' ? <LoaderCircle size={20} className="animate-spin" aria-label="正在上传" />
+                  {storyboardPreview ? (
+                    candidate.url ? <img src={candidate.url} alt="" className="size-full object-cover" />
+                      : <WorkflowNodeIcon kind="storyboard" size={24} />
+                  ) : status === 'uploading' ? <LoaderCircle size={20} className="animate-spin" aria-label="正在上传" />
                     : status === 'failed' ? <CircleAlert size={20} aria-label="上传失败" />
                       : candidate.mediaKind === 'image' && candidate.url ? <img src={candidate.url} alt={candidate.fileName} className="size-full object-cover" />
                         : candidate.mediaKind === 'video' && candidate.url ? <video src={candidate.url} preload="metadata" muted playsInline tabIndex={-1} className="pointer-events-none size-full object-cover" />
                           : <Icon size={23} aria-hidden="true" />}
+                  {storyboardPreview ? (
+                    <>
+                      <div aria-hidden="true" className="pointer-events-none absolute inset-0">
+                        {Array.from({ length: Math.max(0, storyboardPreview.columns - 1) }, (_, index) => (
+                          <span key={`column-${index}`} className="absolute inset-y-0 border-l border-dashed border-white/90 drop-shadow-[0_0_2px_rgba(0,0,0,.9)]"
+                            style={{ left: `${((index + 1) / storyboardPreview.columns) * 100}%` }} />
+                        ))}
+                        {Array.from({ length: Math.max(0, storyboardPreview.rows - 1) }, (_, index) => (
+                          <span key={`row-${index}`} className="absolute inset-x-0 border-t border-dashed border-white/90 drop-shadow-[0_0_2px_rgba(0,0,0,.9)]"
+                            style={{ top: `${((index + 1) / storyboardPreview.rows) * 100}%` }} />
+                        ))}
+                      </div>
+                      <span className="absolute right-1 top-1 rounded bg-black/75 px-1 py-0.5 text-[8px] font-semibold tabular-nums text-white">
+                        {storyboardPreview.rows}×{storyboardPreview.columns} · {storyboardPreview.frameCount}
+                      </span>
+                    </>
+                  ) : null}
                   {!upload ? <span className="absolute bottom-1 right-1 rounded bg-black/70 p-0.5 text-white" aria-label="连线素材"><Link2 size={10} aria-hidden="true" /></span> : null}
                 </div>
                 <span className="sr-only">
-                  {status === 'uploading' ? '上传中…' : status === 'failed' ? '上传失败' : candidate.referenceName ? `@${candidate.referenceName}` : '未设置引用名'}
+                  {storyboardPreview ? `${storyboardPreview.title}，${storyboardPreview.rows} 行 ${storyboardPreview.columns} 列，共 ${storyboardPreview.frameCount} 张分镜`
+                    : status === 'uploading' ? '上传中…' : status === 'failed' ? '上传失败' : candidate.referenceName ? `@${candidate.referenceName}` : '未设置引用名'}
                 </span>
                 {upload ? <button type="button" disabled={disabled} onClick={() => onRemove(upload.id)} aria-label={`移除参考素材 ${upload.referenceName}`} title="移除参考素材"
                   className="absolute -right-1 -top-1 grid size-5 place-items-center rounded-full border border-line-strong bg-panel text-ink opacity-0 transition-opacity hover:bg-surface focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white group-hover:opacity-100 disabled:opacity-30 [@media(hover:none)]:opacity-100"><X size={12} aria-hidden="true" /></button> : null}

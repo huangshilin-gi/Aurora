@@ -1294,9 +1294,9 @@ test('panel settings override display specifications and leave count and duratio
 });
 
 test('saved specifications retain each tab and discard legacy count and duration', () => {
-  const { getAgentGenerationSelection, normalizeAgentGenerationSettings } = createLoader()(path.join(root, 'src/features/agent/generation-settings.ts'));
+  const { defaultAgentGenerationSettings, getAgentGenerationSelection, normalizeAgentGenerationSettings, parseAgentGenerationSelection } = createLoader()(path.join(root, 'src/features/agent/generation-settings.ts'));
   const saved = { kind: 'video', image: { model: 'gpt-image-2', aspectRatio: '9:16', size: '4K', count: 3 }, video: { model: 'minimax-h3', aspectRatio: '1:1', resolution: '768p', duration: 10 } };
-  const image = { model: 'gpt-image-2', aspectRatio: '9:16', size: '4K' };
+  const image = { model: 'gpt-image-2', aspectRatio: '9:16', size: '4K', modelMode: 'manual', aspectRatioMode: 'manual', sizeMode: 'manual' };
   const video = { model: 'minimax-h3', aspectRatio: '1:1', resolution: '768p' };
   assert.deepEqual(getAgentGenerationSelection(saved), { kind: 'video', ...video });
   assert.deepEqual(getAgentGenerationSelection({ ...saved, kind: 'image' }), { kind: 'image', ...image });
@@ -1304,4 +1304,11 @@ test('saved specifications retain each tab and discard legacy count and duration
   const changed = normalizeAgentGenerationSettings({ ...saved, video: { ...saved.video, model: 'old', resolution: '4k', duration: 30 } }, ['gpt-image-2'], 'gpt-image-2', 'minimax-h3');
   assert.deepEqual(changed.image, image);
   assert.deepEqual(changed.video, video);
+  assert.deepEqual(defaultAgentGenerationSettings().image, { model: '', aspectRatio: '16:9', size: '2K', modelMode: 'auto', aspectRatioMode: 'auto', sizeMode: 'auto' });
+  assert.deepEqual(parseAgentGenerationSelection({ kind: 'image', model: 'gpt-image-2', aspectRatio: '1:1', size: '2K',
+    modelMode: 'auto', aspectRatioMode: 'auto', sizeMode: 'auto' }, ['gpt-image-2'], ''), {
+    kind: 'image', model: 'gpt-image-2', aspectRatio: '1:1', size: '2K', modelMode: 'auto', aspectRatioMode: 'auto', sizeMode: 'auto',
+  });
+  assert.equal(parseAgentGenerationSelection({ kind: 'image', model: 'unknown', aspectRatio: '1:1', size: '2K', modelMode: 'auto' },
+    ['gpt-image-2'], '', 'gpt-image-2').model, 'gpt-image-2');
 });

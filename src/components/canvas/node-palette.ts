@@ -49,7 +49,7 @@ export function createNodeData(kind: WorkflowNodeKind): WorkflowNodeData {
     image: '等待输入提示词',
     panorama: '连接参考图生成 360° 全景',
     draw: '连接素材后绘制、添加文字或裁剪',
-    storyboard: '连接一张分镜图后裁切',
+    storyboard: '连接或上传分镜原图后裁切',
     motion: '连接视频，分离人物与背景',
     video: '',
     agent: '等待上游节点'

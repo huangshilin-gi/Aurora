@@ -73,7 +73,7 @@ export async function POST(request: Request) {
   const context = parsePlanningContext(isRecord(body) ? body.canvas : undefined, models, videoModel);
   if (!context) return Response.json({ error: '画布素材信息无效，请刷新后重试。' }, { status: 400 });
   if (isRecord(body) && body.generation !== undefined) {
-    const generation = parseAgentGenerationSelection(body.generation, models, videoModel);
+    const generation = parseAgentGenerationSelection(body.generation, models, videoModel, imageProvider.model);
     if (!generation) return Response.json({ error: '所选模型或规格不可用，请重新选择生成参数。' }, { status: 400 });
     context.generation = generation;
   }
@@ -422,7 +422,11 @@ export async function POST(request: Request) {
           throw new AgentResponseError('invalid_response');
         }
         const call = calls[0];
-        const result = isRecord(call) && call.name === agentResponseToolName ? parseAgentResponse(call.args, context, models, requiredNames, videoModel, skill, explicitNames) : null;
+        const result = isRecord(call) && call.name === agentResponseToolName ? parseAgentResponse(call.args, context, models, requiredNames, videoModel, skill, explicitNames, {
+          preferredImageModel: imageProvider.model,
+          imageModels: imageProvider.models,
+          userPrompt: messages.at(-1)!.content,
+        }) : null;
         if (!result) {
           if (process.env.NODE_ENV !== 'production') {
             console.error('[agent] 工单诊断：模型返回未通过本地校验\n' + JSON.stringify({

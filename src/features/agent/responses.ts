@@ -2,7 +2,9 @@ import { Validator, type Schema } from '@cfworker/json-schema';
 import { randomUUID } from 'node:crypto';
 import type { AgentImageSetProposal, AgentImagePlan, AgentProductProfile, AgentVideoPlan } from '@/lib/workflow-types';
 import { parseProductEvidence, parseWebSources } from '@/lib/web-sources';
+import type { ImageModelOption } from '@/features/image-generation/types';
 import { imagePlanAspectRatios, imagePlanSchema, imagePlanSizes, maxImageSetPlanItems, parseImagePlan, type AgentPlanningContext } from './plans';
+import { resolveImageOutput } from './image-output-planner';
 import { createVideoPlanSchema, parseVideoPlan } from './video-plans';
 import type { AgentSkill } from './skill-registry';
 
@@ -16,6 +18,12 @@ export type AgentResponse =
   | { kind: 'image_set_proposal' | 'image_set_workflow'; message: null; plan: AgentImageSetProposal }
   | { kind: 'image_set_confirmation'; message: null; proposalId: string }
   | { kind: 'video_workflow'; message: null; plan: AgentVideoPlan };
+
+export type AgentResponsePlanningOptions = {
+  preferredImageModel?: string;
+  imageModels?: ImageModelOption[];
+  userPrompt?: string;
+};
 
 function productInfoKey(row: AgentProductProfile['productInfo'][number]) {
   return `${row.label}${row.referenceNames?.length ? ` @${row.referenceNames.join(', @')}` : ''}`;
@@ -35,9 +43,9 @@ export function createAgentResponseSchema(context: AgentPlanningContext, models:
       ...imagePlanSchema.properties,
       model: { ...imagePlanSchema.properties.model, enum: models },
       ...(selection?.kind === 'image' ? {
-        model: { type: 'string', enum: [selection.model] },
-        aspectRatio: { type: 'string', enum: [selection.aspectRatio] },
-        size: { type: 'string', enum: [selection.size] },
+        model: { type: 'string', enum: selection.modelMode === 'auto' ? models : [selection.model] },
+        aspectRatio: { type: 'string', enum: selection.aspectRatioMode === 'auto' ? imagePlanAspectRatios : [selection.aspectRatio] },
+        size: { type: 'string', enum: selection.sizeMode === 'auto' ? imagePlanSizes : [selection.size] },
       } : {}),
       referenceNames: {
         ...imagePlanSchema.properties.referenceNames,
@@ -96,9 +104,9 @@ export function createAgentResponseSchema(context: AgentPlanningContext, models:
               type: 'array', maxItems: 16,
               items: { type: 'string', ...(names.length ? { enum: names } : {}) },
             },
-            aspectRatio: { type: 'string', enum: selection?.kind === 'image' ? [selection.aspectRatio] : imagePlanAspectRatios },
-            size: { type: 'string', enum: selection?.kind === 'image' ? [selection.size] : imagePlanSizes },
-            model: { type: 'string', enum: selection?.kind === 'image' ? [selection.model] : models },
+            aspectRatio: { type: 'string', enum: selection?.kind === 'image' && selection.aspectRatioMode !== 'auto' ? [selection.aspectRatio] : imagePlanAspectRatios },
+            size: { type: 'string', enum: selection?.kind === 'image' && selection.sizeMode !== 'auto' ? [selection.size] : imagePlanSizes },
+            model: { type: 'string', enum: selection?.kind === 'image' && selection.modelMode !== 'auto' ? [selection.model] : models },
           },
         },
       },
@@ -148,18 +156,26 @@ export function createAgentResponseTool(context: AgentPlanningContext, models: s
   };
 }
 
-export function parseAgentResponse(value: unknown, context: AgentPlanningContext, models: string[], requiredNames: string[], videoModel = '', skill?: AgentSkill, explicitNames = requiredNames): AgentResponse | null {
+export function parseAgentResponse(value: unknown, context: AgentPlanningContext, models: string[], requiredNames: string[], videoModel = '', skill?: AgentSkill, explicitNames = requiredNames, planningOptions: AgentResponsePlanningOptions = {}): AgentResponse | null {
   if (isRecord(value) && value.kind === 'image_revision' && value.message === 'null') value = { ...value, message: null };
   // Apply the selected model and display settings while validating the planned count or duration.
   const selection = context.generation;
   if (selection && isRecord(value) && isRecord(value.plan)
     && ((selection.kind === 'image' && value.kind === 'image_workflow') || (selection.kind === 'video' && value.kind === 'video_workflow'))) {
-    const specifications = selection.kind === 'image' ? { size: selection.size } : { kind: 'video', resolution: selection.resolution };
-    value = { ...value, plan: { ...value.plan, model: selection.model, aspectRatio: selection.aspectRatio, ...specifications } };
+    const specifications = selection.kind === 'image' ? {
+      ...(selection.modelMode !== 'auto' ? { model: selection.model } : {}),
+      ...(selection.aspectRatioMode !== 'auto' ? { aspectRatio: selection.aspectRatio } : {}),
+      ...(selection.sizeMode !== 'auto' ? { size: selection.size } : {}),
+    } : { model: selection.model, aspectRatio: selection.aspectRatio, kind: 'video', resolution: selection.resolution };
+    value = { ...value, plan: { ...value.plan, ...specifications } };
   }
   if (selection?.kind === 'image' && skill?.executor === 'image-set-workflow' && isRecord(value) && isImageSetResponse(value.kind)
     && isRecord(value.plan) && Array.isArray(value.plan.items)) {
-    const specifications = { model: selection.model, aspectRatio: selection.aspectRatio, size: selection.size };
+    const specifications = {
+      ...(selection.modelMode !== 'auto' ? { model: selection.model } : {}),
+      ...(selection.aspectRatioMode !== 'auto' ? { aspectRatio: selection.aspectRatio } : {}),
+      ...(selection.sizeMode !== 'auto' ? { size: selection.size } : {}),
+    };
     value = { ...value, plan: { ...value.plan, items: value.plan.items.map((item) => isRecord(item) ? { ...item, ...specifications } : item) } };
   }
   if (context.productSearchResults && isRecord(value) && isImageSetResponse(value.kind)
@@ -215,7 +231,8 @@ export function parseAgentResponse(value: unknown, context: AgentPlanningContext
   }
   if (response.kind === 'image_workflow') {
     if (response.message !== null) return null;
-    const plan = parseImagePlan(response.plan, context, models, requiredNames);
+    const resolvedPlan = resolveAutomaticImagePlan(response.plan, context, models, skill, planningOptions);
+    const plan = parseImagePlan(resolvedPlan, context, models, requiredNames);
     return plan ? { kind: 'image_workflow', message: null, plan } : null;
   }
   if (isImageSetResponse(response.kind)) {
@@ -232,7 +249,7 @@ export function parseAgentResponse(value: unknown, context: AgentPlanningContext
     };
     const items: AgentImageSetProposal['items'] = [];
     for (const item of source.items) {
-      const plan = parseImagePlan({
+      const itemPlan = resolveAutomaticImagePlan({
         title: item.title,
         summary: item.direction,
         prompt: item.prompt,
@@ -241,7 +258,8 @@ export function parseAgentResponse(value: unknown, context: AgentPlanningContext
         size: item.size,
         model: item.model,
         count: 1,
-      }, context, models, []);
+      }, context, models, skill, planningOptions, `${item.slot} ${item.direction}`);
+      const plan = parseImagePlan(itemPlan, context, models, []);
       if (!plan || (skill.requires?.includes('product-image') && !plan.referenceNames.length)) return null;
       items.push({ id: randomUUID(), slot: item.slot as string, direction: item.direction as string, plan });
     }
@@ -287,6 +305,29 @@ export function parseAgentResponse(value: unknown, context: AgentPlanningContext
   }
   if (response.plan !== null || typeof response.message !== 'string') return null;
   return { kind: response.kind, message: response.message.trim(), plan: null };
+}
+
+function resolveAutomaticImagePlan(value: unknown, context: AgentPlanningContext, models: string[], skill: AgentSkill | undefined,
+  planningOptions: AgentResponsePlanningOptions, itemDescription = '') {
+  const selection = context.generation?.kind === 'image' ? context.generation : undefined;
+  if (!isRecord(value) || !selection || (selection.modelMode !== 'auto' && selection.aspectRatioMode !== 'auto' && selection.sizeMode !== 'auto')) {
+    return value;
+  }
+  const output = resolveImageOutput({
+    userPrompt: planningOptions.userPrompt ?? '',
+    itemDescription: [itemDescription, value.title, value.summary, value.prompt].filter((part) => typeof part === 'string').join('\n'),
+    model: typeof value.model === 'string' ? value.model : '',
+    aspectRatio: typeof value.aspectRatio === 'string' ? value.aspectRatio : '',
+    size: typeof value.size === 'string' ? value.size : '',
+    referenceNames: Array.isArray(value.referenceNames) ? value.referenceNames.filter((name): name is string => typeof name === 'string') : [],
+    sourceImages: context.images,
+    selection,
+    skill,
+    models,
+    modelOptions: planningOptions.imageModels ?? models.map((model) => ({ value: model, label: model })),
+    preferredModel: planningOptions.preferredImageModel ?? models[0] ?? '',
+  });
+  return { ...value, ...output };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

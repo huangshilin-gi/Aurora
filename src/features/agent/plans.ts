@@ -7,6 +7,7 @@ import { extractMentionedReferenceNames, referenceNamePattern, separatePromptRef
 import { parseVideoPlan } from './video-plans';
 import { maxImageCount } from '@/features/image-generation/count';
 import { imagePlanAspectRatios, imagePlanSizes, type AgentGenerationSelection } from './generation-settings';
+import type { ImageAspectRatio } from '@/features/image-generation/types';
 
 export { imagePlanAspectRatios, imagePlanSizes } from './generation-settings';
 export const maxImageSetPlanItems = 12;
@@ -25,7 +26,7 @@ export type AgentImageRevisionTarget = {
 };
 
 export type AgentPlanningContext = {
-  images: Array<{ referenceName: string; fileName: string }>;
+  images: Array<{ referenceName: string; fileName: string; aspectRatio?: ImageAspectRatio }>;
   textNodes?: Array<{ title: string; content: string }>;
   visualAssets?: Array<{ referenceName: string; fileName: string; mimeType: string; url: string; storageUrl?: string; selected?: boolean }>;
   visualAnalysis?: string;
@@ -105,9 +106,12 @@ export function parsePlanningContext(value: unknown, models: string[], videoMode
   const names = new Set<string>();
   for (const image of value.images) {
     if (!isRecord(image) || typeof image.referenceName !== 'string' || !referenceNamePattern.test(image.referenceName)
-      || typeof image.fileName !== 'string' || image.fileName.length > 255 || names.has(image.referenceName.toLocaleLowerCase())) return null;
+      || typeof image.fileName !== 'string' || image.fileName.length > 255
+      || (image.aspectRatio !== undefined && !imagePlanAspectRatios.includes(image.aspectRatio as ImageAspectRatio))
+      || names.has(image.referenceName.toLocaleLowerCase())) return null;
     names.add(image.referenceName.toLocaleLowerCase());
-    images.push({ referenceName: image.referenceName, fileName: image.fileName });
+    images.push({ referenceName: image.referenceName, fileName: image.fileName,
+      ...(typeof image.aspectRatio === 'string' ? { aspectRatio: image.aspectRatio as ImageAspectRatio } : {}) });
   }
   const context: AgentPlanningContext = { images };
   if (Array.isArray(value.previousProductProfiles)) {

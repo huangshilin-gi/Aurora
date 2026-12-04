@@ -2,6 +2,8 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 import { maxImageSetPlanItems, type AgentPlanningContext } from './plans';
+import { imagePlanAspectRatios, imagePlanSizes } from './generation-settings';
+import type { ImageAspectRatio, ImageResolution } from '@/features/image-generation/types';
 
 export type AgentSkillTool = 'visual-analysis' | 'web-search';
 
@@ -15,6 +17,13 @@ export type AgentSkillToolDeclaration = {
   name: string;
   invocationTiming: string;
   description: string;
+};
+export type AgentImageOutputProfile = {
+  taskType: string;
+  keywords: string[];
+  aspectRatio: ImageAspectRatio | 'preserve-source';
+  size: ImageResolution;
+  fallback: boolean;
 };
 
 export const agentToolDeclarations: Record<AgentSkillTool, AgentSkillToolDeclaration> = {
@@ -45,6 +54,7 @@ export type AgentSkill = {
   reusableProductFields?: string[];
   webSearchInstructions?: string;
   webSearchFallback?: 'visual-analysis';
+  imageOutputProfiles?: AgentImageOutputProfile[];
 };
 
 const skillDirectory = join(process.cwd(), 'src', 'features', 'agent', 'skills');
@@ -86,6 +96,7 @@ export async function loadAgentSkills(): Promise<AgentSkill[]> {
       reusableProductFields: runtime.reusableProductFields,
       webSearchInstructions: runtime.webSearchInstructions,
       webSearchFallback: runtime.webSearchFallback,
+      imageOutputProfiles: runtime.imageOutputProfiles,
     } satisfies AgentSkill;
   }));
 
@@ -141,6 +152,7 @@ function parseRuntimeCapabilities(body: string, file: string) {
       return id ? [{ id, name, invocationTiming, description }] : [];
     }) ?? [];
   const requires = requiredInputMatch?.[1].includes('商品参考图') ? ['product-image'] : [];
+  const imageOutputProfiles = parseImageOutputProfiles(body, file);
   return {
     executor,
     requires,
@@ -150,7 +162,33 @@ function parseRuntimeCapabilities(body: string, file: string) {
     reusableProductFields,
     webSearchInstructions: getSection(body, '参考素材检索')?.trim() || undefined,
     webSearchFallback: /^\s*-\s*Web 搜索资料不足时：视觉素材分析\s*$/m.test(runtimeSection ?? '') ? 'visual-analysis' as const : undefined,
+    imageOutputProfiles,
   };
+}
+
+function parseImageOutputProfiles(body: string, file: string): AgentImageOutputProfile[] | undefined {
+  const section = getSection(body, '图片规格策略');
+  if (!section) return undefined;
+  const rows = section.split(/\r?\n/).map(parseTableRow).filter((row): row is string[] => Boolean(row));
+  const profiles: AgentImageOutputProfile[] = [];
+  for (const row of rows) {
+    if (row[0] === '任务类型') continue;
+    const [taskType, keywordText, aspectRatio, size] = row;
+    if (row.length !== 4 || !taskType || !keywordText || !size
+      || !(imagePlanAspectRatios.includes(aspectRatio as ImageAspectRatio) || aspectRatio === 'preserve-source')
+      || !imagePlanSizes.includes(size as ImageResolution)) {
+      throw new Error(`技能文件「${file}」的图片规格策略包含无效设置。`);
+    }
+    const fallback = keywordText === '*';
+    const keywords = fallback ? [] : keywordText.split(/[、，,]/u).map((keyword) => keyword.trim()).filter(Boolean);
+    if (!fallback && !keywords.length) throw new Error(`技能文件「${file}」的图片规格策略缺少识别词。`);
+    profiles.push({ taskType: taskType.trim(), keywords, aspectRatio: aspectRatio as AgentImageOutputProfile['aspectRatio'],
+      size: size as ImageResolution, fallback });
+  }
+  if (!profiles.length || profiles.filter(({ fallback }) => fallback).length !== 1) {
+    throw new Error(`技能文件「${file}」的图片规格策略必须包含且仅包含一条默认规则。`);
+  }
+  return profiles;
 }
 
 function getSection(body: string, heading: string) {

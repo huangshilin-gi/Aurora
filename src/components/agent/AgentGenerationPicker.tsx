@@ -31,14 +31,22 @@ export function AgentGenerationPicker({ settings, onChange, imageConfig, videoCo
   const panelPresent = useElasticPopover(open && !disabled, position !== null, panelRef, triggerRef);
   const selection = getAgentGenerationSelection(settings);
   const models = settings.kind === 'image' ? imageConfig?.models ?? [] : videoConfig?.model ? [{ value: videoConfig.model, label: videoConfig.model }] : [];
-  const label = models.find((model) => model.value === selection.model)?.label || '选择模型';
+  const automaticModelValue = '__agent_automatic_model__';
+  const activeModelValue = settings.kind === 'image' && settings.image.modelMode === 'auto' ? automaticModelValue : selection.model;
+  const label = activeModelValue === automaticModelValue ? '智能模型' : models.find((model) => model.value === selection.model)?.label || '选择模型';
   const profile = getVideoModelProfile(settings.video.model);
   const changeImage = (patch: Partial<AgentGenerationSettings['image']>) => onChange({ ...settings, image: { ...settings.image, ...patch } });
   const changeVideo = (patch: Partial<AgentGenerationSettings['video']>) => onChange({ ...settings, video: { ...settings.video, ...patch } });
   const options = (values: string[]) => values.map((value) => ({ label: value, value }));
   const groups: GenerationOptionGroup[] = settings.kind === 'image' ? [
-    { label: '比例', kind: 'ratio', value: settings.image.aspectRatio, options: options(imagePlanAspectRatios), onChange: (value) => changeImage({ aspectRatio: value as AgentGenerationSettings['image']['aspectRatio'] }) },
-    { label: '清晰度', value: settings.image.size, options: options(imagePlanSizes), onChange: (value) => changeImage({ size: value as AgentGenerationSettings['image']['size'] }) },
+    { label: '比例', kind: 'ratio', value: settings.image.aspectRatioMode === 'auto' ? 'auto' : settings.image.aspectRatio,
+      options: [{ label: '智能', value: 'auto' }, ...options(imagePlanAspectRatios)],
+      onChange: (value) => value === 'auto' ? changeImage({ aspectRatioMode: 'auto' })
+        : changeImage({ aspectRatioMode: 'manual', aspectRatio: value as AgentGenerationSettings['image']['aspectRatio'] }) },
+    { label: '清晰度', value: settings.image.sizeMode === 'auto' ? 'auto' : settings.image.size,
+      options: [{ label: '智能', value: 'auto' }, ...options(imagePlanSizes)],
+      onChange: (value) => value === 'auto' ? changeImage({ sizeMode: 'auto' })
+        : changeImage({ sizeMode: 'manual', size: value as AgentGenerationSettings['image']['size'] }) },
   ] : [
     { label: '比例', kind: 'ratio', value: settings.video.aspectRatio, options: options(profile.aspectRatios), onChange: (value) => changeVideo({ aspectRatio: value as AgentGenerationSettings['video']['aspectRatio'] }) },
     { label: '清晰度', value: settings.video.resolution, options: options(profile.resolutions), onChange: (value) => changeVideo({ resolution: value as AgentGenerationSettings['video']['resolution'] }) },
@@ -110,11 +118,19 @@ export function AgentGenerationPicker({ settings, onChange, imageConfig, videoCo
       </div>
       <div role="tabpanel" id={`${panelId}-content`} aria-labelledby={`${panelId}-${settings.kind}-tab`} className={styles.body}>
         <div className={styles.models} role="radiogroup" aria-label={`${settings.kind === 'image' ? '图片' : '视频'}模型`} onKeyDown={moveOptionFocus}>
-          {loading ? <p className={styles.notice} role="status">正在读取模型…</p> : models.length ? models.map((model) => <button key={model.value} type="button" role="radio" aria-checked={selection.model === model.value}
-            tabIndex={selection.model === model.value ? 0 : -1}
-            className={styles.model} onClick={() => settings.kind === 'image' ? changeImage({ model: model.value }) : changeVideo({ model: model.value })}>
-            <Box size={18} aria-hidden="true" /><span>{model.label}</span>{selection.model === model.value ? <Check size={17} aria-hidden="true" /> : null}
-          </button>) : <p className={styles.notice}>暂无可用模型</p>}
+          {loading ? <p className={styles.notice} role="status">正在读取模型…</p> : models.length ? <>
+            {settings.kind === 'image' ? <button type="button" role="radio" aria-checked={activeModelValue === automaticModelValue}
+              tabIndex={activeModelValue === automaticModelValue ? 0 : -1} className={styles.model}
+              onClick={() => changeImage({ modelMode: 'auto' })}>
+              <WandSparkles size={18} aria-hidden="true" /><span>智能模型</span>{activeModelValue === automaticModelValue ? <Check size={17} aria-hidden="true" /> : null}
+            </button> : null}
+            {models.map((model) => <button key={model.value} type="button" role="radio" aria-checked={activeModelValue === model.value}
+              tabIndex={activeModelValue === model.value ? 0 : -1}
+              className={styles.model} onClick={() => settings.kind === 'image'
+                ? changeImage({ model: model.value, modelMode: 'manual' }) : changeVideo({ model: model.value })}>
+              <Box size={18} aria-hidden="true" /><span>{model.label}</span>{activeModelValue === model.value ? <Check size={17} aria-hidden="true" /> : null}
+            </button>)}
+          </> : <p className={styles.notice}>暂无可用模型</p>}
         </div>
         <div className={styles.parameters}>
           {!loading && models.length ? <GenerationOptions compact largeText groups={groups} /> : null}

@@ -1,7 +1,7 @@
 import OpenAI, { toFile } from 'openai';
 import { formatImagePromptWithReferences } from '../../references';
 import { requestGeneratedImages } from '../generated-image-results';
-import type { GenerateImageInput, GeneratedImage, ImageProviderCredentials } from '../../types';
+import { imageAspectRatios, imageResolutions, type GenerateImageInput, type GeneratedImage, type ImageProviderCredentials } from '../../types';
 import type { ImageGenerationProvider } from '../image-generation-provider';
 
 // 把画幅和清晰度选择集中映射到模型接受的尺寸，后续替换模型时只需调整 adapter。
@@ -22,7 +22,9 @@ export const openAIImageProvider: ImageGenerationProvider = {
   label: 'OpenAI-compatible Images API',
   apiKeyEnv: 'IMAGE_API_KEY',
   baseUrlEnv: 'IMAGE_BASE_URL',
-  models: [{ value: 'gpt-image-2', label: 'GPT Image 2' }],
+  models: [{ value: 'gpt-image-2', label: 'GPT Image 2', capabilities: {
+    aspectRatios: imageAspectRatios, resolutions: imageResolutions, referenceImages: true,
+  } }],
   async generate(input: GenerateImageInput, credentials: ImageProviderCredentials): Promise<GeneratedImage[]> {
     const client = new OpenAI({
       apiKey: credentials.apiKey,

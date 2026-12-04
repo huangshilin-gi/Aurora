@@ -8,13 +8,36 @@ import { getImageNodeConfig, imageWorkflowSignature } from '@/features/image-gen
 import { buildAgentImageRevision, buildAgentImageSetWorkflows, buildAgentImageWorkflow, buildAgentVideoWorkflow, getAgentOutputNodeId, getAgentTaskStatus } from './workflows';
 import { collectAgentProductProfiles, imageAssetKey, type AgentImageAsset } from './images';
 import { parseImagePlan, type AgentPlanningContext } from './plans';
+import { closestImageAspectRatio } from './image-output-planner';
 import { isVideoPlan, parseVideoPlan } from './video-plans';
 import { getVideoNodeConfig } from '@/features/video-generation/workflow';
 import { runAgentWorkflow } from './video-execution';
 import type { AgentGenerationSelection } from './generation-settings';
+import type { ImageAspectRatio } from '@/features/image-generation/types';
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 const stoppedByUser = new DOMException('已停止执行。', 'AbortError');
+
+function readImageAspectRatio(url: string): Promise<ImageAspectRatio | undefined> {
+  if (typeof window === 'undefined') return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    const image = new window.Image();
+    let settled = false;
+    const finish = (aspectRatio?: ImageAspectRatio) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeout);
+      image.onload = null;
+      image.onerror = null;
+      resolve(aspectRatio);
+    };
+    const timeout = window.setTimeout(() => finish(), 4000);
+    image.onload = () => finish(closestImageAspectRatio(image.naturalWidth, image.naturalHeight));
+    image.onerror = () => finish();
+    image.src = url;
+    if (image.complete && image.naturalWidth) finish(closestImageAspectRatio(image.naturalWidth, image.naturalHeight));
+  });
+}
 
 function isCancelledReply(message: AgentMessage | undefined) {
   return message?.role === 'assistant' && (message.skillCallout?.status === 'cancelled'
@@ -44,6 +67,7 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
   const [isLoading, setLoading] = useState(false);
   const activeRun = useRef<{ sessionId: string; assistantId: string; controller: AbortController } | null>(null);
   const currentImages = useRef(images);
+  const imageAspectRatios = useRef(new Map<string, ImageAspectRatio>());
   useEffect(() => { currentImages.current = images; }, [images]);
   useEffect(() => () => { activeRun.current?.controller.abort(); }, []);
 
@@ -203,6 +227,10 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
     };
     try {
       const available = images.filter((image) => image.canReference);
+      const required = extractMentionedReferenceNames(text);
+      if (required.some((name) => !available.some((image) => image.referenceName.toLocaleLowerCase() === name.toLocaleLowerCase()))) {
+        throw new Error('有 @ 素材不可用，请重新选择当前画布中的有效素材。');
+      }
       const previousTask = [...conversation].reverse().map((message) => message.workflow ?? message.workflows?.at(-1)).find((task) => task !== undefined);
       const previousNode = previousTask ? flow.getNodes().find((node) => node.id === getAgentOutputNodeId(previousTask)) : undefined;
       let previousPlan = previousTask?.plan;
@@ -219,9 +247,36 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
           previousPlan = { ...previousTask.plan, ...config, referenceNames: extractMentionedReferenceNames(config.prompt) };
         }
       }
-      const metadata = (kind: string) => available.filter((asset) => asset.mediaKind === kind).map(({ referenceName, fileName, durationSeconds }) => ({ referenceName, fileName, ...(durationSeconds ? { durationSeconds } : {}) }));
       const selectedImages = new Set(flow.getNodes().filter((node) => node.selected && node.data.media?.kind === 'image')
         .map((node) => node.data.referenceName?.toLocaleLowerCase()).filter((name): name is string => Boolean(name)));
+      const attachmentUrls = new Set(attachments.map(({ url }) => url));
+      const availableImages = available.filter((asset) => asset.mediaKind === 'image');
+      const hasExplicitReference = (asset: AgentImageAsset) => required.some((name) => name.toLocaleLowerCase() === asset.referenceName.toLocaleLowerCase());
+      const isSelectedReference = (asset: AgentImageAsset) => selectedImages.has(asset.referenceName.toLocaleLowerCase());
+      const isAttachedReference = (asset: AgentImageAsset) => attachmentUrls.has(asset.storageUrl ?? asset.url);
+      const aspectAssets = generation.kind === 'image' && generation.aspectRatioMode === 'auto'
+        ? availableImages.filter((asset) => hasExplicitReference(asset) || isSelectedReference(asset)
+          || isAttachedReference(asset) || availableImages.length === 1)
+        .sort((left, right) => Number(hasExplicitReference(right)) - Number(hasExplicitReference(left))
+          || Number(isSelectedReference(right)) - Number(isSelectedReference(left))
+          || Number(isAttachedReference(right)) - Number(isAttachedReference(left)))
+          .slice(0, 16)
+        : [];
+      const sourceAspectRatios = new Map<string, ImageAspectRatio>();
+      await Promise.all(aspectAssets.map(async (asset) => {
+        const key = imageAssetKey(asset.media);
+        let aspectRatio = imageAspectRatios.current.get(key);
+        if (!aspectRatio) {
+          aspectRatio = await readImageAspectRatio(asset.url);
+          if (aspectRatio) imageAspectRatios.current.set(key, aspectRatio);
+        }
+        if (aspectRatio) sourceAspectRatios.set(asset.referenceName.toLocaleLowerCase(), aspectRatio);
+      }));
+      const metadata = (kind: string) => available.filter((asset) => asset.mediaKind === kind).map(({ referenceName, fileName, durationSeconds }) => ({
+        referenceName, fileName, ...(durationSeconds ? { durationSeconds } : {}),
+        ...(kind === 'image' && sourceAspectRatios.has(referenceName.toLocaleLowerCase())
+          ? { aspectRatio: sourceAspectRatios.get(referenceName.toLocaleLowerCase()) } : {}),
+      }));
       const textNodes = flow.getNodes().filter((node) => node.data.kind === 'prompt').slice(0, 20).map((node) => ({
         title: node.data.title || '文本',
         content: (node.data.analysis?.trim() || node.data.body.trim()).slice(0, 12_000),
@@ -259,10 +314,6 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
       }
       if (targets.length) canvas.imageRevisionTargets = targets;
       if (available.length > 500) throw new Error('当前素材数量超过 500 个，请拆分画布后再编排。');
-      const required = extractMentionedReferenceNames(text);
-      if (required.some((name) => !available.some((image) => image.referenceName.toLocaleLowerCase() === name.toLocaleLowerCase()))) {
-        throw new Error('有 @ 素材不可用，请重新选择当前画布中的有效素材。');
-      }
       const lastWork = [...conversation].reverse().find((message) => message.imageSetProposal || message.workflow || message.workflows?.length);
       const pendingProposalMessage = lastWork?.imageSetProposal?.status === 'awaiting_confirmation' ? lastWork : undefined;
       const pendingProposal = pendingProposalMessage?.imageSetProposal;
@@ -324,12 +375,15 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
               required.filter((name) => name.toLowerCase() !== target?.referenceName?.toLowerCase()));
           if (typeof event.videoProvider === 'string') videoProvider = event.videoProvider;
           if (!plan) throw new Error('流程中的素材引用或参数无效，未修改画布。');
-          const specifications = generation.kind === 'image' ? ['model', 'aspectRatio', 'size'] as const : ['model', 'aspectRatio', 'resolution'] as const;
+          const specificationsMatch = isVideoPlan(plan)
+            ? generation.kind === 'video' && plan.model === generation.model && plan.aspectRatio === generation.aspectRatio && plan.resolution === generation.resolution
+            : generation.kind === 'image' && (generation.modelMode === 'auto' || plan.model === generation.model)
+              && (generation.aspectRatioMode === 'auto' || plan.aspectRatio === generation.aspectRatio)
+              && (generation.sizeMode === 'auto' || plan.size === generation.size);
           if (target) {
             if (isVideoPlan(plan) || plan.count !== 1 || plan.model !== target.plan.model
               || plan.aspectRatio !== target.plan.aspectRatio || plan.size !== target.plan.size) throw new Error('续改规格与原图片节点不一致。');
-          } else if ((isVideoPlan(plan) ? 'video' : 'image') !== generation.kind || specifications.some((key) =>
-            (plan as unknown as Record<string, unknown>)[key] !== (generation as unknown as Record<string, unknown>)[key])) {
+          } else if ((isVideoPlan(plan) ? 'video' : 'image') !== generation.kind || !specificationsMatch) {
             throw new Error('流程规格与本轮选择不一致，请重新发送。');
           }
         }

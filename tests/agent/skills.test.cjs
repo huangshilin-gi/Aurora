@@ -29,6 +29,8 @@ test('the Agent registry loads creative and ecommerce skills from Markdown front
   assert.equal(creative.executor, 'image-workflow');
   assert.deepEqual(creative.requires, []);
   assert.deepEqual(creative.tools.map((tool) => tool.id), ['visual-analysis']);
+  assert.equal(creative.imageOutputProfiles.find(({ taskType }) => taskType === '活动海报').aspectRatio, '3:4');
+  assert.equal(creative.imageOutputProfiles.find(({ taskType }) => taskType === '素材改绘').aspectRatio, 'preserve-source');
   assert.match(creative.body, /^## 生成结果总结$/m);
   assert.equal(imageSet.name, '电商素材设计');
   assert.equal(imageSet.executor, 'image-set-workflow');
@@ -38,6 +40,7 @@ test('the Agent registry loads creative and ecommerce skills from Markdown front
   assert.match(imageSet.tools[0].invocationTiming, /本轮要求展示的品牌、型号、性能、材质、尺寸等关键事实缺失/u);
   assert.equal(imageSet.webSearchFallback, 'visual-analysis');
   assert.equal(imageSet.maxImageSetItems, 8);
+  assert.equal(imageSet.imageOutputProfiles.find(({ taskType }) => taskType === '白底商品主图').aspectRatio, '1:1');
   assert.deepEqual(imageSet.reusableProductFields, ['商品名称', '类目', '卖点池', '服务人群', '使用场景', '使用风格']);
   assert.ok(!skills.some(({ id }) => id === 'ecommerce-single-image'));
 
@@ -163,6 +166,36 @@ test('ecommerce proposals enforce the skill limit, use the selected image settin
   ];
   const customFieldsParsed = parseAgentResponse(customFields, context, ['gpt-image-2'], [], '', skill);
   assert.deepEqual(customFieldsParsed.plan.productInfo, customFields.plan.productInfo);
+});
+
+test('automatic image settings resolve per-item aspect ratio from the matched skill type', async () => {
+  const load = createLoader();
+  const { createAgentResponseSchema, parseAgentResponse } = load(path.join(root, 'src/features/agent/responses.ts'));
+  const { loadAgentSkills } = load(path.join(root, 'src/features/agent/skill-registry.ts'));
+  const skill = (await loadAgentSkills()).find(({ id }) => id === 'ecommerce-image-set');
+  const context = {
+    images: [{ referenceName: 'image1', fileName: '耳机.png', aspectRatio: '4:3' }],
+    generation: { kind: 'image', model: 'gpt-image-2', aspectRatio: '16:9', size: '2K',
+      modelMode: 'auto', aspectRatioMode: 'auto', sizeMode: 'auto' },
+  };
+  const schema = createAgentResponseSchema(context, ['gpt-image-2'], '', skill);
+  const proposalSchema = schema.properties.plan.anyOf.find((entry) => entry.properties?.items);
+  assert.deepEqual(proposalSchema.properties.items.items.properties.aspectRatio.enum,
+    ['16:9', '9:16', '4:3', '3:4', '1:1', '3:2', '2:3', '21:9', '2:1']);
+
+  const result = parseAgentResponse({
+    kind: 'image_set_proposal', message: null,
+    plan: { title: '耳机白底图', summary: '生成一张商品白底主图。', globalStyle: '干净的商业摄影。',
+      productInfo: [{ label: '商品', values: ['头戴式耳机'] }],
+      items: [{ slot: '白底主图', direction: '白底主图，商品完整展示。', title: '耳机白底主图',
+        prompt: '以 @image1 为商品参考，生成一张白底商品主图，完整展示耳机。', referenceNames: ['image1'],
+        model: 'gpt-image-2', aspectRatio: '4:3', size: '2K' }] },
+  }, context, ['gpt-image-2'], ['image1'], '', skill, ['image1'], {
+    preferredImageModel: 'gpt-image-2', userPrompt: '生成这件商品的白底图。',
+  });
+  assert.equal(result.kind, 'image_set_proposal');
+  assert.equal(result.plan.items[0].plan.aspectRatio, '1:1');
+  assert.equal(result.plan.items[0].plan.size, '2K');
 });
 
 test('product research can answer immediately and merge confirmed facts into the matching product profile', async () => {

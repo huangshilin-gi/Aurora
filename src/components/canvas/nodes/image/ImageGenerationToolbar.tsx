@@ -10,7 +10,7 @@ import { shallow } from 'zustand/shallow';
 import { captureDialogTrigger, type DialogTrigger } from '@/components/ElasticDialog';
 import { Iconfont } from '@/components/Iconfont';
 import { defaultImageNodeConfig } from '@/components/canvas/node-palette';
-import { PromptReferenceEditor, type PromptReferenceCandidate } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
+import { PromptReferenceEditor } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
 import { GenerationControls } from '@/components/canvas/nodes/shared/GenerationControls';
 import styles from '@/components/canvas/nodes/shared/GenerationControls.module.css';
 import { ReferenceMediaPicker } from '@/components/canvas/nodes/shared/ReferenceMediaPicker';
@@ -18,7 +18,7 @@ import { useNodeReferenceUploads } from '@/features/node-references/use-node-ref
 import { imageReferenceAccept } from '@/features/node-references/uploads';
 import type { PublicImageProviderConfig } from '@/features/image-generation/types';
 import type { ImageNodeConfig, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
-import { getImageReferences, runImageNodeGeneration, syncLinkedPrompt } from '@/features/image-generation/workflow';
+import { getImageReferencePreviewCandidates, getImageReferences, runImageNodeGeneration, syncLinkedPrompt } from '@/features/image-generation/workflow';
 import { getLinkedPromptText, getPromptNodeText } from '@/lib/workflow-prompts';
 import { maxImageCount } from '@/features/image-generation/count';
 import { ImagePresetDialog } from './ImagePresetDialog';
@@ -39,11 +39,21 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
     return [...incoming, ...state.edges.filter((edge) => linkedPrompts.has(edge.target))] as WorkflowEdge[];
   }, shallow);
   const referenceNodeIds = useMemo(() => new Set([id, ...referenceEdges.map((edge) => edge.source)]), [id, referenceEdges]);
-  const referenceNodes = useStore((state) => (state.nodes as WorkflowNode[]).filter((node) => referenceNodeIds.has(node.id)), shallow);
+  const referenceNodes = useStore((state) => {
+    const nodes = state.nodes as WorkflowNode[];
+    const ids = new Set(referenceNodeIds);
+    nodes.forEach((node) => {
+      if (referenceNodeIds.has(node.id) && node.data.kind === 'storyboard' && node.data.storyboardSourceNodeId) {
+        ids.add(node.data.storyboardSourceNodeId);
+      }
+    });
+    return nodes.filter((node) => ids.has(node.id));
+  }, shallow);
   const linkedTextNodes = useMemo(() => referenceNodes.filter((node) => node.data.kind === 'prompt').map((node) => ({
     nodeId: node.id, title: node.data.title || '文本', content: getPromptNodeText(node),
   })), [referenceNodes]);
-  const connectedMaterials = useMemo<PromptReferenceCandidate[]>(() => getImageReferences(id, referenceNodes, referenceEdges), [id, referenceNodes, referenceEdges]);
+  const connectedMaterials = useMemo(() => getImageReferences(id, referenceNodes, referenceEdges), [id, referenceNodes, referenceEdges]);
+  const referencePreviewCandidates = useMemo(() => getImageReferencePreviewCandidates(connectedMaterials, referenceNodes), [connectedMaterials, referenceNodes]);
   const uploads = useNodeReferenceUploads(id, 'image', 16);
   const referenceAssets = data.referenceAssets ?? [];
   const isUploading = referenceAssets.some((asset) => asset.media.uploadStatus === 'uploading');
@@ -167,7 +177,7 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
           onSubmit={(event) => { event.preventDefault(); handleGenerate(); }}>
           <div className="flex items-start gap-3">
             <div className="min-w-0 flex-1">
-              <ReferenceMediaPicker candidates={connectedMaterials} textNodes={linkedTextNodes} uploads={referenceAssets} accept={imageReferenceAccept} label="上传参考图片" disabled={isGenerating}
+              <ReferenceMediaPicker candidates={referencePreviewCandidates} textNodes={linkedTextNodes} uploads={referenceAssets} accept={imageReferenceAccept} label="上传参考图片" disabled={isGenerating}
                 isUploading={isUploading} error={uploads.error} onUpload={uploads.upload} onRemove={(referenceId) => {
                   const prompt = uploads.remove(referenceId);
                   if (prompt !== undefined) setConfig((current) => ({ ...current, prompt }));

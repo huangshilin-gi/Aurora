@@ -108,6 +108,7 @@ export type WorkflowNodeData = {
   generatedAt?: number;
   storyboardFrames?: StoryboardFrame[];
   storyboardSourceNodeId?: string;
+  storyboardSourceIsDirect?: boolean;
   storyboardRows?: number;
   storyboardColumns?: number;
   drawSourceNodeId?: string;

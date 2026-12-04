@@ -4,6 +4,13 @@ import { continuousStoryboardPresetId } from './presets';
 
 export const referenceNamePattern = /^[\p{L}\p{N}_-]{1,32}$/u;
 
+export type StoryboardReferenceGridPreview = {
+  title: string;
+  rows: number;
+  columns: number;
+  frameCount: number;
+};
+
 export function formatImagePromptWithReferences(input: GenerateImageInput, count: number): string {
   const referenceLines = input.references?.map((reference, index) => `第 ${index + 1} 张参考图对应 @${reference.referenceName}`);
   const referenceGuide = referenceLines?.length ? `参考图对应关系（按上传顺序）：\n${referenceLines.join('\n')}` : '';

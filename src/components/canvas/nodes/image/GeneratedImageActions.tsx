@@ -6,7 +6,14 @@ import { captureDialogTrigger, ElasticDialog, type DialogTrigger } from '@/compo
 import { getWorkflowMediaUrl } from '@/lib/media-url';
 import type { WorkflowMediaAsset } from '@/lib/workflow-types';
 
-export function GeneratedImageActions({ id, media, images, title = '生成图片', selected }: { id: string; media: WorkflowMediaAsset; images?: WorkflowMediaAsset[]; title?: string; selected: boolean }) {
+export function GeneratedImageActions({ id, media, images, title = '生成图片', selected, showPreview = true }: {
+  id: string;
+  media: WorkflowMediaAsset;
+  images?: WorkflowMediaAsset[];
+  title?: string;
+  selected: boolean;
+  showPreview?: boolean;
+}) {
   const [previewTrigger, setPreviewTrigger] = useState<DialogTrigger | null>(null);
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState('');
@@ -54,19 +61,21 @@ export function GeneratedImageActions({ id, media, images, title = '生成图片
           {isDownloading ? <LoaderCircle className="animate-spin" size={16} aria-hidden="true" /> : <Download size={16} aria-hidden="true" />}
         </button>
         {downloadError && !previewTrigger ? <p role="alert" className="nodrag nopan absolute right-0 top-10 z-50 w-60 rounded-[9px] border border-line-strong bg-panel px-3 py-2 text-[11px] leading-relaxed text-danger">{downloadError}</p> : null}
-        <button
-          type="button"
-          data-canvas-preview-button={id}
-          className="nodrag nopan grid h-8 w-8 place-items-center rounded-[9px] border border-white/25 bg-black text-white transition-colors hover:bg-white/10 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-          onClick={(event) => setPreviewTrigger(captureDialogTrigger(event.currentTarget))}
-          aria-label="放大查看生成的图片"
-          title="放大查看"
-        >
-          <Expand size={16} aria-hidden="true" />
-        </button>
+        {showPreview ? (
+          <button
+            type="button"
+            data-canvas-preview-button={id}
+            className="nodrag nopan grid h-8 w-8 place-items-center rounded-[9px] border border-white/25 bg-black text-white transition-colors hover:bg-white/10 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            onClick={(event) => setPreviewTrigger(captureDialogTrigger(event.currentTarget))}
+            aria-label="放大查看生成的图片"
+            title="放大查看"
+          >
+            <Expand size={16} aria-hidden="true" />
+          </button>
+        ) : null}
       </div>
 
-      <ElasticDialog
+      {showPreview ? <ElasticDialog
         trigger={previewTrigger}
         className="h-[min(92dvh,1000px)] w-[min(94vw,1440px)] max-w-none overflow-hidden rounded-[18px] border border-white/20 bg-[#101010] p-0 text-white shadow-[0_24px_100px_rgba(0,0,0,.7)]"
         aria-label={`图片预览：${media.name}`}
@@ -100,7 +109,7 @@ export function GeneratedImageActions({ id, media, images, title = '生成图片
             <img className="max-h-full max-w-full object-contain" src={getWorkflowMediaUrl(media)} alt={media.name} />
           </div>
         </div>
-      </ElasticDialog>
+      </ElasticDialog> : null}
     </>
   );
 }

@@ -4,6 +4,7 @@ import { useCallback, useId, useImperativeHandle, useLayoutEffect, useMemo, useR
 import { createPortal } from 'react-dom';
 import { AudioLines, ChevronRight, File as FileIcon, Image as ImageIcon, Type, Video } from 'lucide-react';
 import type { IconfontName } from '@/components/Iconfont';
+import type { StoryboardReferenceGridPreview } from '@/features/image-generation/references';
 import type { WorkflowMediaAsset } from '@/lib/workflow-types';
 
 export type PromptReferenceCandidate = {
@@ -17,6 +18,7 @@ export type PromptReferenceCandidate = {
   durationSeconds?: number;
   canReference: boolean;
   menuGroup?: 'direct' | 'category' | 'hidden';
+  storyboardGridPreview?: StoryboardReferenceGridPreview;
 };
 
 export type PromptTextNodeReference = {

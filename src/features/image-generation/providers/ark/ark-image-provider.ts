@@ -1,7 +1,7 @@
 import OpenAI from 'openai';
 import { continuousStoryboardPresetId } from '../../presets';
 import { formatImagePromptWithReferences } from '../../references';
-import type { ImageAspectRatio, ImageResolution } from '../../types';
+import { imageAspectRatios, imageResolutions, type ImageAspectRatio, type ImageResolution } from '../../types';
 import { requestGeneratedImages } from '../generated-image-results';
 import type { ImageGenerationProvider } from '../image-generation-provider';
 
@@ -25,7 +25,9 @@ export const arkImageProvider: ImageGenerationProvider = {
   label: '火山方舟',
   apiKeyEnv: 'ARK_API_KEY',
   baseUrlEnv: 'ARK_BASE_URL',
-  models: [{ value: 'doubao-seedream-4-0-20260415', label: 'Doubao-Seedream-4.0' }],
+  models: [{ value: 'doubao-seedream-4-0-20260415', label: 'Doubao-Seedream-4.0', capabilities: {
+    aspectRatios: imageAspectRatios, resolutions: imageResolutions, referenceImages: true,
+  } }],
   validateInput(input) {
     if ((input.references?.length ?? 0) + input.count > maxTotalImages) {
       return `Doubao-Seedream-4.0 的参考图和生成图合计最多 ${maxTotalImages} 张，请减少后重试。`;

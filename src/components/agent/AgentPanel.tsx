@@ -190,11 +190,14 @@ function ImageSetProposalCard({ proposal }: {
     return groups;
   }, new Map<string, AgentImageSetProposal['items']>())];
 
-  if (proposal.status !== 'awaiting_confirmation') return null;
+  if (proposal.status === 'replaced') return null;
 
   return (
     <section className="w-full min-w-0" aria-label="图片组方案">
-      <h3 className="text-[14px] font-semibold text-ink">{proposal.title} · {proposal.items.length} 张</h3>
+      <div className="flex min-w-0 items-center justify-between gap-3">
+        <h3 className="min-w-0 text-[14px] font-semibold text-ink">{proposal.title} · {proposal.items.length} 张</h3>
+        {proposal.status === 'confirmed' ? <span className="shrink-0 text-[12px] text-muted">已确认</span> : null}
+      </div>
       <details open className="group/plan mt-2 min-w-0 text-[14px] text-secondary">
         <summary className="flex min-h-9 cursor-pointer items-center gap-2 text-secondary focus-visible:outline-2 focus-visible:outline-white">查看方案详情 <ChevronRight size={14} className="shrink-0 transition-transform group-open/plan:rotate-90" aria-hidden="true" /></summary>
         <div className="mt-2 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
@@ -242,7 +245,9 @@ function ImageSetProposalCard({ proposal }: {
             </div>
           </section>
           <p className="leading-relaxed"><span className="font-semibold text-ink">整体风格</span>：{proposal.globalStyle}</p>
-          <p className="leading-relaxed">回复“确认”即可按此方案开始生成，也可以继续提出修改。</p>
+          <p className="leading-relaxed">{proposal.status === 'confirmed'
+            ? '已按此方案开始生成，进度和结果会显示在下方。'
+            : '回复“确认”即可按此方案开始生成，也可以继续提出修改。'}</p>
         </div>
       </details>
     </section>

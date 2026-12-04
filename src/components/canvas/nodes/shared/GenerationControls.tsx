@@ -110,7 +110,7 @@ export function GenerationOptions({ groups, compact = false, largeText = false }
               {group.options.map((option, index) => <button key={option.value} type="button" role="radio" aria-checked={group.value === option.value}
                 tabIndex={group.value === option.value || (!group.options.some((item) => item.value === group.value) && index === 0) ? 0 : -1}
                 className={styles.option} onClick={() => group.onChange(option.value)}>
-                {group.kind === 'ratio' ? <RatioPreview value={option.value} /> : null}<span>{option.label}</span>
+                {group.kind === 'ratio' && option.value.includes(':') ? <RatioPreview value={option.value} /> : null}<span>{option.label}</span>
               </button>)}
             </div>}
           </div>)}</div>;

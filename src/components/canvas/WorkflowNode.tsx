@@ -8,6 +8,7 @@ import { NodeVideoPreview } from '@/components/canvas/nodes/shared/NodeVideoPrev
 import { GeneratedImageActions } from '@/components/canvas/nodes/image/GeneratedImageActions';
 import { GeneratedImageGallery } from '@/components/canvas/nodes/image/GeneratedImageGallery';
 import { ImageGenerationToolbar } from '@/components/canvas/nodes/image/ImageGenerationToolbar';
+import { StoryboardFrameActions } from '@/components/canvas/nodes/storyboard/StoryboardFrameActions';
 import { DrawingToolbar } from '@/components/canvas/nodes/draw/DrawingToolbar';
 import { OpenMaterialPickerContext } from '@/components/canvas/nodes/material/material-import';
 import { MotionCaptureNode } from '@/components/canvas/nodes/motion/MotionCaptureNode';
@@ -336,6 +337,9 @@ export function WorkflowNodeCard({ id, data, selected, width, height }: NodeProp
           {(data.kind === 'image' || data.kind === 'panorama') && data.media?.kind === 'image' ? (
             <GeneratedImageActions id={id} media={data.media} images={data.kind === 'image' ? data.generatedImages : undefined} title={data.title} selected={selected} />
           ) : null}
+          {data.kind === 'storyboard' && storyboardFrames.length ? (
+            <GeneratedImageActions id={id} media={storyboardFrames[0].media} images={storyboardFrames.map((frame) => frame.media)} title={data.title} selected={selected} showPreview={false} />
+          ) : null}
           {isMaterial && (data.media?.kind === 'image' || data.media?.kind === 'video' || data.media?.kind === 'audio') ? (
             <button
               type="button"
@@ -433,24 +437,27 @@ export function WorkflowNodeCard({ id, data, selected, width, height }: NodeProp
                 </div>
               </>
             ) : data.kind === 'storyboard' ? (
-              storyboardFrames.length ? (
-                <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${storyboardColumns}, 176px)` }}>
-                  {storyboardFrames.map((frame, index) => (
-                    <div key={frame.id} className="min-w-0 overflow-hidden" style={{ gridRow: frame.row, gridColumn: frame.column }}>
-                      <div className="relative grid w-full place-items-center overflow-hidden" style={{ aspectRatio: `${frame.width} / ${frame.height}` }}>
-                        <img className="absolute inset-0 h-full w-full object-contain" src={frame.media.url} alt={frame.referenceName} />
-                        <span className="absolute left-1.5 top-1.5 rounded bg-black/75 px-1.5 py-1 text-[9px] font-medium text-white">{String(index + 1).padStart(2, '0')}</span>
+              <div className="grid gap-3">
+                {storyboardFrames.length ? (
+                  <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${storyboardColumns}, 176px)` }}>
+                    {storyboardFrames.map((frame, index) => (
+                      <div key={frame.id} className="min-w-0 overflow-hidden" style={{ gridRow: frame.row, gridColumn: frame.column }}>
+                        <div className="group/frame relative grid w-full place-items-center overflow-hidden" style={{ aspectRatio: `${frame.width} / ${frame.height}` }}>
+                          <img className="absolute inset-0 h-full w-full object-contain" src={getWorkflowMediaUrl(frame.media)} alt={frame.referenceName} />
+                          <span className="absolute left-1.5 top-1.5 rounded bg-black/75 px-1.5 py-1 text-[9px] font-medium text-white">{String(index + 1).padStart(2, '0')}</span>
+                          <StoryboardFrameActions storyboardNodeId={id} frame={frame} />
+                        </div>
+                        <div className="truncate px-2 py-1.5 text-[10px] text-[#d4d4d4]" title={`@${frame.referenceName}`}>@{frame.referenceName}</div>
                       </div>
-                      <div className="truncate px-2 py-1.5 text-[10px] text-[#d4d4d4]" title={`@${frame.referenceName}`}>@{frame.referenceName}</div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="flex min-h-[180px] flex-col items-center justify-center gap-2 px-3 text-center text-[11px] text-secondary">
-                  <WorkflowNodeIcon kind="storyboard" size={22} />
-                  <span>连接分镜图后设置行列并裁切</span>
-                </div>
-              )
+                    ))}
+                  </div>
+                ) : (
+                  <div className="flex min-h-[180px] flex-col items-center justify-center gap-2 px-3 text-center text-[11px] text-secondary">
+                    <WorkflowNodeIcon kind="storyboard" size={22} />
+                    <span>裁切完成后，分镜会显示在这里。</span>
+                  </div>
+                )}
+              </div>
             ) : data.kind === 'draw' ? (
               data.media?.kind === 'image' ? (
                 <div className="relative">

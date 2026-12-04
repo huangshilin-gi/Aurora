@@ -1,7 +1,7 @@
 import type { AgentGenerationResult, ImageNodeConfig, WorkflowEdge, WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
 import { defaultImageNodeConfig } from '@/components/canvas/node-palette';
 import { getWorkflowMediaUrl } from '@/lib/media-url';
-import { createUniqueReferenceName, extractMentionedReferenceNames, getSupportedImageMimeType, referenceNamePattern } from './references';
+import { createUniqueReferenceName, extractMentionedReferenceNames, getSupportedImageMimeType, referenceNamePattern, type StoryboardReferenceGridPreview } from './references';
 import { isImageCount } from './count';
 import { getUploadedReferenceNodes, withUploadedReferenceMentions } from '@/features/node-references/references';
 import { getFixedImagePresetAspectRatio, getImagePresetLabel, getPresetReferencePrompt, isPromptSkillPreset, withImagePresetTag } from './presets';
@@ -20,6 +20,7 @@ export type ImageReferenceCandidate = {
   url: string;
   storageUrl?: string;
   canReference: boolean;
+  storyboardGridPreview?: StoryboardReferenceGridPreview;
 };
 
 export { syncLinkedPrompt } from '@/lib/workflow-prompts';
@@ -44,6 +45,10 @@ export function getImageReferences(id: string, nodes: WorkflowNode[], edges: Wor
       canReference: Boolean(mimeType && referenceNamePattern.test(referenceName) && !media.uploadStatus) };
   };
   const candidates = [...nodes.filter((node) => sources.has(node.id)), ...uploaded].flatMap((node) => {
+    if (node.data.kind === 'storyboard') {
+      return (node.data.storyboardFrames ?? []).flatMap((frame) => frame.media.kind === 'image'
+        ? [imageCandidate(frame.id, frame.referenceName, frame.media)] : []);
+    }
     const media = node.data.media;
     if (media?.kind !== 'image') return [];
     const referenceName = node.data.referenceName?.trim()
@@ -55,13 +60,54 @@ export function getImageReferences(id: string, nodes: WorkflowNode[], edges: Wor
     const node = nodes.find(({ id: sourceId }) => sourceId === edge.source);
     for (const { referenceName, source } of edge.data.imageReferences) {
       const media = getWorkflowImageSource(node, source);
-      if (media && !candidates.some((ref) => ref.nodeId === edge.source && ref.referenceName.toLowerCase() === referenceName.toLowerCase()
+      if (media && !candidates.some((ref) => ref.referenceName.toLowerCase() === referenceName.toLowerCase()
         && (ref.storageUrl ?? ref.url) === (media.storageUrl ?? media.url))) {
         candidates.push(imageCandidate(`${edge.id}-${referenceName}`, referenceName, media));
       }
     }
   }
   return candidates;
+}
+
+/** Collapse connected storyboard frames to one thumbnail while keeping the full candidate list for @ lookup. */
+export function getImageReferencePreviewCandidates(candidates: ImageReferenceCandidate[], nodes: WorkflowNode[]): ImageReferenceCandidate[] {
+  const storyboardFrameIds = new Set<string>();
+  const storyboardPreviews = nodes.flatMap((node) => {
+    const frames = node.data.kind === 'storyboard' ? node.data.storyboardFrames ?? [] : [];
+    if (!frames.length) return [];
+
+    const frameCandidates = frames.flatMap((frame) => {
+      const candidate = candidates.find(({ nodeId }) => nodeId === frame.id);
+      if (!candidate) return [];
+      storyboardFrameIds.add(candidate.nodeId);
+      return [candidate];
+    });
+    if (!frameCandidates.length) return [];
+
+    const sourceNode = node.data.storyboardSourceNodeId
+      ? nodes.find(({ id }) => id === node.data.storyboardSourceNodeId)
+      : undefined;
+    const sourceMedia = node.data.storyboardSourceIsDirect || !node.data.storyboardSourceNodeId
+      ? node.data.media
+      : sourceNode?.data.media;
+    const previewMedia = sourceMedia?.kind === 'image' && sourceMedia.url ? sourceMedia : undefined;
+    const rows = Math.max(1, Math.min(6, node.data.storyboardRows ?? Math.max(...frames.map(({ row }) => row))));
+    const columns = Math.max(1, Math.min(6, node.data.storyboardColumns ?? Math.max(...frames.map(({ column }) => column))));
+    const title = node.data.title || '分镜';
+
+    return [{
+      ...frameCandidates[0],
+      nodeId: `storyboard-preview-${node.id}`,
+      referenceName: '',
+      fileName: title,
+      url: previewMedia ? getWorkflowMediaUrl(previewMedia) : frameCandidates[0].url,
+      storageUrl: previewMedia?.storageUrl,
+      canReference: false,
+      storyboardGridPreview: { title, rows, columns, frameCount: frameCandidates.length },
+    }];
+  });
+
+  return [...candidates.filter(({ nodeId }) => !storyboardFrameIds.has(nodeId)), ...storyboardPreviews];
 }
 
 export function selectImageReferences(prompt: string, candidates: ImageReferenceCandidate[]): ImageReferenceCandidate[] {

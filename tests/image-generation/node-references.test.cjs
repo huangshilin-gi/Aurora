@@ -17,7 +17,7 @@ function load(file) {
 }
 const feature = (name) => load(path.join(root, 'src/features', `${name}.ts`));
 const { prepareReferenceUploads, uploadReferenceFiles } = feature('node-references/uploads');
-const { getImageReferences, runImageNodeGeneration, imageWorkflowSignature } = feature('image-generation/workflow');
+const { getImageReferencePreviewCandidates, getImageReferences, runImageNodeGeneration, imageWorkflowSignature } = feature('image-generation/workflow');
 const { runVideoNodeGeneration, videoWorkflowSignature } = feature('video-generation/workflow');
 const { getVideoReferences } = feature('video-generation/references');
 const { duplicateWorkflowSelection, isCanvasAssetDraggable, canvasAssetDragType } = load(path.join(root, 'src/lib/workflow-operations.ts'));
@@ -63,6 +63,65 @@ test('storyboard aliases preserve coordinates within the reference limit and han
   }
   assert.equal(createStoryboardFrameName({ kind: 'draw', title: '  场景 A · 夜景  ' }, 1, 2), '场景-A-夜景_1-2');
   assert.equal(createStoryboardFrameName({ kind: 'draw', title: '🎬' }, 1, 2), 'image_1-2');
+});
+
+test('storyboard source selection supports connected images and a directly uploaded original', () => {
+  const { directStoryboardSourceValue, getSelectedStoryboardSource, getStoryboardSourceNodes, getStoryboardSourceOptions } =
+    load(path.join(root, 'src/features/storyboard/source.ts'));
+  const connectedImage = { id: 'image-node', data: { kind: 'image', title: '生成图', media: asset('generated').media } };
+  const connectedVideo = { id: 'video-node', data: { kind: 'video', title: '视频', media: asset('movie', 'video').media } };
+  const edges = [
+    { id: 'image-edge', source: 'image-node', target: 'storyboard-node' },
+    { id: 'video-edge', source: 'video-node', target: 'storyboard-node' },
+  ];
+  const sourceNodes = getStoryboardSourceNodes([connectedImage, connectedVideo], edges, 'storyboard-node');
+  assert.deepEqual(sourceNodes.map(({ id }) => id), ['image-node']);
+
+  const uploadedMedia = { name: 'MacBook.png', mimeType: 'image/png', url: 'https://fixture.invalid/uploaded', kind: 'image' };
+  const data = { kind: 'storyboard', media: uploadedMedia, storyboardSourceNodeId: 'image-node', storyboardSourceIsDirect: false };
+  const options = getStoryboardSourceOptions(data, sourceNodes);
+  assert.deepEqual(options.map(({ value }) => value), ['image-node', directStoryboardSourceValue]);
+  assert.equal(getSelectedStoryboardSource(data, options).value, 'image-node');
+  assert.equal(getSelectedStoryboardSource({ ...data, storyboardSourceNodeId: undefined, storyboardSourceIsDirect: true }, options).media.name, 'MacBook.png');
+  assert.equal(getSelectedStoryboardSource({ kind: 'storyboard' }, getStoryboardSourceOptions({ kind: 'storyboard' }, []) ), undefined);
+});
+
+test('connecting a storyboard exposes all cropped frames as image references', () => {
+  const frames = Array.from({ length: 9 }, (_, index) => {
+    const row = Math.floor(index / 3) + 1;
+    const column = (index % 3) + 1;
+    const referenceName = `原图_${row}-${column}`;
+    return {
+      id: `storyboard-frame-${row}-${column}`,
+      referenceName,
+      media: { name: `${referenceName}.png`, kind: 'image', mimeType: 'image/png',
+        url: `https://fixture.invalid/${referenceName}`, storageUrl: `https://fixture.invalid/${referenceName}` },
+      row,
+      column,
+      width: 640,
+      height: 360,
+    };
+  });
+  const storyboard = { ...node('storyboard', []), id: 'storyboard-source', data: {
+    ...node('storyboard', []).data,
+    media: { name: 'original.png', kind: 'image', mimeType: 'image/png',
+      url: 'https://fixture.invalid/original', storageUrl: 'https://fixture.invalid/original' },
+    storyboardFrames: frames,
+  } };
+  const image = { ...node('image', []), id: 'image-target' };
+  const edges = [{ id: 'storyboard-image', source: storyboard.id, target: image.id }];
+  const nodes = syncWorkflowReferenceAssets([storyboard, image], edges);
+  const references = getImageReferences(image.id, nodes, edges);
+
+  assert.equal(references.length, 9);
+  assert.deepEqual(references.map(({ referenceName }) => referenceName), frames.map(({ referenceName }) => referenceName));
+  assert.ok(references.every(({ canReference }) => canReference));
+  assert.ok(references.every(({ fileName }) => fileName.endsWith('.png')));
+
+  const previews = getImageReferencePreviewCandidates(references, nodes);
+  assert.equal(previews.length, 1);
+  assert.equal(previews[0].url, '/api/storage/read?url=https%3A%2F%2Ffixture.invalid%2Foriginal');
+  assert.deepEqual(previews[0].storyboardGridPreview, { title: 'storyboard', rows: 3, columns: 3, frameCount: 9 });
 });
 
 test('the multi-angle preset keeps user descriptions and selected asset mentions', () => {
