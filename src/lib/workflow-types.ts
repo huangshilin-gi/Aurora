@@ -164,6 +164,7 @@ export type AgentImageSetProposalItem = {
 export type AgentImageSetProductInfoRow = {
   label: string;
   values: string[];
+  referenceNames?: string[];
 };
 
 export type AgentImageSetProductInfoLegacy = {
@@ -174,8 +175,17 @@ export type AgentImageSetProductInfoLegacy = {
   usageScenarios: string[];
 };
 
-export type WebSource = { title: string; url: string };
+export type WebSource = { title: string; url: string; referenceNames?: string[] };
 export type ProductEvidence = WebSource & { excerpt: string };
+export type AgentProductProfile = {
+  skillId: string;
+  referenceNames: string[];
+  productInfo: AgentImageSetProductInfoRow[];
+  globalStyle?: string;
+  productSources?: WebSource[];
+  productEvidence?: ProductEvidence[];
+  productResearchStatus?: 'unavailable' | 'no-sources' | 'verification-unavailable';
+};
 
 export type AgentImageSetProposal = {
   id: string;
@@ -230,7 +240,7 @@ export type AgentWorkflowTask = AgentWorkflowTaskBase & ({
   motionNodeId?: string;
 });
 
-export type AgentSkillCallout = { id: string; name: string; status: 'running' | 'complete' | 'failed' | 'cancelled'; stage?: 'research' | 'vision' | 'planning'; reused?: boolean };
+export type AgentSkillCallout = { id: string; name: string; supportingSkills?: Array<{ id: string; name: string }>; status: 'running' | 'complete' | 'failed' | 'cancelled'; stage?: 'research' | 'vision' | 'planning'; reused?: boolean };
 
 export type AgentExecutionStep = {
   id: 'routing' | 'research' | 'vision' | 'planning' | 'revision' | 'proposal' | 'canvas' | 'depth' | 'generation' | 'summary';
@@ -245,6 +255,7 @@ export type AgentMessage = {
   workflow?: AgentWorkflowTask;
   workflows?: AgentWorkflowTask[];
   imageSetProposal?: AgentImageSetProposal;
+  productProfile?: AgentProductProfile & { productReferenceKeys: string[] };
   skillCallout?: AgentSkillCallout;
   executionSteps?: AgentExecutionStep[];
   resultSummary?: AgentResultSummary;

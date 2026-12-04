@@ -23,7 +23,7 @@ const { getVideoReferences } = feature('video-generation/references');
 const { duplicateWorkflowSelection, isCanvasAssetDraggable, canvasAssetDragType } = load(path.join(root, 'src/lib/workflow-operations.ts'));
 const { clearCanvasAssetDrag, readCanvasAssetDrag, registerCanvasAssetDrag } = load(path.join(root, 'src/lib/canvas-asset-drag.ts'));
 const { syncWorkflowReferenceAssets } = load(path.join(root, 'src/lib/workflow-reference-assets.ts'));
-const { renameWorkflowNode, replaceReferenceName } = load(path.join(root, 'src/lib/workflow-node-names.ts'));
+const { getNextTextNodeTitle, renameWorkflowNode, replaceReferenceName } = load(path.join(root, 'src/lib/workflow-node-names.ts'));
 const { createStoryboardFrameName, referenceNamePattern } = feature('image-generation/references');
 const { getPresetReferencePrompt, multiAngleGridPresetId, multiAngleGridPresetLabel, characterThreeViewPresetId,
   characterThreeViewPresetLabel, productThreeViewPresetId, productThreeViewPresetLabel, updatePromptForImagePreset, withImagePresetTag } = feature('image-generation/presets');
@@ -92,6 +92,27 @@ test('all node kinds accept custom titles without changing their outputs or refe
     assert.equal(renameWorkflowNode(nodes, [], kind, nodes[0].data.title), nodes);
     assert.throws(() => renameWorkflowNode(nodes, [], kind, '   '), /不能为空/);
   }
+});
+
+test('new text nodes receive the next numbered title without colliding with existing text nodes', () => {
+  const textNode = (id, title) => ({ id, type: 'prompt', position: { x: 0, y: 0 },
+    data: { kind: 'prompt', title, body: '', accent: '' } });
+  assert.equal(getNextTextNodeTitle([]), '文本1');
+  assert.equal(getNextTextNodeTitle([textNode('legacy', '文本')]), '文本2');
+  assert.equal(getNextTextNodeTitle([
+    textNode('first', '文本1'), textNode('third', '文本3'),
+    { ...textNode('image', '文本20'), data: { kind: 'image', title: '文本20', body: '', accent: '' } },
+  ]), '文本4');
+});
+
+test('duplicated text nodes receive fresh sequential titles', () => {
+  const textNode = (id, title) => ({ id, type: 'prompt', position: { x: 0, y: 0 },
+    data: { kind: 'prompt', title, body: id, accent: '' } });
+  const nodes = [textNode('first', '文本1'), textNode('third', '文本3')];
+  const copies = duplicateWorkflowSelection(nodes, [], ['first', 'third']).nodes;
+
+  assert.deepEqual(copies.map(({ data }) => data.title), ['文本4', '文本5']);
+  assert.deepEqual(nodes.map(({ data }) => data.title), ['文本1', '文本3']);
 });
 
 test('material renaming updates exact downstream mentions through prompt nodes without mutating the original graph', () => {
@@ -371,7 +392,7 @@ test('connected material URLs are stored on the downstream node and removed when
   const sourceEdges = [
     { id: 'material-prompt', source: material.id, target: prompt.id },
     { id: 'prompt-image', source: prompt.id, target: image.id },
-    { id: 'material-video', source: material.id, target: video.id },
+    { id: 'prompt-video', source: prompt.id, target: video.id },
   ];
   const connectedNodes = syncWorkflowReferenceAssets(sourceNodes, sourceEdges);
   assert.equal(syncWorkflowReferenceAssets(connectedNodes, sourceEdges), connectedNodes);

@@ -13,6 +13,7 @@ import { getMediaDurationSeconds, getVideoReferences } from './references'
 import type { PublicVideoProviderConfig, VideoTask } from './types'
 import { withUploadedReferenceMentions } from '@/features/node-references/references'
 import { fetchWithPointsUpdate, pointsChangedEvent } from '@/features/points/balance'
+import { getLinkedPromptText, syncLinkedPrompt } from '@/lib/workflow-prompts'
 
 export type VideoFlow = {
   getNodes: () => WorkflowNode[]
@@ -40,6 +41,8 @@ export function videoWorkflowSignature(
     .map((edge) => edge.source)
     .sort()
   const sourceIds = new Set(direct)
+  const linkedPrompts = new Set(nodes.filter((item) => direct.includes(item.id) && item.data.kind === 'prompt').map((item) => item.id))
+  edges.filter((edge) => linkedPrompts.has(edge.target)).forEach((edge) => sourceIds.add(edge.source))
   const motions = nodes.filter(
     (item) => direct.includes(item.id) && item.data.kind === 'motion'
   )
@@ -49,7 +52,7 @@ export function videoWorkflowSignature(
       .forEach((edge) => sourceIds.add(edge.source))
   )
   return JSON.stringify({
-    prompt: node.data.body,
+    prompt: syncLinkedPrompt(node.data.body, node.data.linkedPromptSnapshot ?? '', getLinkedPromptText(id, nodes, edges)),
     config: getVideoNodeConfig(node),
     referenceAssets: node.data.referenceAssets,
     direct,
@@ -263,9 +266,14 @@ export async function runVideoNodeGeneration(
     throw new Error('该节点正在生成，请勿重复提交。')
   if (node.data.videoGenerationStatus === 'cancelled' && node.data.videoTaskId)
     throw new Error('上一次视频任务正在结算，请稍后重新生成。')
+  const linkedPrompt = getLinkedPromptText(id, flow.getNodes(), flow.getEdges());
+  const prompt = syncLinkedPrompt(node.data.body, node.data.linkedPromptSnapshot ?? '', linkedPrompt);
+  if (prompt !== node.data.body || (node.data.linkedPromptSnapshot ?? '') !== linkedPrompt) {
+    flow.updateNodeData(id, { body: prompt, linkedPromptSnapshot: linkedPrompt || undefined });
+  }
   const config = options.config ?? getVideoNodeConfig(node)
   const profile = getVideoModelProfile(config.model)
-  if (!node.data.body.trim() || node.data.body.length > 20_000)
+  if (!prompt.trim() || prompt.length > 20_000)
     throw new Error('提示词不能为空，且不能超过 20,000 个字符。')
   if (
     !profile.resolutions.includes(config.resolution) ||
@@ -278,7 +286,7 @@ export async function runVideoNodeGeneration(
   if (node.data.referenceAssets?.some((asset) => asset.media.uploadStatus))
     throw new Error('参考素材尚未上传完成，请等待上传或移除失败的素材。')
   const generationPrompt = withUploadedReferenceMentions(
-    node.data.body,
+    prompt,
     node.data.referenceAssets
   )
   if (generationPrompt.length > 20_000)

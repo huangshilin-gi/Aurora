@@ -19,6 +19,7 @@ import { imageReferenceAccept } from '@/features/node-references/uploads';
 import type { PublicImageProviderConfig } from '@/features/image-generation/types';
 import type { ImageNodeConfig, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
 import { getImageReferences, runImageNodeGeneration, syncLinkedPrompt } from '@/features/image-generation/workflow';
+import { getLinkedPromptText, getPromptNodeText } from '@/lib/workflow-prompts';
 import { maxImageCount } from '@/features/image-generation/count';
 import { ImagePresetDialog } from './ImagePresetDialog';
 import { GenerationPanelDialog } from '../shared/GenerationPanelDialog';
@@ -30,14 +31,7 @@ const imagePresetIcon = 'icon-yushewenti4';
 export function ImageGenerationToolbar({ id, data }: { id: string; data: WorkflowNode['data'] }) {
   const flow = useReactFlow<WorkflowNode>();
   // 只订阅当前图像节点直连的提示词文本；上游节点编辑后预览和下一次生成会立即更新。
-  const linkedPrompt = useStore((state) => {
-    const sourceIds = new Set(state.edges.filter((edge) => edge.target === id).map((edge) => edge.source));
-    return state.nodes
-      .filter((node) => sourceIds.has(node.id) && node.data?.kind === 'prompt')
-      .map((node) => typeof node.data.body === 'string' ? node.data.body.trim() : '')
-      .filter(Boolean)
-      .join('\n\n');
-  });
+  const linkedPrompt = useStore((state) => getLinkedPromptText(id, state.nodes as WorkflowNode[], state.edges as WorkflowEdge[]));
   // 图片可直接连入生图节点，也可先连到提示词节点，再由提示词节点把素材与 @ 引用传入。
   const referenceEdges = useStore((state) => {
     const incoming = state.edges.filter((edge) => edge.target === id);
@@ -46,6 +40,9 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
   }, shallow);
   const referenceNodeIds = useMemo(() => new Set([id, ...referenceEdges.map((edge) => edge.source)]), [id, referenceEdges]);
   const referenceNodes = useStore((state) => (state.nodes as WorkflowNode[]).filter((node) => referenceNodeIds.has(node.id)), shallow);
+  const linkedTextNodes = useMemo(() => referenceNodes.filter((node) => node.data.kind === 'prompt').map((node) => ({
+    nodeId: node.id, title: node.data.title || '文本', content: getPromptNodeText(node),
+  })), [referenceNodes]);
   const connectedMaterials = useMemo<PromptReferenceCandidate[]>(() => getImageReferences(id, referenceNodes, referenceEdges), [id, referenceNodes, referenceEdges]);
   const uploads = useNodeReferenceUploads(id, 'image', 16);
   const referenceAssets = data.referenceAssets ?? [];
@@ -170,7 +167,7 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
           onSubmit={(event) => { event.preventDefault(); handleGenerate(); }}>
           <div className="flex items-start gap-3">
             <div className="min-w-0 flex-1">
-              <ReferenceMediaPicker candidates={connectedMaterials} uploads={referenceAssets} accept={imageReferenceAccept} label="上传参考图片" disabled={isGenerating}
+              <ReferenceMediaPicker candidates={connectedMaterials} textNodes={linkedTextNodes} uploads={referenceAssets} accept={imageReferenceAccept} label="上传参考图片" disabled={isGenerating}
                 isUploading={isUploading} error={uploads.error} onUpload={uploads.upload} onRemove={(referenceId) => {
                   const prompt = uploads.remove(referenceId);
                   if (prompt !== undefined) setConfig((current) => ({ ...current, prompt }));

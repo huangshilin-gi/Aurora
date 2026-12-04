@@ -30,6 +30,7 @@ type PromptReferenceEditorProps = {
   value: string;
   candidates: PromptReferenceCandidate[];
   textNodes?: PromptTextNodeReference[];
+  onTextNodeReference?: (node: PromptTextNodeReference) => void;
   onChange: (value: string, fixedPrefixPresent: boolean) => void;
   disabled?: boolean;
   ariaLabel: string;
@@ -295,6 +296,7 @@ export function PromptReferenceEditor({
   value,
   candidates,
   textNodes,
+  onTextNodeReference,
   onChange,
   disabled = false,
   ariaLabel,
@@ -567,7 +569,8 @@ export function PromptReferenceEditor({
     setActiveCategory(null);
     setMentionQuery(null);
     onChange(serializePromptNode(editor), hasFixedPrefixChip(editor, fixedPrefix));
-  }, [disabled, fixedPrefix, onChange]);
+    onTextNodeReference?.(textNode);
+  }, [disabled, fixedPrefix, onChange, onTextNodeReference]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (disabled) return;

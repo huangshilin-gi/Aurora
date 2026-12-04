@@ -3,7 +3,8 @@ import { getWorkflowMediaUrl } from '@/lib/media-url';
 import { getSupportedImageMimeType, referenceNamePattern } from '@/features/image-generation/references';
 import type { PromptReferenceCandidate } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
 import { getVideoReferenceMimeType } from '@/features/video-generation/references';
-import { productReferenceSignature, type AgentProductProfile } from './plans';
+import type { AgentProductProfile } from '@/lib/workflow-types';
+import { productReferenceSignature } from './plans';
 
 export type AgentMediaAsset = PromptReferenceCandidate & {
   media: WorkflowMediaAsset;
@@ -17,28 +18,50 @@ export function collectAgentProductProfiles(messages: AgentMessage[], images: Ag
     .map(({ media, referenceName }) => [imageAssetKey(media), referenceName]));
   const availableNames = new Set([...imageNamesByKey.values()].map((name) => name.toLowerCase()));
   const profiles = new Map<string, { profile: AgentProductProfile; priority: number }>();
+  const addProfile = (profile: AgentProductProfile, priority: number) => {
+    const scoped = profile.productInfo.some(({ referenceNames }) => referenceNames?.length)
+      || profile.productEvidence?.some(({ referenceNames }) => referenceNames?.length);
+    const candidates = scoped ? profile.referenceNames.map((referenceName) => ({
+      ...profile,
+      referenceNames: [referenceName],
+      productInfo: profile.productInfo.filter((row) => !row.referenceNames?.length || row.referenceNames.includes(referenceName)),
+      productSources: profile.productSources?.filter((source) => !source.referenceNames?.length || source.referenceNames.includes(referenceName)),
+      productEvidence: profile.productEvidence?.filter((source) => !source.referenceNames?.length || source.referenceNames.includes(referenceName)),
+    })) : [profile];
+    for (const candidate of candidates) {
+      if (scoped && (candidate.productSources?.length || candidate.productEvidence?.length)) delete candidate.productResearchStatus;
+      const signature = productReferenceSignature(candidate.referenceNames);
+      const key = `${candidate.skillId}:${signature}`;
+      if ((profiles.get(key)?.priority ?? -1) < priority) profiles.set(key, { profile: candidate, priority });
+    }
+  };
   for (const message of [...messages].reverse()) {
+    const saved = message.role === 'assistant' ? message.productProfile : undefined;
+    if (saved) {
+      const referenceNames = saved.productReferenceKeys.map((key) => imageNamesByKey.get(key));
+      if (!referenceNames.length || !referenceNames.every((name): name is string => Boolean(name))) continue;
+      const { productReferenceKeys: _keys, ...profile } = saved;
+      addProfile({ ...profile, referenceNames }, 2);
+      continue;
+    }
     const proposal = message.imageSetProposal;
     if (!proposal?.productInfo) continue;
     const referenceNames = proposal.productReferenceKeys
       ? proposal.productReferenceKeys.map((key) => imageNamesByKey.get(key))
       : [...new Set(proposal.items.flatMap(({ plan }) => plan.referenceNames))];
     if (!referenceNames.length || !referenceNames.every((name): name is string => Boolean(name && availableNames.has(name.toLowerCase())))) continue;
-    const signature = productReferenceSignature(referenceNames);
-    const key = `${proposal.skillId}:${signature}`;
     // Older plans never carried forward research. Prefer their researched snapshot over a later, text-only draft.
     const researched = proposal.productSources?.length
       || message.executionSteps?.some(({ id, status }) => (id === 'research' || id === 'vision') && status === 'complete');
     const priority = proposal.productReferenceKeys ? 2 : researched ? 1 : 0;
-    if ((profiles.get(key)?.priority ?? -1) >= priority) continue;
     const info = proposal.productInfo;
     const productInfo = Array.isArray(info) ? info.map((row) => row.label === '商品' ? { ...row, label: '商品名称' } : row) : [
       { label: '商品名称', values: [info.product] },
       { label: '类目', values: [info.category] },
       { label: '卖点池', values: info.sellingPoints },
     ];
-    profiles.set(key, { priority, profile: { skillId: proposal.skillId, referenceNames, productInfo, globalStyle: proposal.globalStyle,
-      productSources: proposal.productSources, productEvidence: proposal.productEvidence, productResearchStatus: proposal.productResearchStatus } });
+    addProfile({ skillId: proposal.skillId, referenceNames, productInfo, globalStyle: proposal.globalStyle,
+      productSources: proposal.productSources, productEvidence: proposal.productEvidence, productResearchStatus: proposal.productResearchStatus }, priority);
   }
   return [...profiles.values()].slice(0, 12).map(({ profile }) => profile);
 }

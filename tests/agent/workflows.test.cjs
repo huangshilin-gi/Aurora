@@ -128,6 +128,37 @@ test('product evidence remains complete and reusable for the exact source produc
   const anotherProduct = attachment('camera');
   const otherProfile = collectAgentProductProfiles([proposal], collectAgentImages([], [], [anotherProduct]));
   assert.deepEqual(otherProfile, [], 'a profile cannot cross to a different product image');
+
+  const secondProduct = attachment('watch');
+  const twoImages = collectAgentImages([], [], [product, secondProduct]);
+  const [firstName, secondName] = twoImages.map(({ referenceName }) => referenceName);
+  const multiProductProposal = {
+    ...proposal,
+    id: 'multi-product-plan',
+    productReferenceKeys: twoImages.map(({ media }) => imageAssetKey(media)),
+    productInfo: [
+      { label: '商品名称', values: ['MacBook Air'], referenceNames: [firstName] },
+      { label: '重量', values: ['120 克'], referenceNames: [firstName] },
+      { label: '商品名称', values: ['运动手表'], referenceNames: [secondName] },
+      { label: '重量', values: ['48 克'], referenceNames: [secondName] },
+    ],
+    productSources: [
+      { title: '电脑官方页', url: 'https://brand.example/laptop', referenceNames: [firstName] },
+      { title: '手表官方页', url: 'https://brand.example/watch', referenceNames: [secondName] },
+    ],
+    productEvidence: [
+      { title: '电脑官方页', url: 'https://brand.example/laptop', excerpt: '电脑资料', referenceNames: [firstName] },
+      { title: '手表官方页', url: 'https://brand.example/watch', excerpt: '手表资料', referenceNames: [secondName] },
+    ],
+    items: twoImages.map(({ referenceName }, index) => ({ id: `item-${index}`, slot: '卖点图', direction: '展示商品数据',
+      plan: { ...plan, referenceNames: [referenceName] } })),
+  };
+  const separateProfiles = collectAgentProductProfiles([{ role: 'assistant', text: '分别制作两款商品', imageSetProposal: multiProductProposal }], twoImages);
+  assert.equal(separateProfiles.length, 2);
+  assert.deepEqual(separateProfiles.map(({ productInfo }) => productInfo.map(({ label }) => label)), [
+    ['商品名称', '重量'], ['商品名称', '重量'],
+  ]);
+  assert.deepEqual(separateProfiles.map(({ productEvidence: evidence }) => evidence?.[0].excerpt), ['电脑资料', '手表资料']);
 });
 
 test('renamed material and layer aliases replace cached names and follow undo without renaming other gallery images', () => {
@@ -359,8 +390,14 @@ test('manual generation still merges linked prompt nodes and checks their refere
   const built = build();
   const output = built.nodes.at(-1);
   const prompt = { id: 'prompt', position: { x: 0, y: 0 }, data: { kind: 'prompt', body: '增加暖色光线' } };
-  const config = getImageNodeConfig(output, [...built.nodes, prompt], [...built.edges, { source: prompt.id, target: output.id }]);
+  const analyzedText = { id: 'prompt-analysis', position: { x: 0, y: 0 }, data: {
+    kind: 'prompt', title: '文本1', body: '视觉分析请求', analysis: '保留耳机的软垫和银灰色外壳。',
+  } };
+  const config = getImageNodeConfig(output, [...built.nodes, prompt, analyzedText], [...built.edges,
+    { source: prompt.id, target: output.id }, { source: analyzedText.id, target: output.id }]);
   assert.ok(config.prompt.includes('增加暖色光线'));
+  assert.ok(config.prompt.includes('保留耳机的软垫和银灰色外壳。'));
+  assert.ok(!config.prompt.includes('视觉分析请求'));
   assert.ok(config.prompt.includes(plan.prompt));
 });
 

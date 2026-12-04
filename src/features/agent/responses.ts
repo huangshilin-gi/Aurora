@@ -1,6 +1,6 @@
 import { Validator, type Schema } from '@cfworker/json-schema';
 import { randomUUID } from 'node:crypto';
-import type { AgentImageSetProposal, AgentImagePlan, AgentVideoPlan } from '@/lib/workflow-types';
+import type { AgentImageSetProposal, AgentImagePlan, AgentProductProfile, AgentVideoPlan } from '@/lib/workflow-types';
 import { parseProductEvidence, parseWebSources } from '@/lib/web-sources';
 import { imagePlanAspectRatios, imagePlanSchema, imagePlanSizes, maxImageSetPlanItems, parseImagePlan, type AgentPlanningContext } from './plans';
 import { createVideoPlanSchema, parseVideoPlan } from './video-plans';
@@ -10,11 +10,16 @@ export const agentResponseToolName = 'submit_agent_response';
 
 export type AgentResponse =
   | { kind: 'reply' | 'clarification'; message: string; plan: null }
+  | { kind: 'product_research_reply'; message: string; profile: AgentProductProfile }
   | { kind: 'image_workflow'; message: null; plan: AgentImagePlan }
   | { kind: 'image_revision'; message: null; targetId: string; plan: AgentImagePlan }
-  | { kind: 'image_set_proposal'; message: null; plan: AgentImageSetProposal }
+  | { kind: 'image_set_proposal' | 'image_set_workflow'; message: null; plan: AgentImageSetProposal }
   | { kind: 'image_set_confirmation'; message: null; proposalId: string }
   | { kind: 'video_workflow'; message: null; plan: AgentVideoPlan };
+
+function productInfoKey(row: AgentProductProfile['productInfo'][number]) {
+  return `${row.label}${row.referenceNames?.length ? ` @${row.referenceNames.join(', @')}` : ''}`;
+}
 
 /** Bind the available models and image aliases into each request's schema. */
 export function createAgentResponseSchema(context: AgentPlanningContext, models: string[], videoModel = '', skill?: AgentSkill): Schema {
@@ -41,14 +46,29 @@ export function createAgentResponseSchema(context: AgentPlanningContext, models:
       },
     },
   };
+  const productInfoSchema: Schema = {
+    type: 'array', maxItems: 20,
+    items: {
+      type: 'object', additionalProperties: false, required: ['label', 'values'],
+      properties: {
+        label: { type: 'string', minLength: 1, maxLength: 80, pattern: '\\S' },
+        values: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 500, pattern: '\\S' } },
+        referenceNames: { type: 'array', minItems: 1, maxItems: 16, uniqueItems: true, items: { type: 'string', enum: names } },
+      },
+    },
+  };
+  const researchReplySchema: Schema = {
+    type: 'object', additionalProperties: false, required: ['productInfo'],
+    properties: { productInfo: { ...productInfoSchema, minItems: 1, description: '保存用户明确给定、清晰可辨或同款资料已确认的事实；多件商品分别填写，并用 referenceNames 标记对应素材。疑似结果只在回复中说明。' } },
+  };
   const imageSetPlanSchema: Schema = {
     type: 'object', additionalProperties: false,
     required: ['title', 'summary', 'productInfo', 'globalStyle', 'items', ...(context.productSearchResults ? ['productSourceUrls'] : []),
       ...(context.productProfile ? ['updatedProductFields'] : [])],
     properties: {
       ...(context.productProfile ? { updatedProductFields: {
-        type: 'array', uniqueItems: true, items: { type: 'string', enum: context.productProfile.productInfo.map(({ label }) => label) },
-        description: '仅在用户明确纠正或本轮有新证据时，填写需要更新的已有商品字段名，并在 productInfo 中给出更新后的完整值。只调整图位或视觉布局时填空数组。',
+        type: 'array', uniqueItems: true, items: { type: 'string', enum: context.productProfile.productInfo.map(productInfoKey) },
+        description: '仅在用户明确纠正或本轮有新证据时，填写需要更新的已有字段。带商品范围的字段名需照抄其后的 @素材名。只调整图位或视觉布局时填空数组。',
       } } : {}),
       ...(context.productSearchResults ? { productSourceUrls: {
         type: 'array', maxItems: 8, uniqueItems: true,
@@ -58,15 +78,8 @@ export function createAgentResponseSchema(context: AgentPlanningContext, models:
       title: { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S' },
       summary: { type: 'string', minLength: 1, maxLength: 2000, pattern: '\\S' },
       productInfo: {
-        type: 'array', minItems: context.productProfile ? 0 : 1, maxItems: 20,
-        description: '按当前技能要求整理的信息项。复用的商品字段由工单保留，可省略未更新的字段。label 与 values 的语义由技能正文规定。',
-        items: {
-          type: 'object', additionalProperties: false, required: ['label', 'values'],
-          properties: {
-            label: { type: 'string', minLength: 1, maxLength: 80, pattern: '\\S' },
-            values: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 500, pattern: '\\S' } },
-          },
-        },
+        ...productInfoSchema, minItems: context.productProfile ? 0 : 1,
+        description: '按当前技能要求整理的信息项。多件商品分别填写 referenceNames 归属。复用的商品字段由工单保留，可省略未更新的字段。',
       },
       globalStyle: { type: 'string', minLength: 1, maxLength: 500, pattern: '\\S' },
       items: {
@@ -92,6 +105,7 @@ export function createAgentResponseSchema(context: AgentPlanningContext, models:
     },
   };
   const canReturnImageSetProposal = !context.revisionTargetId && skill?.executor === 'image-set-workflow' && imageAvailable;
+  const canReturnImageSetWorkflow = canReturnImageSetProposal && !context.pendingProposal && !context.requiresImageSetConfirmation;
   const revisionTargets = context.revisionTargetId
     ? context.imageRevisionTargets?.filter(({ id }) => id === context.revisionTargetId) ?? []
     : models.length && (!skill || skill.supportsImageRevision) ? context.imageRevisionTargets ?? [] : [];
@@ -113,9 +127,10 @@ export function createAgentResponseSchema(context: AgentPlanningContext, models:
     type: 'object', additionalProperties: false,
     required: ['kind', 'message', 'plan'],
     properties: {
-      kind: { type: 'string', enum: ['reply', 'clarification', ...(allowImage ? ['image_workflow'] : []), ...(revisionTargets.length ? ['image_revision'] : []), ...(canReturnImageSetProposal ? ['image_set_proposal'] : []), ...(canConfirmImageSet ? ['image_set_confirmation'] : []), ...(allowVideo ? ['video_workflow'] : [])] },
-      message: { type: ['string', 'null'], minLength: 1, maxLength: 4000, pattern: '\\S', description: 'reply 或 clarification 的中文回复；生成工单、图片方案或方案确认必须为 null' },
-      plan: { anyOf: [...(allowImage ? [planSchema] : []), ...(revisionTargets.length ? [imageRevisionSchema] : []), ...(allowVideo ? [createVideoPlanSchema(context, videoModel)] : []), ...(canReturnImageSetProposal ? [imageSetPlanSchema] : []), ...(canConfirmImageSet ? [confirmationSchema] : []), { type: 'null' }], description: '对应图片、视频工单、图片组方案、单图续改或确认动作' },
+      kind: { type: 'string', enum: ['reply', 'clarification', ...(context.productResearchTarget ? ['product_research_reply'] : []), ...(allowImage ? ['image_workflow'] : []), ...(revisionTargets.length ? ['image_revision'] : []), ...(canReturnImageSetProposal ? ['image_set_proposal'] : []), ...(canReturnImageSetWorkflow ? ['image_set_workflow'] : []), ...(canConfirmImageSet ? ['image_set_confirmation'] : []), ...(allowVideo ? ['video_workflow'] : [])],
+        description: 'image_set_workflow 立即生成。image_set_proposal 等待确认，用于完整套图、用户要求先看方案、修改待确认方案或补查后仍有影响出图的关键缺口。' },
+      message: { type: ['string', 'null'], minLength: 1, maxLength: 4000, pattern: '\\S', description: 'reply、clarification 或 product_research_reply 的中文回复；生成工单、图片方案或方案确认必须为 null' },
+      plan: { anyOf: [...(allowImage ? [planSchema] : []), ...(revisionTargets.length ? [imageRevisionSchema] : []), ...(allowVideo ? [createVideoPlanSchema(context, videoModel)] : []), ...(canReturnImageSetProposal ? [imageSetPlanSchema] : []), ...(canConfirmImageSet ? [confirmationSchema] : []), ...(context.productResearchTarget ? [researchReplySchema] : []), { type: 'null' }], description: '对应生成方案、确认动作或可归档的商品事实' },
     },
   };
 }
@@ -142,21 +157,41 @@ export function parseAgentResponse(value: unknown, context: AgentPlanningContext
     const specifications = selection.kind === 'image' ? { size: selection.size } : { kind: 'video', resolution: selection.resolution };
     value = { ...value, plan: { ...value.plan, model: selection.model, aspectRatio: selection.aspectRatio, ...specifications } };
   }
-  if (selection?.kind === 'image' && skill?.executor === 'image-set-workflow' && isRecord(value) && value.kind === 'image_set_proposal'
+  if (selection?.kind === 'image' && skill?.executor === 'image-set-workflow' && isRecord(value) && isImageSetResponse(value.kind)
     && isRecord(value.plan) && Array.isArray(value.plan.items)) {
     const specifications = { model: selection.model, aspectRatio: selection.aspectRatio, size: selection.size };
     value = { ...value, plan: { ...value.plan, items: value.plan.items.map((item) => isRecord(item) ? { ...item, ...specifications } : item) } };
   }
-  if (context.productSearchResults && isRecord(value) && value.kind === 'image_set_proposal'
+  if (context.productSearchResults && isRecord(value) && isImageSetResponse(value.kind)
     && isRecord(value.plan) && value.plan.productSourceUrls === undefined) {
     value = { ...value, plan: { ...value.plan, productSourceUrls: [] } };
   }
-  if (context.productProfile && isRecord(value) && value.kind === 'image_set_proposal'
+  if (context.productProfile && isRecord(value) && isImageSetResponse(value.kind)
     && isRecord(value.plan) && value.plan.updatedProductFields === undefined) {
     value = { ...value, plan: { ...value.plan, updatedProductFields: [] } };
   }
   if (!new Validator(createAgentResponseSchema(context, models, videoModel, skill)).validate(value).valid) return null;
   const response = value as { kind: AgentResponse['kind']; message: string | null; plan: unknown };
+  if (response.kind === 'product_research_reply') {
+    if (!context.productResearchTarget || !response.message || !isRecord(response.plan) || !Array.isArray(response.plan.productInfo)) return null;
+    const previous = context.productProfile;
+    const rows = new Map(previous?.productInfo.map((row) => [productInfoKey(row), row]));
+    for (const { label, values, referenceNames } of response.plan.productInfo) {
+      const field = label.trim();
+      const confirmed = values.map((value: string) => value.trim()).filter((value: string) => value && value !== '未提供');
+      const scope = referenceNames?.length ? referenceNames
+        : context.productResearchTarget.referenceNames.length === 1 ? context.productResearchTarget.referenceNames : undefined;
+      const row = { label: field, values: confirmed, ...(scope ? { referenceNames: scope } : {}) };
+      if (confirmed.length) rows.set(productInfoKey(row), row);
+    }
+    const sources = [...(context.productSearchResults ?? []), ...(previous?.productSources ?? [])];
+    const evidence = [...(context.productSearchArchive ?? []), ...(previous?.productEvidence ?? [])];
+    return { kind: 'product_research_reply', message: response.message.trim(), profile: {
+      ...previous, ...context.productResearchTarget,
+      productInfo: [...rows.values()].slice(0, 20), productSources: parseWebSources(sources), productEvidence: parseProductEvidence(evidence),
+      productResearchStatus: context.productResearchStatus,
+    } };
+  }
   if (response.kind === 'image_revision') {
     if (response.message !== null || !isRecord(response.plan)) return null;
     const { targetId, ...patch } = response.plan;
@@ -183,13 +218,13 @@ export function parseAgentResponse(value: unknown, context: AgentPlanningContext
     const plan = parseImagePlan(response.plan, context, models, requiredNames);
     return plan ? { kind: 'image_workflow', message: null, plan } : null;
   }
-  if (response.kind === 'image_set_proposal') {
+  if (isImageSetResponse(response.kind)) {
     // Some compatible model endpoints serialize the empty message as "null".
     if ((response.message !== null && response.message !== 'null') || skill?.executor !== 'image-set-workflow' || !isRecord(response.plan)) return null;
     const source = response.plan as unknown as {
       title: string;
       summary: string;
-      productInfo: Array<{ label: string; values: string[] }>;
+      productInfo: Array<{ label: string; values: string[]; referenceNames?: string[] }>;
       productSourceUrls?: string[];
       updatedProductFields?: string[];
       globalStyle: string;
@@ -206,10 +241,13 @@ export function parseAgentResponse(value: unknown, context: AgentPlanningContext
         size: item.size,
         model: item.model,
         count: 1,
-      }, context, models, requiredNames);
+      }, context, models, []);
       if (!plan || (skill.requires?.includes('product-image') && !plan.referenceNames.length)) return null;
       items.push({ id: randomUUID(), slot: item.slot as string, direction: item.direction as string, plan });
     }
+    const referencedNames = new Set(items.flatMap(({ plan }) => plan.referenceNames.map((name) => name.toLocaleLowerCase())));
+    const requiredPlanNames = context.pendingProposal ? explicitNames : requiredNames;
+    if (requiredPlanNames.some((name) => !referencedNames.has(name.toLocaleLowerCase()))) return null;
     const pending = context.pendingProposal;
     const references = (entries: AgentImageSetProposal['items']) => [...new Set(entries.flatMap(({ plan }) => plan.referenceNames.map((name) => name.toLowerCase())))].sort().join(',');
     const matchedSources = context.productSearchResults?.filter(({ url }) => source.productSourceUrls?.includes(url));
@@ -226,13 +264,15 @@ export function parseAgentResponse(value: unknown, context: AgentPlanningContext
       { label: '类目', values: [pending.productInfo.category] },
       { label: '卖点池', values: pending.productInfo.sellingPoints },
     ] : undefined) : undefined);
-    const productInfo = new Map(oldProductInfo?.map((row) => [row.label, row]));
+    const productInfo = new Map(oldProductInfo?.map((row) => [productInfoKey(row), row]));
     const updated = new Set(source.updatedProductFields);
-    for (const { label, values } of source.productInfo) {
+    for (const { label, values, referenceNames } of source.productInfo) {
       const field = label.trim();
-      if (!productInfo.has(field) || updated.has(field)) productInfo.set(field, { label: field, values: values.map((entry) => entry.trim()) });
+      const row = { label: field, values: values.map((entry) => entry.trim()), ...(referenceNames?.length ? { referenceNames } : {}) };
+      const key = productInfoKey(row);
+      if (!productInfo.has(key) || updated.has(key)) productInfo.set(key, row);
     }
-    return { kind: 'image_set_proposal', message: null, plan: {
+    return { kind: response.kind, message: null, plan: {
       id: randomUUID(), skillId: skill.id, title: source.title.trim(), summary: source.summary.trim(),
       productInfo: [...productInfo.values()].slice(0, 20),
       ...(productSources?.length ? { productSources } : {}),
@@ -251,4 +291,8 @@ export function parseAgentResponse(value: unknown, context: AgentPlanningContext
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isImageSetResponse(kind: unknown): kind is 'image_set_proposal' | 'image_set_workflow' {
+  return kind === 'image_set_proposal' || kind === 'image_set_workflow';
 }

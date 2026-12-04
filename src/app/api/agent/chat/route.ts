@@ -9,7 +9,7 @@ import { getPublicImageProviderConfig } from '@/features/image-generation/config
 import { extractMentionedReferenceNames } from '@/features/image-generation/references';
 import { parseAgentGenerationSelection } from '@/features/agent/generation-settings';
 import { requirePointsUser } from '@/lib/points';
-import { loadAgentSkills, selectSkillReferenceImages, type AgentSkill, type AgentSkillTool } from '@/features/agent/skill-registry';
+import { getAgentToolDeclaration, loadAgentSkills, selectAgentToolReferenceImages, type AgentSkill, type AgentSkillTool, type AgentSkillToolDeclaration } from '@/features/agent/skill-registry';
 import { analyzeWithDoubaoVision, DoubaoVisionError, reviewImageSearchWithDoubaoVision } from '@/lib/doubao-vision';
 import { searchImageWithDoubao } from '@/lib/doubao-search';
 
@@ -34,6 +34,12 @@ function removeSkillLabel(text: string, skill?: AgentSkill) {
   const prefix = [`使用技能：${skill.name}`, `使用技能: ${skill.name}`]
     .find((candidate) => text.startsWith(candidate));
   return prefix ? text.slice(prefix.length).trimStart() : text;
+}
+
+function requestsCompleteImageSet(text: string) {
+  const asksForSet = /(?:套图|一套.{0,8}(?:图|图片)|整套.{0,8}(?:图|图片)|全套.{0,8}(?:图|图片))/u.test(text);
+  const rejectsSet = /(?:不|别|无须|无需|不用).{0,5}(?:套图|一套|整套|全套)/u.test(text);
+  return asksForSet && !rejectsSet;
 }
 
 function sendEvent(controller: ReadableStreamDefaultController<Uint8Array>, data: unknown) {
@@ -78,17 +84,26 @@ export async function POST(request: Request) {
   }
 
   let skill: AgentSkill | undefined;
+  let supportingSkills: AgentSkill[] = [];
   let selectedTools: AgentSkillTool[] = [];
   let continuation: 'revision' | 'proposal' | undefined;
   let planningMessages = messages;
   let referenceAssets: NonNullable<AgentPlanningContext['visualAssets']> = [];
+  let searchTool: AgentSkillToolDeclaration | undefined;
+  let visionTool: AgentSkillToolDeclaration | undefined;
+  let searchInstructions: string | undefined;
+  let routeUnavailable = false;
   try {
     const skills = await loadAgentSkills();
     const currentText = messages.at(-1)!.content;
     const pending = context.pendingProposal;
     const pendingSkill = pending && skills.find(({ id, executor }) => id === pending.skillId && executor === 'image-set-workflow');
     const targets = context.imageRevisionTargets ?? [];
-    const selectedNames = context.visualAssets?.filter((asset) => asset.selected).map((asset) => asset.referenceName) ?? [];
+    const uploads = messages.at(-1)?.attachments ?? [];
+    const uploadedNames = context.visualAssets?.filter(({ url, storageUrl }) => uploads.some((asset) => asset.url === (storageUrl ?? url)))
+      .map(({ referenceName }) => referenceName) ?? [];
+    const selectedNames = uploadedNames.length ? uploadedNames
+      : context.visualAssets?.filter((asset) => asset.selected).map((asset) => asset.referenceName) ?? [];
     const currentReferences = explicitNames.length ? explicitNames : selectedNames;
     const profiles = context.previousProductProfiles ?? [];
     delete context.previousProductProfiles;
@@ -96,15 +111,29 @@ export async function POST(request: Request) {
       skills.some(({ id, reusableProductFields }) => id === skillId && reusableProductFields?.length)
       && (Boolean(productEvidence?.length) || Boolean(productResearchStatus)
         || productInfo.some(({ values }) => values.some((value) => value !== '未提供'))));
-    const activeProfile = context.generation?.kind !== 'video' && !currentReferences.length && eligibleProfiles.length === 1
-      ? eligibleProfiles[0] : undefined;
+    const recentReferences = messages.slice(0, -1).reverse().filter(({ role }) => role === 'user')
+      .map(({ content }) => extractMentionedReferenceNames(content)).find((names) => names.length);
+    const activeProfile = !currentReferences.length ? recentReferences
+      ? eligibleProfiles.find(({ referenceNames }) => productReferenceSignature(referenceNames) === productReferenceSignature(recentReferences))
+      : eligibleProfiles.length === 1 ? eligibleProfiles[0] : undefined : undefined;
     const matchingProfiles = currentReferences.length
-      ? profiles.filter(({ referenceNames }) => productReferenceSignature(referenceNames) === productReferenceSignature(currentReferences))
+      ? profiles.flatMap((profile) => {
+        const exact = productReferenceSignature(profile.referenceNames) === productReferenceSignature(currentReferences);
+        if (exact) return [profile];
+        const containsReferences = currentReferences.every((name) => profile.referenceNames.some((referenceName) => referenceName.toLowerCase() === name.toLowerCase()));
+        if (!containsReferences || !profile.productInfo.some(({ referenceNames }) => referenceNames?.length)) return [];
+        const matches = (names?: string[]) => !names?.length || names.some((name) => currentReferences.some((selected) => selected.toLowerCase() === name.toLowerCase()));
+        return [{ ...profile, referenceNames: currentReferences,
+          productInfo: profile.productInfo.filter(({ referenceNames }) => matches(referenceNames)),
+          productSources: profile.productSources?.filter(({ referenceNames }) => matches(referenceNames)),
+          productEvidence: profile.productEvidence?.filter(({ referenceNames }) => matches(referenceNames)),
+        }];
+      })
       : [];
     const reusableProfile = activeProfile ?? (matchingProfiles.length === 1 ? matchingProfiles[0] : undefined);
     const reusableSkill = reusableProfile && skills.find(({ id, reusableProductFields }) => id === reusableProfile.skillId && reusableProductFields?.length);
     const options = [...(pendingSkill ? ['proposal'] : []), ...(reusableSkill ? ['product'] : []), ...targets.map(({ id }) => `image:${id}`)];
-    if (pendingSkill && pending && /^(?:确认(?:[，,\s]+按(?:这个|此)?方案开始生成)?|按(?:这个|此)?方案开始生成)[。！!\s]*$/u.test(currentText)) {
+    if (pendingSkill && pending && !uploads.length && /^(?:确认(?:[，,\s]+按(?:这个|此)?方案开始生成)?|同意|可以|就这样|开始生成|按(?:这个|此)?方案(?:开始生成|执行))[。！!\s]*$/u.test(currentText)) {
       return eventResponse([
         { type: 'skill', id: pendingSkill.id, name: pendingSkill.name, continuation: 'proposal' },
         { type: 'image_set_confirmation', proposalId: pending.id },
@@ -117,9 +146,9 @@ export async function POST(request: Request) {
       selectedImageNames: selectedNames,
       textNodes: context.textNodes?.map(({ title, content }) => ({ title, content: content.slice(0, 2000) })),
       matchingProductProfiles: matchingProfiles.map(({ skillId, referenceNames, productInfo, globalStyle, productSources, productEvidence, productResearchStatus }) => ({
-        skillId, referenceNames, productInfo, globalStyle,
-        confirmedSources: productSources?.map(({ title, url }) => ({ title, url })) ?? [], confirmedSourceCount: productSources?.length ?? 0,
-        archivedExcerptCount: productEvidence?.length ?? 0, productResearchStatus,
+        skillId, referenceNames, productInfo, globalStyle, productResearchStatus,
+        confirmedSources: productSources?.map(({ title, url }) => ({ title, url })) ?? [],
+        confirmedSourceCount: productSources?.length ?? 0, archivedExcerptCount: productEvidence?.length ?? 0,
         excerpts: productEvidence?.map(({ title, excerpt }) => ({ title, excerpt })),
       })),
       activeProduct: reusableSkill && reusableProfile && {
@@ -130,18 +159,22 @@ export async function POST(request: Request) {
         productResearchStatus: reusableProfile.productResearchStatus,
         excerpts: reusableProfile.productEvidence?.map(({ title, excerpt }) => ({ title, excerpt })),
       },
+      recentConversation: messages.slice(-5, -1).map(({ role, content }) => ({ role, content: content.slice(0, 600) })),
       ...(options.length ? {
-        recentConversation: messages.slice(-5, -1).map(({ role, content }) => ({ role, content: content.slice(0, 600) })),
         pendingProposal: pendingSkill && pending ? { title: pending.title, items: pending.items.map(({ slot, plan }) => ({ slot, title: plan.title })) } : undefined,
         imageRevisionTargets: targets.map(({ id, label, referenceName, latest }) => ({ continuation: `image:${id}`, label, referenceName, latest })),
       } : {}),
     }, skills, request.signal, options);
+    selectedTools = routed?.tools ?? [];
+    supportingSkills = routed?.supportingSkills ?? [];
     const revision = targets.find(({ id }) => routed?.continuation === `image:${id}`);
     if (routed?.continuation === 'clarify') {
       return eventResponse([{ type: 'token', token: '你想修改哪一张图？可以用 @ 引用生成图，或告诉我图位名称。' }, { type: 'done' }]);
     }
 
     if (revision) {
+      selectedTools = [];
+      supportingSkills = [];
       continuation = 'revision';
       skill = skills.find(({ id }) => id === revision.skillId);
       context.pendingProposal = undefined;
@@ -150,7 +183,7 @@ export async function POST(request: Request) {
       context.imageRevisionTargets = [revision];
       context.revisionTargetId = revision.id;
       requiredNames = explicitNames.filter((name) => name.toLowerCase() !== revision.referenceName?.toLowerCase());
-    } else if (pendingSkill && pending && routed?.continuation === 'proposal') {
+    } else if (pendingSkill && pending && routed?.continuation === 'proposal' && !uploadedNames.length) {
       continuation = 'proposal';
       skill = pendingSkill;
       context.previousPlan = undefined;
@@ -180,14 +213,20 @@ export async function POST(request: Request) {
       context.imageRevisionTargets = undefined;
       const reuseProduct = routed?.continuation === 'product' && reusableSkill && reusableProfile;
       skill = reuseProduct ? skills.find(({ id }) => id === reuseProduct.skillId) : routed?.skill;
+      if (skill?.executor === 'image-set-workflow' && /海报|品牌主视觉|创意广告/u.test(currentText)) {
+        const creativeSkill = skills.find(({ id }) => id === 'creative-design');
+        if (creativeSkill && !supportingSkills.some(({ id }) => id === creativeSkill.id)) supportingSkills.push(creativeSkill);
+      }
       if (reuseProduct) requiredNames = reuseProduct.referenceNames;
-      selectedTools = routed?.tools ?? [];
-      if (options.length && skill) {
+      if (options.length && skill && !reuseProduct) {
         context.previousPlan = undefined;
         planningMessages = messages.slice(-1);
       }
     }
     if (skill && process.env.NODE_ENV === 'development') console.info('[agent] 技能工具', skill.id, selectedTools);
+    if (skill?.executor === 'image-set-workflow' && requestsCompleteImageSet(currentText)) {
+      context.requiresImageSetConfirmation = true;
+    }
     if (!continuation && skill?.requires.includes('product-image')) {
       const productNames = requiredNames.length ? requiredNames : selectedNames.length ? selectedNames
         : context.images.length === 1 ? [context.images[0].referenceName] : [];
@@ -199,36 +238,56 @@ export async function POST(request: Request) {
       }
       requiredNames = productNames;
     }
-    const reusableProductFields = skill?.reusableProductFields ?? [];
-    const reusableSkillId = skill?.id;
-    if (reusableSkillId && reusableProductFields.length && continuation !== 'revision') {
-      const existing = profiles.find(({ skillId, referenceNames }) => skillId === reusableSkillId
-        && productReferenceSignature(referenceNames) === productReferenceSignature(requiredNames));
-      const productInfo = existing?.productInfo.filter(({ label, values }) => reusableProductFields.includes(label)
-        && values.some((value) => value !== '未提供'));
-      if (existing && productInfo?.length) context.productProfile = { ...existing, productInfo };
+    if (!requiredNames.length && uploadedNames.length && skill?.executor === 'image-workflow') requiredNames = uploadedNames;
+    const researchSkill = skills.find(({ reusableProductFields, tools }) => reusableProductFields?.length && tools.some(({ id }) => id === 'web-search'));
+    const archiveSkill = skill?.reusableProductFields?.length ? skill : researchSkill;
+    const toolSkill = skill ?? researchSkill;
+    if (selectedTools.length && !requiredNames.length) {
+      requiredNames = currentReferences.length ? currentReferences : reusableProfile?.referenceNames
+        ?? (context.images.length === 1 ? [context.images[0].referenceName] : []);
     }
-    referenceAssets = selectSkillReferenceImages(skill, selectedTools, context, requiredNames);
+    if (archiveSkill && continuation !== 'revision') {
+      const lookupNames = requiredNames.length ? requiredNames : currentReferences;
+      const existingProfiles = matchingProfiles.filter(({ skillId }) => skillId === archiveSkill.id);
+      if (existingProfiles.length) {
+        context.productProfile = {
+          skillId: archiveSkill.id, referenceNames: lookupNames,
+          productInfo: existingProfiles.flatMap(({ productInfo }) => productInfo).slice(0, 20),
+          globalStyle: existingProfiles.find(({ globalStyle }) => globalStyle)?.globalStyle,
+          productSources: existingProfiles.flatMap(({ productSources }) => productSources ?? []),
+          productEvidence: existingProfiles.flatMap(({ productEvidence }) => productEvidence ?? []).slice(0, 12),
+          productResearchStatus: existingProfiles.find(({ productResearchStatus }) => productResearchStatus)?.productResearchStatus,
+        };
+      }
+      if (selectedTools.length && requiredNames.length && requiredNames.length <= 16
+        && requiredNames.every((name) => context.images.some(({ referenceName }) => referenceName.toLowerCase() === name.toLowerCase()))) {
+        context.productResearchTarget = { skillId: archiveSkill.id, referenceNames: requiredNames };
+      }
+    }
+    referenceAssets = selectAgentToolReferenceImages(selectedTools, context, requiredNames);
+    searchTool = selectedTools.includes('web-search') ? getAgentToolDeclaration(toolSkill, 'web-search') : undefined;
+    visionTool = selectedTools.includes('visual-analysis') || Boolean(searchTool && toolSkill?.webSearchFallback === 'visual-analysis')
+      ? getAgentToolDeclaration(toolSkill, 'visual-analysis') : undefined;
+    searchInstructions = toolSkill?.webSearchInstructions;
   } catch (error) {
     if (request.signal.aborted) return new Response(null, { status: 499 });
-    console.error('[agent] 技能路由失败', error instanceof Error ? error.name : '未知错误');
-    return isAgentProviderTimeout(error)
-      ? Response.json({ error: '技能判断超时，请重试。' }, { status: 504 })
-      : Response.json({ error: '技能判断失败，请稍后重试。' }, { status: 502 });
+    routeUnavailable = true;
+    skill = undefined;
+    supportingSkills = [];
+    selectedTools = [];
+    console.warn('[agent] 技能路由不可用，改用通用规划', isAgentProviderTimeout(error) ? 'TimeoutError' : error instanceof Error ? error.name : '未知错误');
   }
 
-  const searchTool = skill?.tools.find(({ id }) => id === 'web-search' && selectedTools.includes(id));
-  const visionTool = skill?.tools.find(({ id }) => id === 'visual-analysis'
-    && (selectedTools.includes(id) || (searchTool && skill.webSearchFallback === id)));
   const searches = Boolean(searchTool && referenceAssets.length);
-    if (searches) {
-      context.productSearchResults = [];
-      context.productSearchArchive = [];
-    }
+  const searchApiKey = searches ? process.env.DOUBAO_SEARCH_API_KEY?.trim() : undefined;
+  if (searches) {
+    context.productSearchResults = [];
+    context.productSearchArchive = [];
+  }
 
   let graph: Awaited<ReturnType<typeof getAgentGraph>>;
   try {
-    graph = await getAgentGraph(context, models, videoModel, skill);
+    graph = await getAgentGraph(context, models, videoModel, skill, skill?.executor === 'image-set-workflow' ? supportingSkills : []);
   } catch (error) {
     // 服务端日志只记录模型初始化错误，不回传潜在的密钥或供应商响应细节。
     console.error('[agent] 模型初始化失败', error instanceof Error ? error.message : '未知错误');
@@ -248,8 +307,10 @@ export async function POST(request: Request) {
       const emit = (event: unknown) => { if (active) sendEvent(controller, event); };
       try {
         abortController.signal.throwIfAborted();
-        if (skill) emit({ type: 'skill', id: skill.id, name: skill.name, stage: searches ? 'research' : referenceAssets.length ? 'vision' : 'planning', continuation });
-        else if (continuation) emit({ type: 'progress', continuation });
+        if (skill) emit({ type: 'skill', id: skill.id, name: skill.name,
+          supportingSkills: supportingSkills.map(({ id, name }) => ({ id, name })),
+          stage: searches ? 'research' : referenceAssets.length ? 'vision' : 'planning', continuation });
+        else if (continuation || searches || referenceAssets.length || routeUnavailable) emit({ type: 'progress', continuation, stage: searches ? 'research' : referenceAssets.length ? 'vision' : undefined });
         if (referenceAssets.length) {
           let visionStarted = !searches;
           const startVision = () => {
@@ -259,55 +320,73 @@ export async function POST(request: Request) {
           };
           try {
             const signal = abortController.signal;
-            const assets = referenceAssets.map((asset) => ({ kind: 'image' as const, name: asset.fileName, mimeType: asset.mimeType, url: asset.url, storageUrl: asset.storageUrl }));
+            const assets = referenceAssets.map((asset) => ({ kind: 'image' as const, name: asset.referenceName, mimeType: asset.mimeType, url: asset.url, storageUrl: asset.storageUrl }));
             const prompt = ['请说明参考素材中可观察到的主体、外观、颜色、结构和清晰文字。不要推测不可见的信息。', visionTool?.description].filter(Boolean).join('\n');
-            let analysis: string | undefined;
-            let needsVision = Boolean(visionTool);
+            const analyses: string[] = [];
+            const reviewedReferences = new Set<string>();
+            let needsVision = Boolean(visionTool && !searchTool);
+            let researchFailed = false;
             if (searchTool) {
-              const searchRules = [searchTool.invocationTiming, searchTool.description, skill?.webSearchInstructions, visionTool?.invocationTiming].filter(Boolean).join('\n');
-              try {
-                const searchApiKey = process.env.DOUBAO_SEARCH_API_KEY?.trim();
-                if (!searchApiKey) throw new Error('未配置 DOUBAO_SEARCH_API_KEY');
-                const primary = referenceAssets.find(({ referenceName }) => referenceName.toLowerCase() === requiredNames[0]?.toLowerCase()) ?? referenceAssets[0];
-                const results = await searchImageWithDoubao(primary.storageUrl ?? primary.url, searchApiKey, signal);
-                if (process.env.NODE_ENV === 'development') console.info('[agent] Global 以图搜图', `@${primary.referenceName}`, '返回', results.length, '条');
-                if (results.length) {
+              const searchRules = [searchTool.invocationTiming, searchTool.description, searchInstructions, visionTool?.invocationTiming].filter(Boolean).join('\n');
+              const searchTargets = referenceAssets.filter(({ referenceName }) => requiredNames.some((name) => name.toLowerCase() === referenceName.toLowerCase()));
+              const confirmedResults: NonNullable<AgentPlanningContext['productSearchResults']> = [];
+              for (const target of searchTargets) {
+                try {
+                  if (!searchApiKey) throw new Error('未配置 DOUBAO_SEARCH_API_KEY');
+                  const results = await searchImageWithDoubao(target.storageUrl ?? target.url, searchApiKey, signal);
+                  if (process.env.NODE_ENV === 'development') console.info('[agent] Global 以图搜图', `@${target.referenceName}`, '返回', results.length, '条');
+                  if (!results.length) {
+                    if (visionTool) needsVision = true;
+                    continue;
+                  }
                   const organized = await organizeImageSearchCandidates(results, {
-                    request: messages.at(-1)!.content,
+                    request: `${messages.at(-1)!.content}\n当前核验的商品素材：@${target.referenceName}`,
                     textNodes: context.textNodes,
                   }, searchRules, signal);
                   if (process.env.NODE_ENV === 'development') console.info('[agent] 候选资料整理', {
-                    confirmed: organized.confirmed.length, pending: organized.candidates.length, needsVision: organized.needsVision,
+                    referenceName: target.referenceName, confirmed: organized.confirmed.length,
+                    pending: organized.candidates.length, needsVision: organized.needsVision,
                   });
-                  needsVision = organized.needsVision && Boolean(visionTool);
-                  const confirmed = organized.confirmed.map(({ title, url, excerpt }) => ({ title, url, excerpt }));
-                  context.productSearchResults = confirmed;
-                  if (needsVision && organized.candidates.length) {
+                  const scoped = ({ title, url, excerpt }: { title: string; url: string; excerpt: string }) => ({
+                    title, url, excerpt, referenceNames: [target.referenceName],
+                  });
+                  confirmedResults.push(...organized.confirmed.map(scoped));
+                  if (organized.needsVision && visionTool && organized.candidates.length) {
                     startVision();
-                    const checked = await reviewImageSearchWithDoubaoVision(`${prompt}\n${searchRules}`, assets, organized.candidates, signal);
-                    analysis = checked.analysis;
-                    context.productSearchResults = [...confirmed, ...checked.candidates.map(({ title, url, excerpt }) => ({ title, url, excerpt }))];
-                    if (process.env.NODE_ENV === 'development') console.info('[agent] 视觉核验新增同款来源', checked.candidates.length, '条');
+                    const targetAsset = assets.find(({ name }) => name === target.fileName);
+                    const checked = await reviewImageSearchWithDoubaoVision(`${prompt}\n仅核对 @${target.referenceName} 对应的候选资料。\n${searchRules}`,
+                      targetAsset ? [targetAsset] : assets, organized.candidates, signal);
+                    analyses.push(`@${target.referenceName}：${checked.analysis}`);
+                    reviewedReferences.add(target.referenceName);
+                    confirmedResults.push(...checked.candidates.map(scoped));
+                    if (process.env.NODE_ENV === 'development') console.info('[agent] 视觉核验新增同款来源', `@${target.referenceName}`, checked.candidates.length);
+                  } else if (organized.needsVision && visionTool) {
+                    needsVision = true;
                   }
+                } catch (error) {
+                  signal.throwIfAborted();
+                  researchFailed = true;
+                  if (visionStarted) {
+                    needsVision = false;
+                    context.visualAnalysisFailed = true;
+                  } else if (visionTool) {
+                    needsVision = true;
+                  }
+                  console.warn('[agent] 商品资料检索或核验未完成', `@${target.referenceName}`, error instanceof DoubaoVisionError ? error.message : error instanceof Error ? error.name : '未知错误');
                 }
-                if (!context.productSearchResults?.length) context.productResearchStatus = 'no-sources';
-                context.productSearchArchive = context.productSearchResults ?? [];
-              } catch (error) {
-                signal.throwIfAborted();
-                context.productResearchStatus = visionStarted ? 'verification-unavailable' : 'unavailable';
-                context.productSearchArchive = context.productSearchResults ?? [];
-                if (visionStarted) {
-                  needsVision = false;
-                  context.visualAnalysisFailed = true;
-                }
-                console.warn('[agent] 商品资料检索或核验未完成', error instanceof DoubaoVisionError ? error.message : error instanceof Error ? error.name : '未知错误');
               }
+              context.productSearchResults = confirmedResults;
+              context.productSearchArchive = confirmedResults;
+              if (!confirmedResults.length) context.productResearchStatus = researchFailed ? 'unavailable' : 'no-sources';
+              else if (researchFailed) context.productResearchStatus = 'verification-unavailable';
             }
-            if (analysis) context.visualAnalysis = analysis;
-            else if (needsVision) {
+            if (needsVision) {
               startVision();
-              context.visualAnalysis = await analyzeWithDoubaoVision(prompt, assets, signal);
-            } else delete context.visualAnalysis;
+              const remainingAssets = assets.filter(({ name }) => !reviewedReferences.has(name));
+              const visualAnalysis = await analyzeWithDoubaoVision(prompt, remainingAssets.length ? remainingAssets : assets, signal);
+              context.visualAnalysis = [...analyses, visualAnalysis].join('\n');
+            } else if (analyses.length) context.visualAnalysis = analyses.join('\n');
+            else delete context.visualAnalysis;
             if (context.visualAnalysis && process.env.NODE_ENV === 'development') {
               const references = referenceAssets.map(({ referenceName }) => `@${referenceName}`).join(', ');
               console.info(`[agent] 豆包视觉分析（整理前） ${references}\n${context.visualAnalysis}`);
@@ -359,22 +438,27 @@ export async function POST(request: Request) {
         }
         if (result.kind === 'image_set_confirmation') {
           emit({ type: 'image_set_confirmation', proposalId: result.proposalId });
+        } else if (result.kind === 'product_research_reply') {
+          emit({ type: 'token', token: result.message });
+          emit({ type: 'product_profile', profile: result.profile });
         } else if (result.kind === 'image_revision') {
           const summary = removeSkillLabel(result.plan.summary, skill);
           emit({ type: 'token', token: summary });
           emit({ type: 'workflow', plan: { ...result.plan, summary }, targetId: result.targetId });
         } else {
           const responseText = removeSkillLabel(
-            result.kind === 'image_workflow' || result.kind === 'video_workflow' || result.kind === 'image_set_proposal'
-              ? result.plan.summary : result.message,
+            result.kind === 'image_workflow' || result.kind === 'video_workflow'
+              || result.kind === 'image_set_proposal' || result.kind === 'image_set_workflow'
+              ? result.plan.summary : typeof result.message === 'string' ? result.message : '',
             skill,
           );
           emit({ type: 'token', token: responseText });
-          if (result.kind === 'image_set_proposal') {
+          if (result.kind === 'image_set_proposal' || result.kind === 'image_set_workflow') {
             if (searches && process.env.NODE_ENV === 'development') {
               console.info('[agent] 套图方案采用商品资料', result.plan.productSources?.length ?? 0, '条');
             }
-            emit({ type: 'proposal', proposal: { ...result.plan, summary: responseText } });
+            emit({ type: result.kind === 'image_set_workflow' ? 'image_set_workflow' : 'proposal', proposal: { ...result.plan, summary: responseText },
+              replacesPending: continuation === 'proposal' });
           }
           if ((result.kind === 'image_workflow' || result.kind === 'video_workflow')) emit({ type: 'workflow', plan: { ...result.plan, summary: responseText },
             ...(result.kind === 'video_workflow' ? { videoProvider: videoProvider.provider } : {}) });

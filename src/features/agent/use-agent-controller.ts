@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { ReactFlowInstance } from '@xyflow/react';
-import type { AgentAttachment, AgentExecutionStep, AgentImageSetProposal, AgentPlan, AgentMessage, AgentResultSummary, AgentWorkflowTask, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
+import type { AgentAttachment, AgentExecutionStep, AgentImageSetProposal, AgentPlan, AgentMessage, AgentProductProfile, AgentResultSummary, AgentWorkflowTask, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
 import { extractMentionedReferenceNames } from '@/features/image-generation/references';
 import { getImageNodeConfig, imageWorkflowSignature } from '@/features/image-generation/workflow';
 import { buildAgentImageRevision, buildAgentImageSetWorkflows, buildAgentImageWorkflow, buildAgentVideoWorkflow, getAgentOutputNodeId, getAgentTaskStatus } from './workflows';
@@ -69,7 +69,8 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
       : task;
     setMessages((items) => items.map((message) => message.id === run.assistantId ? {
       ...message,
-      ...(message.skillCallout?.status === 'running' ? { skillCallout: { ...message.skillCallout, status: 'cancelled' } } : {}),
+      skillCallout: message.skillCallout ? { ...message.skillCallout, status: 'cancelled' } : undefined,
+      text: message.text || (message.workflows?.length || message.workflow ? '' : '已停止。'),
       ...(message.workflow ? { workflow: stopTask(message.workflow) } : {}),
       ...(message.workflows ? { workflows: message.workflows.map(stopTask) } : {}),
       executionSteps: message.executionSteps?.map((step) => step.status === 'running' ? { ...step, status: 'cancelled' } : step),
@@ -135,7 +136,7 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
 
   const executeImageSetProposal = async (
     proposal: AgentImageSetProposal,
-    proposalMessageId: string,
+    proposalMessageId: string | undefined,
     assistantId: string,
     assistantText: string,
     signal: AbortSignal,
@@ -153,10 +154,12 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
     flow.setNodes([...currentNodes.map((node) => ({ ...node, selected: false, data: { ...node.data, configOpen: false } })), ...built.nodes]);
     if (built.edges.length) flow.setEdges([...currentEdges, ...built.edges]);
     setMessages((items) => items.map((message) => {
-      if (message.id === proposalMessageId && message.imageSetProposal?.id === proposal.id) {
+      if (message.id === assistantId) {
+        return { ...message, text: assistantText || proposal.summary, skillCallout: callout, workflows: built.tasks };
+      }
+      if (proposalMessageId && message.id === proposalMessageId && message.imageSetProposal?.id === proposal.id) {
         return { ...message, imageSetProposal: { ...message.imageSetProposal, status: 'confirmed' } };
       }
-      if (message.id === assistantId) return { ...message, text: assistantText, skillCallout: callout, workflows: built.tasks };
       if (message.workflow?.status === 'ready' && getAgentTaskStatus(message.workflow, currentNodes, currentEdges) === 'ready') {
         return { ...message, workflow: { ...message.workflow, status: 'superseded' } };
       }
@@ -186,7 +189,8 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
     let assistantText = '';
     let plan: AgentPlan | null = null;
     let revisionId: string | undefined;
-    let proposal: AgentImageSetProposal | null = null;
+    let imageSet: { proposal: AgentImageSetProposal; execute: boolean; replacesPending?: boolean } | undefined;
+    let productProfile: AgentProductProfile | undefined;
     let pendingProposalMessageId: string | undefined;
     let confirmedProposal: AgentImageSetProposal | undefined;
     let skillCallout: AgentMessage['skillCallout'];
@@ -280,30 +284,32 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
         controller.signal.throwIfAborted();
         const lines = frame.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim());
         if (!lines.length) return;
-        const event = JSON.parse(lines.join('\n')) as { type?: string; token?: string; error?: string; plan?: AgentPlan; targetId?: string; proposal?: AgentImageSetProposal; proposalId?: string; id?: string; name?: string; videoProvider?: string; stage?: NonNullable<AgentMessage['skillCallout']>['stage']; continuation?: 'revision' | 'proposal'; visionFailed?: boolean; researchFailed?: boolean };
+        const event = JSON.parse(lines.join('\n')) as { type?: string; token?: string; error?: string; plan?: AgentPlan; targetId?: string; proposal?: AgentImageSetProposal; proposalId?: string; replacesPending?: boolean; profile?: AgentProductProfile; id?: string; name?: string; supportingSkills?: NonNullable<AgentMessage['skillCallout']>['supportingSkills']; videoProvider?: string; stage?: NonNullable<AgentMessage['skillCallout']>['stage']; continuation?: 'revision' | 'proposal'; visionFailed?: boolean; researchFailed?: boolean };
         if (event.type === 'skill' && typeof event.id === 'string' && typeof event.name === 'string') {
-          skillCallout = { id: event.id, name: event.name, status: 'running', stage: event.stage, reused: Boolean(event.continuation) };
+          skillCallout = { id: event.id, name: event.name, supportingSkills: event.supportingSkills, status: 'running', stage: event.stage, reused: Boolean(event.continuation) };
           updateExecution(assistantId, 'complete', event.continuation ?? event.stage ?? 'planning');
           updateAssistant(assistantText, undefined, undefined, skillCallout);
         }
         if (event.type === 'progress' && event.continuation) updateExecution(assistantId, 'complete', event.continuation);
-        if (event.type === 'progress' && (event.stage === 'vision' || event.stage === 'planning') && skillCallout?.status === 'running') {
-          skillCallout = { ...skillCallout, stage: event.stage };
+        if (event.type === 'progress' && event.stage) {
           updateExecution(assistantId, event.visionFailed || event.researchFailed ? 'failed' : 'complete', event.stage);
-          updateAssistant(assistantText, undefined, undefined, skillCallout);
+          if (skillCallout?.status === 'running') {
+            skillCallout = { ...skillCallout, stage: event.stage };
+            updateAssistant(assistantText, undefined, undefined, skillCallout);
+          }
         }
         if (event.type === 'token' && typeof event.token === 'string') {
           updateAssistant(assistantText + event.token);
         }
-        if (event.type === 'proposal' && event.proposal) {
-          proposal = event.proposal;
+        if ((event.type === 'proposal' || event.type === 'image_set_workflow') && event.proposal) {
+          imageSet = { proposal: event.proposal, execute: event.type === 'image_set_workflow', replacesPending: event.replacesPending };
         }
+        if (event.type === 'product_profile') productProfile = event.profile;
         if (event.type === 'image_set_confirmation') {
           if (!pendingProposal || !pendingProposalMessageId || event.proposalId !== pendingProposal.id) {
             throw new Error('没有找到对应的待确认图片方案，未开始生成。');
           }
           confirmedProposal = pendingProposal;
-          updateAssistant('已确认方案。', undefined, undefined, skillCallout);
         }
         if (event.type === 'error') throw new Error(event.error || '流程规划失败，未修改画布。');
         if (event.type === 'workflow') {
@@ -331,7 +337,7 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
           completed = true;
           updateExecution(assistantId, 'complete');
           if (skillCallout) skillCallout = { ...skillCallout, status: 'complete' };
-          if (!plan || isVideoPlan(plan)) updateAssistant(assistantText, undefined, undefined, skillCallout);
+      if (!plan || isVideoPlan(plan)) updateAssistant(assistantText, undefined, undefined, skillCallout);
         }
       };
       try {
@@ -346,13 +352,40 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
       } finally { await reader.cancel().catch(() => {}); }
       if (!completed) throw new Error('回复连接已中断，未修改画布。请重新发送。');
       if (controller.signal.aborted) return;
-      if (proposal) {
-        const received = proposal as AgentImageSetProposal;
-        const names = new Set(received.items.flatMap(({ plan }) => plan.referenceNames.map((name) => name.toLowerCase())));
-        const keys = available.filter(({ referenceName }) => names.has(referenceName.toLowerCase())).map(({ media }) => imageAssetKey(media));
-        const saved = keys.length && keys.length === names.size ? { ...received, productReferenceKeys: keys } : received;
+      const getReferenceKeys = (names: string[]) => {
+        const wanted = new Set(names.map((name) => name.toLowerCase()));
+        const keys = available.filter(({ referenceName }) => wanted.has(referenceName.toLowerCase())).map(({ media }) => imageAssetKey(media));
+        return keys.length && keys.length === wanted.size ? keys : undefined;
+      };
+      if (productProfile) {
+        const profile = productProfile;
+        const productReferenceKeys = getReferenceKeys(profile.referenceNames);
+        if (productReferenceKeys) setMessages((items) => items.map((message) => message.id === assistantId
+          ? { ...message, productProfile: { ...profile, productReferenceKeys } } : message));
+      }
+      if (imageSet) {
+        const { proposal: received, execute, replacesPending } = imageSet;
+        const productReferenceKeys = getReferenceKeys(received.items.flatMap(({ plan }) => plan.referenceNames));
+        const saved = productReferenceKeys ? { ...received, productReferenceKeys } : received;
+        if (execute) {
+          if (productReferenceKeys && Array.isArray(received.productInfo)) {
+            const profile: AgentProductProfile = {
+              skillId: received.skillId,
+              referenceNames: [...new Set(received.items.flatMap(({ plan }) => plan.referenceNames))],
+              productInfo: received.productInfo,
+              globalStyle: received.globalStyle,
+              productSources: received.productSources,
+              productEvidence: received.productEvidence,
+              productResearchStatus: received.productResearchStatus,
+            };
+            setMessages((items) => items.map((message) => message.id === assistantId
+              ? { ...message, productProfile: { ...profile, productReferenceKeys } } : message));
+          }
+          await executeImageSetProposal(saved, undefined, assistantId, assistantText || saved.summary, controller.signal, skillCallout);
+          return;
+        }
         updateAssistant(assistantText || saved.summary, undefined, saved, skillCallout);
-        if (pendingProposalMessageId) setMessages((items) => items.map((message) => message.id === pendingProposalMessageId
+        if (pendingProposalMessageId && replacesPending) setMessages((items) => items.map((message) => message.id === pendingProposalMessageId
           && message.imageSetProposal?.status === 'awaiting_confirmation'
           ? { ...message, imageSetProposal: { ...message.imageSetProposal, status: 'replaced' } } : message));
         return;

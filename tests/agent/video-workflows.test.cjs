@@ -41,6 +41,7 @@ const { runAgentVideoWorkflow, runAgentWorkflow } = feature(
 const { runMotionNode, cancelMotionNode } = feature('motion-capture/workflow')
 const { runVideoNodeGeneration, resumeVideoNode, videoWorkflowSignature } =
   feature('video-generation/workflow')
+const { getLinkedPromptText, syncLinkedPrompt } = load(path.join(root, 'src/lib/workflow-prompts.ts'))
 const model = 'minimax-h3'
 const media = (kind, name) => ({
   kind,
@@ -110,6 +111,40 @@ const provider = () =>
     modelConfigured: true,
     baseUrlConfigured: true
   })
+
+test('linked text nodes append their visible text to image and video prompts and refresh cleanly', () => {
+  const image = { id: 'image', data: { kind: 'image', title: '图像', body: '', accent: '', imageConfig: { prompt: '商业摄影' } } }
+  const video = { id: 'video', data: { kind: 'video', title: '视频', body: '镜头缓慢推进', accent: '' } }
+  const first = { id: 'prompt1', data: { kind: 'prompt', title: '文本1', body: '原始提示', analysis: '按材料属性分析结果执行。', accent: '' } }
+  const second = { id: 'prompt2', data: { kind: 'prompt', title: '文本2', body: '补充规则', accent: '' } }
+  const edges = [{ source: first.id, target: image.id }, { source: first.id, target: video.id }, { source: second.id, target: video.id }]
+  assert.equal(getLinkedPromptText(image.id, [image, video, first, second], edges), '按材料属性分析结果执行。')
+  assert.equal(getLinkedPromptText(video.id, [image, video, first, second], edges), '按材料属性分析结果执行。\n\n补充规则')
+  assert.equal(syncLinkedPrompt(video.data.body, '', getLinkedPromptText(video.id, [image, video, first, second], edges)),
+    '按材料属性分析结果执行。\n\n补充规则\n\n镜头缓慢推进')
+  assert.equal(syncLinkedPrompt('按材料属性分析结果执行。\n\n补充规则\n\n镜头缓慢推进',
+    '按材料属性分析结果执行。\n\n补充规则', '替换后的文字'), '替换后的文字\n\n镜头缓慢推进')
+})
+
+test('video node submission includes text connected to its prompt input', async (t) => {
+  const built = build({ referenceNames: [], useDepth: false, sourceVideoName: null, prompt: '镜头缓慢推进' })
+  const videoNode = built.nodes.find((node) => node.data.kind === 'video')
+  const textNode = { id: 'prompt1', type: 'prompt', position: { x: 0, y: 0 },
+    data: { kind: 'prompt', title: '文本1', body: '保持银灰色机身和原有布局。', accent: '' } }
+  const flow = fakeFlow({ nodes: [...built.nodes, textNode], edges: [...built.edges, { source: textNode.id, target: videoNode.id }] })
+  let requestBody
+  t.mock.method(global, 'fetch', async (url, options) => {
+    if (url === '/api/video/config') return provider()
+    assert.equal(url, '/api/video/generate')
+    requestBody = options.body
+    return Response.json({ task: { id: 'text-linked-task', status: 'queued' } })
+  })
+
+  await runVideoNodeGeneration(videoNode.id, flow, { waitForCompletion: false })
+  assert.equal(requestBody.get('prompt'), '保持银灰色机身和原有布局。\n\n镜头缓慢推进')
+  const updatedVideo = flow.getNodes().find((node) => node.id === videoNode.id)
+  assert.equal(updatedVideo.data.linkedPromptSnapshot, '保持银灰色机身和原有布局。')
+});
 
 test('video catalogue preserves aliases across uploads, outputs, history and reload', () => {
   const first = assets()

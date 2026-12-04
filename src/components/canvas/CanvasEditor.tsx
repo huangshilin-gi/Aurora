@@ -8,7 +8,7 @@ import {
   type Connection, type EdgeChange, type NodeChange, type OnConnectEnd, type Viewport,
 } from '@xyflow/react';
 import {
-  ArrowLeft, Check, ChevronDown, ChevronRight, Copy, Grid3X3, LoaderCircle, Minus, PanelLeft, Plus, Redo2, Scan, Undo2,
+  ArrowLeft, Check, ChevronDown, ChevronRight, Copy, Eye, EyeOff, Grid3X3, LoaderCircle, Minus, PanelLeft, Plus, Redo2, Scan, Undo2,
 } from 'lucide-react';
 import { AgentPanel } from '@/components/agent/AgentPanel';
 import agentPanelStyles from '@/components/agent/AgentPanel.module.css';
@@ -21,7 +21,7 @@ import { createNodeData, nodePalette } from '@/components/canvas/node-palette';
 import { nodeTypes } from '@/components/canvas/WorkflowNode';
 import { WorkflowNodeIcon } from '@/components/canvas/WorkflowNodeIcon';
 import { WorkflowNodeRenameContext } from '@/components/canvas/WorkflowNodeName';
-import { renameWorkflowNode, replaceReferenceName } from '@/lib/workflow-node-names';
+import { getNextTextNodeTitle, renameWorkflowNode, replaceReferenceName } from '@/lib/workflow-node-names';
 import { WorkflowEdgeLine } from '@/components/canvas/WorkflowEdge';
 import { ToolRail } from '@/components/canvas/ToolRail';
 import { OpenMaterialPickerContext, createMaterialData, prepareMaterialFiles, uploadMaterials } from '@/components/canvas/nodes/material/material-import';
@@ -114,6 +114,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
   const [nodes, setNodes, onNodesChange] = useNodesState<WorkflowNode>(normalizeCanvasNodes(initialCanvas.nodes));
   const { entries: generationHistory, capture: captureGenerationHistory } = useGenerationHistory(nodes, initialCanvas.generationHistory);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialCanvas.edges);
+  const [connectionsVisible, setConnectionsVisible] = useState(true);
   useEffect(() => {
     setNodes((current) => syncWorkflowReferenceAssets(current, edges));
   }, [edges, nodes, setNodes]);
@@ -916,11 +917,13 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
   const addNode = useCallback((kind: WorkflowNodeKind, position?: { x: number; y: number }, pendingConnection?: CanvasContextMenu['pendingConnection'], centerAtPosition = false) => {
     if (pendingConnection && !flow.getNode(pendingConnection.nodeId)) return;
     saveHistory();
+    const data = createNodeData(kind);
+    if (kind === 'prompt') data.title = getNextTextNodeTitle(flow.getNodes());
     const node: WorkflowNode = {
       id: `${kind}-${crypto.randomUUID()}`,
       type: kind,
       position: position ?? { x: 0, y: 0 },
-      data: createNodeData(kind),
+      data,
     };
     if (!position || centerAtPosition) centerNewNode(node, position);
     const selectNewNode = !position || Boolean(pendingConnection) || centerAtPosition;
@@ -1303,15 +1306,22 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
   const focusAgentNodeIds = (ids: string[]) => {
     const targets = flow.getNodes().filter((node) => ids.includes(node.id));
     if (!targets.length) return;
+    const targetIds = new Set(targets.map(({ id }) => id));
+    const targetId = targets.at(-1)!.id;
+    setSelectedGroupId(null);
+    setSelectedNodeId(targetId);
+    setNodes((current) => current.map((node) => {
+      const selected = targetIds.has(node.id);
+      const configOpen = selected && node.data.kind !== 'material';
+      return node.selected === selected && node.data.configOpen === configOpen
+        ? node : { ...node, selected, data: { ...node.data, configOpen } };
+    }));
+    const expandedTargets = targets.map((node) => ({ ...node, selected: true, data: { ...node.data, configOpen: node.data.kind !== 'material' } }));
     const bottomPanel = document.querySelector<HTMLElement>('aside[data-canvas-overlay="bottom"]')?.getBoundingClientRect();
     if (window.innerWidth <= 760 || (bottomPanel && bottomPanel.top < 240)) {
       setAgentOpen(false);
-      requestAnimationFrame(() => { void flow.fitView({ nodes: targets, padding: 0.25, duration: 350 }); });
-    } else focusAgentNodes(targets);
-  };
-  const focusAgentWorkflow = (id: string) => {
-    const task = messages.flatMap((message) => message.workflow ? [message.workflow] : message.workflows ?? []).find((item) => item.id === id);
-    if (task) focusAgentNodeIds(getAgentTaskNodeIds(task));
+      requestAnimationFrame(() => { void flow.fitView({ nodes: expandedTargets, padding: 0.25, duration: 350 }); });
+    } else focusAgentNodes(expandedTargets);
   };
   const saveActiveAgentSession = useCallback(() => {
     const updateSession = (session: AgentSession) => ({ ...session, messages, agentPrompt: prompt,
@@ -1474,7 +1484,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
         <OpenMaterialPickerContext.Provider value={openEmptyMaterialPicker}>
         <WorkflowNodeRenameContext.Provider value={renameNode}>
         <ReactFlow
-          className={reactFlowClasses + ' ' + canvasGroupStyles.canvas}
+          className={reactFlowClasses + ' ' + canvasGroupStyles.canvas + (connectionsVisible ? '' : ' ' + canvasGroupStyles.edgesHidden)}
           colorMode="dark"
           nodes={nodes}
           edges={edges}
@@ -1642,7 +1652,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
         generation={agentGeneration}
         attachments={agentMaterials.attachments} isUploading={agentMaterials.isUploading} uploadError={agentMaterials.error}
         onUpload={agentMaterials.upload} onRemoveAttachment={agentMaterials.remove}
-        imageCandidates={agentImages} nodes={nodes} edges={edges} onFocusWorkflow={focusAgentWorkflow} onFocusNode={(id) => focusAgentNodeIds([id])}
+        imageCandidates={agentImages} nodes={nodes} edges={edges} onFocusNode={(id) => focusAgentNodeIds([id])}
         onSend={sendAgentMessage} onToggle={() => setAgentOpen((open) => !open)} sessions={agentSessions} draftSession={agentSessionDraft} activeSessionId={activeAgentSessionId}
         onSelectSession={selectAgentSession} onNewSession={newAgentSession} onDeleteSession={deleteAgentSession}
         onStop={() => agent.stop(activeAgentSessionId)} />
@@ -1651,7 +1661,13 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
         <span className="min-w-11 text-center font-mono text-xs tabular-nums text-[#f0f1f2]" aria-label={`缩放比例 ${Math.round(viewport.zoom * 100)}%`}>{Math.round(viewport.zoom * 100)}%</span>
         <button type="button" className={canvasControlButtonClasses} onClick={() => flow.zoomIn()} aria-label="放大画布" title="放大画布"><Plus size={14} aria-hidden="true" /></button>
         <span className="mx-px h-4 w-px shrink-0 bg-white/15" aria-hidden="true" />
-        <button type="button" className={canvasControlButtonClasses} onClick={() => arrangeNodes()} aria-label="自动排版" title="自动排版"><Grid3X3 size={14} aria-hidden="true" /></button>
+        <button type="button" className={canvasControlButtonClasses + ' aria-pressed:bg-white/[.13]'}
+          onClick={() => setConnectionsVisible((visible) => !visible)}
+          aria-pressed={!connectionsVisible}
+          aria-label={connectionsVisible ? '隐藏连接线' : '显示连接线'}
+          title={connectionsVisible ? '隐藏连接线' : '显示连接线'}>
+          {connectionsVisible ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
+        </button>
         <button type="button" className={canvasControlButtonClasses} onClick={centerCanvas} aria-label="回到画布中心" title="回到画布中心"><Scan size={14} aria-hidden="true" /></button>
         <button type="button" className={canvasControlButtonClasses + ' aria-pressed:bg-white/[.13]'} onClick={() => setMiniMapVisible((visible) => !visible)} aria-pressed={miniMapVisible} aria-controls={miniMapVisible ? 'canvas-minimap' : undefined} aria-label={miniMapVisible ? '隐藏小地图' : '显示小地图'} title={miniMapVisible ? '隐藏小地图' : '显示小地图'}>
           <Iconfont name="icon-xiaoditu" size={14} />

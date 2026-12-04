@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef, useState } from 'react';
-import { Plus } from 'lucide-react';
+import { Plus, Type } from 'lucide-react';
 import { nodePalette, type ToolItem } from './node-palette';
 import { WorkflowNodeIcon } from './WorkflowNodeIcon';
 import type { WorkflowNodeKind } from '@/lib/workflow-types';
@@ -40,7 +40,7 @@ export function ToolRail({ onAddNode, onUploadMaterial, hideOnNarrow = false, as
             onPointerEnter={(event) => { if (event.pointerType !== 'touch') showName(event.currentTarget, tool); }}
             onFocus={(event) => { if (event.currentTarget.matches(':focus-visible')) showName(event.currentTarget, tool); }}
             onBlur={() => setHint(null)} aria-label={`添加${tool.label}`}>
-            <WorkflowNodeIcon kind={tool.kind} size={20} />
+            {tool.kind === 'prompt' ? <Type size={20} aria-hidden="true" /> : <WorkflowNodeIcon kind={tool.kind} size={20} />}
           </button>
         ))}
       </div>

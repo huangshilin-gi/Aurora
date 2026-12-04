@@ -1,5 +1,5 @@
 import { Validator, type Schema } from '@cfworker/json-schema';
-import type { AgentImageSetProductInfoRow, AgentImageSetProposal, AgentImagePlan, AgentPlan, ProductEvidence, WebSource } from '@/lib/workflow-types';
+import type { AgentImageSetProductInfoRow, AgentImageSetProposal, AgentImagePlan, AgentPlan, AgentProductProfile, ProductEvidence } from '@/lib/workflow-types';
 import { parseProductEvidence, parseWebSources } from '@/lib/web-sources';
 import type { DoubaoSearchResult } from '@/lib/doubao-search';
 import { isTosPublicObjectUrl } from '@/lib/tos-storage';
@@ -10,16 +10,6 @@ import { imagePlanAspectRatios, imagePlanSizes, type AgentGenerationSelection } 
 
 export { imagePlanAspectRatios, imagePlanSizes } from './generation-settings';
 export const maxImageSetPlanItems = 12;
-
-export type AgentProductProfile = {
-  skillId: string;
-  referenceNames: string[];
-  productInfo: AgentImageSetProductInfoRow[];
-  globalStyle?: string;
-  productSources?: WebSource[];
-  productEvidence?: ProductEvidence[];
-  productResearchStatus?: AgentPlanningContext['productResearchStatus'];
-};
 
 export function productReferenceSignature(names: string[]) {
   return [...new Set(names.map((name) => name.toLowerCase()))].sort().join(',');
@@ -40,12 +30,14 @@ export type AgentPlanningContext = {
   visualAssets?: Array<{ referenceName: string; fileName: string; mimeType: string; url: string; storageUrl?: string; selected?: boolean }>;
   visualAnalysis?: string;
   visualAnalysisFailed?: true;
-  productSearchResults?: DoubaoSearchResult[];
+  productSearchResults?: Array<DoubaoSearchResult & { referenceNames?: string[] }>;
   productSearchArchive?: ProductEvidence[];
   previousProductProfiles?: AgentProductProfile[];
   productProfile?: AgentProductProfile;
+  productResearchTarget?: Pick<AgentProductProfile, 'skillId' | 'referenceNames'>;
   productResearchStatus?: 'unavailable' | 'no-sources' | 'verification-unavailable';
   pendingProposal?: AgentImageSetProposal;
+  requiresImageSetConfirmation?: boolean;
   videos?: Array<{ referenceName: string; fileName: string; durationSeconds?: number }>;
   audios?: Array<{ referenceName: string; fileName: string; durationSeconds?: number }>;
   previousPlan?: AgentPlan;
@@ -56,12 +48,20 @@ export type AgentPlanningContext = {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-function parseProductInfoRows(value: unknown): AgentImageSetProductInfoRow[] | null {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 20 || !value.every((row) => isRecord(row)
-    && typeof row.label === 'string' && Boolean(row.label.trim()) && row.label.length <= 80
-    && Array.isArray(row.values) && row.values.length <= 20
-    && row.values.every((entry) => typeof entry === 'string' && Boolean(entry.trim()) && entry.length <= 500))) return null;
-  return (value as AgentImageSetProductInfoRow[]).map(({ label, values }) => ({ label: label.trim(), values: values.map((entry) => entry.trim()) }));
+function parseProductInfoRows(value: unknown, availableNames?: Set<string>): AgentImageSetProductInfoRow[] | null {
+  const validRow = (row: unknown) => {
+    if (!isRecord(row) || typeof row.label !== 'string' || !row.label.trim() || row.label.length > 80
+      || !Array.isArray(row.values) || row.values.length > 20
+      || !row.values.every((entry) => typeof entry === 'string' && Boolean(entry.trim()) && entry.length <= 500)) return false;
+    if (row.referenceNames === undefined) return true;
+    return Array.isArray(row.referenceNames) && row.referenceNames.length > 0 && row.referenceNames.length <= 16
+      && row.referenceNames.every((name) => typeof name === 'string' && (!availableNames || availableNames.has(name.toLocaleLowerCase())));
+  };
+  if (!Array.isArray(value) || value.length > 20 || !value.every(validRow)) return null;
+  return (value as AgentImageSetProductInfoRow[]).map(({ label, values, referenceNames }) => ({
+    label: label.trim(), values: values.map((entry) => entry.trim()),
+    ...(referenceNames?.length ? { referenceNames: [...new Set(referenceNames)] } : {}),
+  }));
 }
 
 /** The model contract and runtime validation use the same JSON Schema. */
@@ -115,12 +115,19 @@ export function parsePlanningContext(value: unknown, models: string[], videoMode
       if (!isRecord(profile) || typeof profile.skillId !== 'string' || profile.skillId.length > 100
         || !Array.isArray(profile.referenceNames) || !profile.referenceNames.length || profile.referenceNames.length > 16
         || !profile.referenceNames.every((name) => typeof name === 'string' && names.has(name.toLocaleLowerCase()))) return [];
-      const productInfo = parseProductInfoRows(profile.productInfo);
+      const productInfo = parseProductInfoRows(profile.productInfo, names);
       if (!productInfo) return [];
       return [{ skillId: profile.skillId, referenceNames: profile.referenceNames as string[],
         productInfo, ...(typeof profile.globalStyle === 'string' && profile.globalStyle.trim() && profile.globalStyle.length <= 500
           ? { globalStyle: profile.globalStyle.trim() } : {}),
-        productSources: parseWebSources(profile.productSources), productEvidence: parseProductEvidence(profile.productEvidence),
+        productSources: parseWebSources(profile.productSources)
+          .filter((source) => !source.referenceNames?.length || source.referenceNames.some((name) => names.has(name.toLocaleLowerCase())))
+          .map((source) => ({ ...source, ...(source.referenceNames
+            ? { referenceNames: source.referenceNames.filter((name) => names.has(name.toLocaleLowerCase())) } : {}) })),
+        productEvidence: parseProductEvidence(profile.productEvidence)
+          .filter((evidence) => !evidence.referenceNames?.length || evidence.referenceNames.some((name) => names.has(name.toLocaleLowerCase())))
+          .map((evidence) => ({ ...evidence, ...(evidence.referenceNames
+            ? { referenceNames: evidence.referenceNames.filter((name) => names.has(name.toLocaleLowerCase())) } : {}) })),
         ...(profile.productResearchStatus === 'unavailable' || profile.productResearchStatus === 'no-sources'
           || profile.productResearchStatus === 'verification-unavailable' ? { productResearchStatus: profile.productResearchStatus } : {}) }];
     });

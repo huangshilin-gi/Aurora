@@ -79,8 +79,8 @@ export function buildAgentImageWorkflow(plan: AgentImagePlan, images: AgentImage
 }
 
 export function buildAgentImageSetWorkflows(proposal: AgentImageSetProposal, images: AgentImageAsset[], nodes: WorkflowNode[], edges: WorkflowEdge[], version: number) {
-  if (proposal.status !== 'awaiting_confirmation' || proposal.items.length < 1 || proposal.items.length > 12) {
-    throw new Error('图片方案状态无效，无法确认生成。');
+  if (proposal.items.length < 1 || proposal.items.length > 12) {
+    throw new Error('图片方案无效，无法生成。');
   }
   const bounds = getWorkflowBounds(nodes);
   const left = nodes.length ? bounds.x + bounds.width + 160 : 160;

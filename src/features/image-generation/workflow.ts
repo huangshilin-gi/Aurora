@@ -9,6 +9,7 @@ import { distributeImageBatchResults } from './batch-results';
 import { resizeWorkflowGroup } from '@/lib/workflow-groups';
 import { fetchWithPointsUpdate } from '@/features/points/balance';
 import { getWorkflowImageSource } from '@/lib/workflow-reference-assets';
+import { getLinkedPromptText, syncLinkedPrompt } from '@/lib/workflow-prompts';
 
 export type ImageReferenceCandidate = {
   nodeId: string;
@@ -21,23 +22,10 @@ export type ImageReferenceCandidate = {
   canReference: boolean;
 };
 
-export function syncLinkedPrompt(prompt: string, previousLinkedPrompt: string, nextLinkedPrompt: string): string {
-  let editable = prompt.trim();
-  const previous = previousLinkedPrompt.trim();
-  const next = nextLinkedPrompt.trim();
-  if (previous && previous !== next) {
-    const index = editable.indexOf(previous);
-    if (index >= 0) editable = [editable.slice(0, index).trim(), editable.slice(index + previous.length).trim()].filter(Boolean).join('\n\n');
-  }
-  if (!next) return editable;
-  const included = editable === next || editable.startsWith(`${next}\n\n`) || editable.endsWith(`\n\n${next}`) || editable.includes(`\n\n${next}\n\n`);
-  return included ? editable : [next, editable].filter(Boolean).join('\n\n');
-}
+export { syncLinkedPrompt } from '@/lib/workflow-prompts';
 
 export function getImageNodeConfig(node: WorkflowNode, nodes: WorkflowNode[], edges: WorkflowEdge[]): ImageNodeConfig {
-  const sourceIds = new Set(edges.filter((edge) => edge.target === node.id).map((edge) => edge.source));
-  const linkedPrompt = nodes.filter((source) => sourceIds.has(source.id) && source.data.kind === 'prompt')
-    .map((source) => source.data.body.trim()).filter(Boolean).join('\n\n');
+  const linkedPrompt = getLinkedPromptText(node.id, nodes, edges);
   const config = { ...defaultImageNodeConfig, ...node.data.imageConfig };
   const prompt = syncLinkedPrompt(config.prompt, node.data.linkedPromptSnapshot ?? '', linkedPrompt);
   return { ...config, prompt: withImagePresetTag(prompt, node.data.imagePresetId) };

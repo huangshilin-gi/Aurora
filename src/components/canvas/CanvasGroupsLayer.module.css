@@ -7,3 +7,10 @@
     z-index: 1;
   }
 }
+
+.edgesHidden {
+  :global(.react-flow__edges) {
+    visibility: hidden;
+    pointer-events: none;
+  }
+}

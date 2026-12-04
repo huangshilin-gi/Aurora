@@ -1,4 +1,5 @@
 import { createUniqueReferenceName } from '../features/image-generation/references';
+import { getNextTextNodeTitle } from './workflow-node-names';
 import type { WorkflowEdge, WorkflowGroupData, WorkflowNode, WorkflowNodeKind, WorkflowSnapshot } from './workflow-types';
 
 const columnGap = 120;
@@ -197,8 +198,13 @@ export function duplicateWorkflowSelection(
   const usedNames = nodes.flatMap((node) => [getReferenceName(node), ...(node.data.storyboardFrames ?? []).map((frame) => frame.referenceName),
     ...(node.data.referenceAssets ?? []).map((asset) => asset.referenceName)]).filter(Boolean);
   const renamesByNode = new Map<string, Map<string, string>>();
+  const copiedTextTitles: string[] = [];
   const copiedData = new Map(originals.map((node) => {
     const data = structuredClone(node.data);
+    if (data.kind === 'prompt') {
+      data.title = getNextTextNodeTitle(nodes, copiedTextTitles);
+      copiedTextTitles.push(data.title);
+    }
     const renames = new Map<string, string>();
     const rename = (name: string) => {
       const next = createUniqueReferenceName(name, usedNames);

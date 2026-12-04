@@ -18,9 +18,10 @@ import { getVideoReferences } from '@/features/video-generation/references';
 import { runVideoNodeGeneration } from '@/features/video-generation/workflow';
 import { getVideoModelProfile } from '@/features/video-generation/models';
 import type { PublicVideoProviderConfig } from '@/features/video-generation/types';
-import type { VideoNodeConfig, WorkflowNode } from '@/lib/workflow-types';
+import type { VideoNodeConfig, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
 import { useNodeReferenceUploads } from '@/features/node-references/use-node-reference-uploads';
 import { videoReferenceAccept } from '@/features/node-references/uploads';
+import { getLinkedPromptText, getPromptNodeText, syncLinkedPrompt } from '@/lib/workflow-prompts';
 
 function getVideoConfig(config: VideoNodeConfig | undefined): VideoNodeConfig {
   return { ...defaultVideoNodeConfig, ...config };
@@ -28,14 +29,19 @@ function getVideoConfig(config: VideoNodeConfig | undefined): VideoNodeConfig {
 
 export function VideoGenerationToolbar({ id, data }: { id: string; data: WorkflowNode['data'] }) {
   const flow = useReactFlow<WorkflowNode>();
-  const connectedReferenceNodes = useStore((state) => {
-    const sourceIds = new Set(state.edges.filter((edge) => edge.target === id).map((edge) => edge.source));
-    return (state.nodes as WorkflowNode[]).filter((node) => node.id === id || (sourceIds.has(node.id)
-      && ((node.data.media?.kind === 'image' || node.data.media?.kind === 'video' || node.data.media?.kind === 'audio')
-        || (node.data.kind === 'storyboard' && Boolean(node.data.storyboardFrames?.length)))));
+  const referenceEdges = useStore((state) => {
+    const incoming = state.edges.filter((edge) => edge.target === id);
+    const linkedPrompts = new Set(incoming.filter((edge) => state.nodeLookup.get(edge.source)?.data.kind === 'prompt').map((edge) => edge.source));
+    return [...incoming, ...state.edges.filter((edge) => linkedPrompts.has(edge.target))] as WorkflowEdge[];
   }, shallow);
+  const linkedPrompt = useStore((state) => getLinkedPromptText(id, state.nodes as WorkflowNode[], state.edges as WorkflowEdge[]));
+  const referenceNodeIds = useMemo(() => new Set([id, ...referenceEdges.map((edge) => edge.source)]), [id, referenceEdges]);
+  const connectedReferenceNodes = useStore((state) => (state.nodes as WorkflowNode[]).filter((node) => referenceNodeIds.has(node.id)), shallow);
+  const linkedTextNodes = useMemo(() => connectedReferenceNodes.filter((node) => node.data.kind === 'prompt').map((node) => ({
+    nodeId: node.id, title: node.data.title || '文本', content: getPromptNodeText(node),
+  })), [connectedReferenceNodes]);
   const candidates = useMemo<PromptReferenceCandidate[]>(() => getVideoReferences(id, connectedReferenceNodes,
-    connectedReferenceNodes.filter((node) => node.id !== id).map((node) => ({ id: `candidate-${node.id}`, source: node.id, target: id }))), [id, connectedReferenceNodes]);
+    referenceEdges), [id, connectedReferenceNodes, referenceEdges]);
   const duplicateNames = useMemo(() => {
     const counts = new Map<string, { label: string; count: number }>();
     for (const candidate of candidates) {
@@ -77,6 +83,15 @@ export function VideoGenerationToolbar({ id, data }: { id: string; data: Workflo
   };
 
   useEffect(() => {
+    const previousLinkedPrompt = data.linkedPromptSnapshot ?? '';
+    if (linkedPrompt === previousLinkedPrompt || (!linkedPrompt && !previousLinkedPrompt)) return;
+    flow.updateNodeData(id, {
+      body: syncLinkedPrompt(data.body, previousLinkedPrompt, linkedPrompt),
+      linkedPromptSnapshot: linkedPrompt || undefined,
+    });
+  }, [data.body, data.linkedPromptSnapshot, flow, id, linkedPrompt]);
+
+  useEffect(() => {
     let isCurrent = true;
     fetch('/api/video/config', { cache: 'no-store' })
       .then(async (response) => {
@@ -114,7 +129,7 @@ export function VideoGenerationToolbar({ id, data }: { id: string; data: Workflo
       <form data-node-config-panel className={`nodrag nowheel ${styles.panel} ${expanded ? styles.panelExpanded : ''}`} onKeyDown={(event) => event.stopPropagation()} onSubmit={(event) => { event.preventDefault(); handleGenerate(); }}>
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
-            <ReferenceMediaPicker candidates={referenceCandidates} uploads={referenceAssets} accept={videoReferenceAccept} label="上传视频参考素材" disabled={isSubmitting || isGenerating}
+            <ReferenceMediaPicker candidates={referenceCandidates} textNodes={linkedTextNodes} uploads={referenceAssets} accept={videoReferenceAccept} label="上传视频参考素材" disabled={isSubmitting || isGenerating}
               isUploading={isUploading} error={uploads.error} onUpload={uploads.upload} onRemove={uploads.remove} />
           </div>
           <button type="button" data-generation-panel-trigger={id} data-generation-panel-collapse={expanded ? '' : undefined}

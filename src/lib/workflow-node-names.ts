@@ -1,6 +1,15 @@
 import { referenceNamePattern } from '@/features/image-generation/references';
 import type { WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
 
+export function getNextTextNodeTitle(nodes: WorkflowNode[], reservedTitles: readonly string[] = []) {
+  const titles = [...nodes.filter((node) => node.data.kind === 'prompt').map((node) => node.data.title), ...reservedTitles];
+  const highestNumber = titles.reduce((highest, title) => {
+    const match = title.trim().match(/^文本(?:\s*(\d+))?$/u);
+    return match ? Math.max(highest, match[1] ? Number(match[1]) : 1) : highest;
+  }, 0);
+  return `文本${highestNumber + 1}`;
+}
+
 export function replaceReferenceName(text: string, previous: string, next: string): string {
   return text.replace(/@([\p{L}\p{N}_-]+)/gu, (mention, name: string) =>
     name.toLocaleLowerCase() === previous.toLocaleLowerCase() ? `@${next}` : mention);
