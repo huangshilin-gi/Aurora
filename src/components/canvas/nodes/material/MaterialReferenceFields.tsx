@@ -23,7 +23,7 @@ export function MaterialReferenceFields({ id, data }: { id: string; data: Workfl
   };
 
   return (
-    <NodeToolbar position={Position.Bottom} offset={18} align="center" className="nodrag nopan !z-50 w-[min(730px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">
+    <NodeToolbar position={Position.Bottom} offset={18} align="center" className="nodrag nopan !z-50 w-[min(690px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">
       <div data-node-config-panel className="nodrag nowheel max-h-[calc(100vh-220px)] overflow-y-auto rounded-[22px] border border-white/[.16] bg-panel/95 p-5 shadow-[0_18px_60px_rgba(0,0,0,.42)] backdrop-blur-xl">
         <div className="mb-4">
           <div className="text-xs font-bold text-ink">素材引用设置</div>

@@ -133,7 +133,7 @@ export function GenerationHistory({ entries, nodes, onLocate, onRestore }: Props
           setActive(null);
         }
         setOpen(!open);
-      }}><Clock3 size={17} aria-hidden="true" /></button>
+      }}><Clock3 size={14} aria-hidden="true" /></button>
     {panelPresent ? createPortal(<div ref={rootRef} inert={!open} className="nodrag nopan nowheel" onKeyDown={(event) => event.stopPropagation()}>
       <div ref={panelRef} id={panelId} data-generation-history role="dialog" aria-label="生成历史" className={styles.panel}
         style={position ? { left: position.left, top: position.top, width: position.width, maxHeight: position.maxHeight } : { visibility: 'hidden' }}>

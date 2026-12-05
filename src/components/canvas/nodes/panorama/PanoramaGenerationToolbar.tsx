@@ -224,7 +224,7 @@ export function PanoramaGenerationToolbar({ id, data }: { id: string; data: Work
   const modelProviderLabel = providerConfig?.models.find((model) => model.value === config.model)?.providerLabel;
 
   return (
-    <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(680px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">
+    <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(690px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">
       <form data-node-config-panel className="nodrag nowheel max-h-[calc(100vh-220px)] overflow-y-auto rounded-[24px] border border-white/[.16] bg-panel/95 p-5 shadow-[0_18px_60px_rgba(0,0,0,.42)] backdrop-blur-xl" onSubmit={(event) => { event.preventDefault(); void handleGenerate(); }}>
         <div className="mb-3 rounded-[11px] border border-white/[.11] bg-white/[.035] px-3 py-2.5">
           <div className="mb-2 flex items-center justify-between gap-3">

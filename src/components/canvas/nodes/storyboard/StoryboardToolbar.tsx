@@ -4,36 +4,15 @@ import { Grid2X2, LoaderCircle, Scissors, Upload } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { NodeToolbar, Position, useReactFlow, useStore } from '@xyflow/react';
 import { shallow } from 'zustand/shallow';
-import { createStoryboardFrameName, getSupportedImageMimeType } from '@/features/image-generation/references';
+import { getSupportedImageMimeType } from '@/features/image-generation/references';
 import { getStoryboardSourceNodes, getStoryboardSourceOptions, getSelectedStoryboardSource, directStoryboardSourceValue } from '@/features/storyboard/source';
 import { StoryboardGridPreview } from './StoryboardGridPreview';
 import { getWorkflowMediaUrl } from '@/lib/media-url';
-import type { StoryboardFrame, WorkflowNode } from '@/lib/workflow-types';
+import type { WorkflowNode } from '@/lib/workflow-types';
 import { prepareMaterialFiles, uploadMaterials } from '@/components/canvas/nodes/material/material-import';
+import { runStoryboardNode } from '@/features/storyboard/workflow';
 
 const storyboardImageAccept = 'image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp';
-
-function loadSourceImage(url: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    if (url.startsWith('http')) image.crossOrigin = 'anonymous';
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error('无法读取分镜图片。请确认图片已加载，或先上传图片素材再试。'));
-    image.src = url;
-  });
-}
-
-function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => {
-      if (!blob) {
-        reject(new Error('无法导出裁切结果，请换一张图片后重试。'));
-        return;
-      }
-      resolve(blob);
-    }, 'image/png');
-  });
-}
 
 export function StoryboardToolbar({ id, data }: { id: string; data: WorkflowNode['data'] }) {
   const flow = useReactFlow<WorkflowNode>();
@@ -118,81 +97,7 @@ export function StoryboardToolbar({ id, data }: { id: string; data: WorkflowNode
     setIsCropping(true);
     setNotice('正在裁切分镜图…');
     try {
-      const image = await loadSourceImage(getWorkflowMediaUrl(sourceMedia));
-      const cellWidth = image.naturalWidth / columns;
-      const cellHeight = image.naturalHeight / rows;
-      const nextFrames: StoryboardFrame[] = [];
-      const frameBlobs: Blob[] = [];
-      const frameSource = sourceNode?.data ?? {
-        kind: 'material' as const,
-        title: sourceMedia.name.replace(/\.[^.]+$/u, ''),
-        referenceName: undefined,
-      };
-
-      for (let row = 0; row < rows; row += 1) {
-        for (let column = 0; column < columns; column += 1) {
-          const left = Math.round(column * cellWidth);
-          const top = Math.round(row * cellHeight);
-          const right = Math.round((column + 1) * cellWidth);
-          const bottom = Math.round((row + 1) * cellHeight);
-          const canvas = document.createElement('canvas');
-          canvas.width = right - left;
-          canvas.height = bottom - top;
-          const context = canvas.getContext('2d');
-          if (!context) throw new Error('无法初始化图片裁切，请刷新页面后重试。');
-          context.drawImage(image, left, top, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
-          const index = row * columns + column + 1;
-          const referenceName = createStoryboardFrameName(frameSource, row + 1, column + 1);
-          const blob = await canvasToBlob(canvas);
-          frameBlobs.push(blob);
-          nextFrames.push({
-            id: `${id}-frame-${index}`,
-            referenceName,
-            media: {
-              name: `${referenceName}.png`,
-              mimeType: 'image/png',
-              url: URL.createObjectURL(blob),
-              kind: 'image',
-            },
-            width: canvas.width,
-            height: canvas.height,
-            row: row + 1,
-            column: column + 1,
-          });
-        }
-      }
-
-      const formData = new FormData();
-      frameBlobs.forEach((blob, index) => formData.append('files', blob, nextFrames[index].media.name));
-      let storedFrames: StoryboardFrame[];
-      try {
-        const response = await fetch('/api/storage/upload', { method: 'POST', body: formData });
-        const result = await response.json() as { assets?: Array<{ url: string; mimeType: string; kind: string; name: string }>; error?: string };
-        if (!response.ok || !result.assets || result.assets.length !== nextFrames.length) throw new Error(result.error || '分镜已裁切，但上传到 TOS 失败。');
-        storedFrames = nextFrames.map((frame, index) => {
-          URL.revokeObjectURL(frame.media.url);
-          return { ...frame, media: { ...frame.media, ...result.assets![index], name: frame.media.name, kind: 'image' as const, storageUrl: result.assets![index].url } };
-        });
-      } catch (error) {
-        storedFrames = nextFrames.map((frame) => ({ ...frame, media: { ...frame.media, uploadStatus: 'failed', uploadError: error instanceof Error ? error.message : 'TOS 上传失败。' } }));
-        flow.updateNodeData(id, {
-          storyboardSourceNodeId: sourceNode?.id,
-          storyboardSourceIsDirect: !sourceNode,
-          storyboardRows: rows,
-          storyboardColumns: columns,
-          storyboardFrames: storedFrames,
-        });
-        setNotice(error instanceof Error ? `已裁切 ${storedFrames.length} 张分镜，上传 TOS 失败：${error.message}` : `已裁切 ${storedFrames.length} 张分镜，但上传 TOS 失败。`);
-        return;
-      }
-
-      flow.updateNodeData(id, {
-        storyboardSourceNodeId: sourceNode?.id,
-        storyboardSourceIsDirect: !sourceNode,
-        storyboardRows: rows,
-        storyboardColumns: columns,
-        storyboardFrames: storedFrames,
-      });
+      const storedFrames = await runStoryboardNode(id, flow, new AbortController().signal);
       setNotice(`已裁切 ${storedFrames.length} 张分镜并保存到火山 TOS。`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : '分镜裁切失败，请重试。');
@@ -210,7 +115,7 @@ export function StoryboardToolbar({ id, data }: { id: string; data: WorkflowNode
   );
 
   return (
-    <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(500px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">
+    <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(690px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">
       <div data-node-config-panel className="nodrag nowheel max-h-[calc(100vh-220px)] overflow-y-auto rounded-[22px] border border-white/[.16] bg-panel/95 p-5 shadow-[0_18px_60px_rgba(0,0,0,.42)] backdrop-blur-xl">
         <input ref={fileInputRef} type="file" accept={storyboardImageAccept} className="hidden" aria-label="上传分镜原图"
           disabled={isCropping || isUploading} onChange={(event) => { void uploadSourceImage(event); }} />

@@ -213,30 +213,59 @@ test('workbench summaries use the latest generated history image or video', asyn
   assert.deepEqual(savedSummary.previewMedia, video);
 });
 
-test('history-only blob outputs and reference assets survive closing and reopening the media session', async () => {
+test('history-only blob outputs and reference assets survive closing and reopening the media session', async (t) => {
+  const storedAssets = new Map();
+  let storedCanvas;
+  const fetchBlobUrl = global.fetch;
+  t.mock.method(global, 'fetch', async (url, options = {}) => {
+    if (typeof url === 'string' && url.startsWith('blob:')) return fetchBlobUrl(url, options);
+    if (url === '/api/assets' && options.method === 'POST') {
+      storedAssets.set(options.headers['x-asset-id'], options.body);
+      return Response.json({});
+    }
+    if (typeof url === 'string' && url.startsWith('/api/assets/')) {
+      const assetId = decodeURIComponent(url.slice('/api/assets/'.length));
+      const blob = storedAssets.get(assetId);
+      return blob ? new Response(blob) : new Response(null, { status: 404 });
+    }
+    if (typeof url === 'string' && url.startsWith('/api/canvases/')) {
+      if (options.method === 'PUT') storedCanvas = JSON.parse(options.body);
+      return storedCanvas ? Response.json({ canvas: storedCanvas, summary: {} }) : Response.json({}, { status: 404 });
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  });
   const blob = new Blob(['fixture-video-bytes'], { type: 'video/mp4' });
   const originalUrl = URL.createObjectURL(blob);
   const media = { kind: 'video', name: 'depth.mp4', mimeType: 'video/mp4', url: originalUrl };
+  const sourceBlob = new Blob(['fixture-source-video-bytes'], { type: 'video/mp4' });
+  const sourceUrl = URL.createObjectURL(sourceBlob);
+  const motionCaptureInputMedia = { kind: 'video', name: 'source.mp4', mimeType: 'video/mp4', url: sourceUrl };
   const source = { id: 'motion', type: 'motion', position: { x: 0, y: 0 }, data: { kind: 'motion', title: '深度', body: '', accent: '',
-    media, motionCaptureStatus: 'succeeded', referenceAssets: [{ id: 'ref', referenceName: '视频', media }] } };
+    media, motionCaptureInputMedia, motionCaptureStatus: 'succeeded', referenceAssets: [{ id: 'ref', referenceName: '视频', media }] } };
   const canvas = { id: 'blob-history', title: '本地历史', createdAt: 1, updatedAt: 1, nodes: [], edges: [], messages: [],
     viewport: { x: 0, y: 0, zoom: 1 }, agentOpen: false, agentPrompt: '',
     generationHistory: [{ id: 'depth-result', kind: 'video', model: '深度动作捕捉', node: source }] };
   const repository = loadRepository(memoryDatabase([canvas], []));
+  storedCanvas = structuredClone(canvas);
   const session = new repository.CanvasMediaSession();
   await repository.saveCanvas(canvas, session);
   URL.revokeObjectURL(originalUrl);
+  URL.revokeObjectURL(sourceUrl);
   session.dispose();
   const fresh = new repository.CanvasMediaSession();
   const reopened = await repository.loadCanvas(canvas.id, fresh);
   const restored = reopened.generationHistory[0].node.data;
   assert.notEqual(restored.media.url, originalUrl);
+  assert.notEqual(restored.motionCaptureInputMedia.url, sourceUrl);
   assert.equal(restored.referenceAssets[0].media.url, restored.media.url);
   assert.equal(await (await fetch(restored.media.url)).text(), 'fixture-video-bytes');
+  assert.equal(await (await fetch(restored.motionCaptureInputMedia.url)).text(), 'fixture-source-video-bytes');
   await repository.saveCanvas(reopened, fresh);
   fresh.dispose();
   const finalSession = new repository.CanvasMediaSession();
-  assert.equal(await (await fetch((await repository.loadCanvas(canvas.id, finalSession)).generationHistory[0].node.data.media.url)).text(), 'fixture-video-bytes');
+  const finalNode = (await repository.loadCanvas(canvas.id, finalSession)).generationHistory[0].node.data;
+  assert.equal(await (await fetch(finalNode.media.url)).text(), 'fixture-video-bytes');
+  assert.equal(await (await fetch(finalNode.motionCaptureInputMedia.url)).text(), 'fixture-source-video-bytes');
   finalSession.dispose();
 });
 
@@ -297,8 +326,9 @@ test('opening and saving canvases preserves existing card positions across reloa
 
 test('motion videos and settings survive saving while interrupted work never resumes as running', async () => {
   const media = { kind: 'video', name: '动作捕捉.mp4', mimeType: 'video/mp4', url: 'https://example.com/motion.mp4', storageUrl: 'https://example.com/motion.mp4', durationSeconds: 2 };
+  const motionCaptureInputMedia = { ...media, name: '输入视频.mp4', url: 'https://example.com/source.mp4', storageUrl: 'https://example.com/source.mp4' };
   const canvas = { id: 'motion-canvas', title: '动作捕捉流程', createdAt: 1, updatedAt: 1,
-    nodes: [{ id: 'motion', type: 'motion', position: { x: 100, y: 100 }, data: { kind: 'motion', title: '动作捕捉', body: '', accent: '', media,
+    nodes: [{ id: 'motion', type: 'motion', position: { x: 100, y: 100 }, data: { kind: 'motion', title: '动作捕捉', body: '', accent: '', media, motionCaptureInputMedia,
       referenceName: '动作捕捉', motionCaptureConfig: { contrast: 1.2, invert: true }, motionCaptureOutputMode: 'depth', motionCaptureStatus: 'processing' } }],
     edges: [], messages: [], agentPrompt: '', agentOpen: false, viewport: { x: 0, y: 0, zoom: 1 } };
   const repository = loadRepository(memoryDatabase([canvas], []));
@@ -306,12 +336,15 @@ test('motion videos and settings survive saving while interrupted work never res
   await repository.saveCanvas(canvas, session);
   const reopened = await repository.loadCanvas(canvas.id, session);
   assert.deepEqual(reopened.nodes[0].data.media, media);
+  assert.deepEqual(reopened.nodes[0].data.motionCaptureInputMedia, motionCaptureInputMedia);
   assert.deepEqual(reopened.nodes[0].data.motionCaptureConfig, { contrast: 1.2, invert: true });
   assert.equal(reopened.nodes[0].data.motionCaptureOutputMode, 'depth');
   assert.equal(reopened.nodes[0].data.motionCaptureStatus, 'failed');
   assert.match(reopened.nodes[0].data.motionCaptureError, /上次处理已中断/);
   const copy = await repository.duplicateCanvas(canvas.id);
-  assert.equal((await repository.loadCanvas(copy.id, session)).nodes[0].data.motionCaptureStatus, 'failed');
+  const copiedNode = (await repository.loadCanvas(copy.id, session)).nodes[0].data;
+  assert.equal(copiedNode.motionCaptureStatus, 'failed');
+  assert.deepEqual(copiedNode.motionCaptureInputMedia, motionCaptureInputMedia);
 });
 
 
@@ -329,6 +362,30 @@ test('reopening an Agent video workflow keeps submitted task IDs and stops unsub
   assert.equal(reopened.nodes[1].data.motionCaptureStatus, 'failed');
   assert.equal(reopened.messages[0].workflow.status, 'failed');
   assert.match(reopened.messages[0].workflow.error, /未提交的步骤请在画布中手动处理/);
+});
+
+test('reopening a depth workflow shows the video filename while retaining its reference alias', async (t) => {
+  const media = { kind: 'video', name: 'ca.mp4', mimeType: 'video/mp4', url: 'https://example.com/ca.mp4' };
+  const title = '深度捕捉 video2';
+  const summary = '对素材video2进行深度捕捉。';
+  const workflow = { kind: 'motion-capture', status: 'succeeded', motionNodeId: 'motion',
+    plan: { title, summary, sourceVideoName: 'video2' } };
+  const message = { role: 'assistant', text: summary, workflow };
+  const user = { role: 'user', text: '@video2 做深度捕捉' };
+  const canvas = { id: 'legacy-depth', nodes: [{ id: 'motion', data: { kind: 'motion', title, referenceName: '动作捕捉',
+    motionCaptureSourceIsDirect: true, motionCaptureInputMedia: media } }],
+  messages: [user, message], agentSessions: [{ id: 'session', messages: [user, message] }] };
+  t.mock.method(global, 'fetch', async () => Response.json({ canvas }));
+  const repository = loadRepository();
+  const reopened = await repository.loadCanvas(canvas.id, new repository.CanvasMediaSession());
+  assert.equal(reopened.nodes[0].data.title, '深度捕捉 ca.mp4');
+  assert.equal(reopened.nodes[0].data.referenceName, '动作捕捉');
+  for (const messages of [reopened.messages, reopened.agentSessions[0].messages]) {
+    assert.equal(messages[0].text, user.text);
+    assert.equal(messages[1].text, '对素材ca.mp4进行深度捕捉。');
+    assert.equal(messages[1].workflow.plan.title, '深度捕捉 ca.mp4');
+    assert.equal(messages[1].workflow.plan.sourceVideoName, 'video2');
+  }
 });
 
 test('reopening a canvas stops interrupted Agent skill callouts in both saved message formats', async (t) => {

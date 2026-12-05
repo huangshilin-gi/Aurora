@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type DragEvent as ReactDragEvent, type RefObject, type SetStateAction } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type DragEvent as ReactDragEvent, type RefObject, type SetStateAction } from 'react';
 import { ArrowLeft, Check, ChevronDown, ChevronRight, FileText, Filter, Folder, Grid2X2, Search, Type, X } from 'lucide-react';
 import { CanvasPreview } from '@/components/workspace/CanvasPreview';
 import { WorkflowNodeIcon } from '@/components/canvas/WorkflowNodeIcon';
@@ -12,6 +12,7 @@ import { clearCanvasAssetDrag, registerCanvasAssetDrag } from '@/lib/canvas-asse
 import { canvasAssetDragType, isCanvasAssetDraggable } from '@/lib/workflow-operations';
 import { syncWorkflowReferenceAssets } from '@/lib/workflow-reference-assets';
 import type { WorkflowEdge, WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
+import styles from '@/components/canvas/CanvasAssetManager.module.css';
 
 type AssetCategory = 'image' | 'video' | 'audio' | 'text' | 'director' | 'other' | 'group';
 type NodeAssetCategory = Exclude<AssetCategory, 'group'>;
@@ -107,6 +108,9 @@ function AssetThumbnail({ node, media }: { node: WorkflowNode; media?: WorkflowM
 }
 
 export function CanvasAssetManager({ nodes, edges, currentCanvasId, open, onLocate, onCreate, onClose, triggerRef }: Props) {
+  const [present, setPresent] = useState(open);
+  const panelRef = useRef<HTMLElement>(null);
+  const lastOpenWidth = useRef<number | undefined>(undefined);
   const filterRootRef = useRef<HTMLDivElement>(null);
   const filterTriggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -126,6 +130,20 @@ export function CanvasAssetManager({ nodes, edges, currentCanvasId, open, onLoca
   const [dateFilter, setDateFilter] = useState<DateFilter>('all');
   const [selectedCategories, setSelectedCategories] = useState<AssetCategory[]>([]);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+
+  useLayoutEffect(() => {
+    if (open && panelRef.current) lastOpenWidth.current = panelRef.current.getBoundingClientRect().width;
+  }, [open, present]);
+
+  useEffect(() => {
+    if (open) {
+      setPresent(true);
+      return;
+    }
+    if (!present) return;
+    const timeout = window.setTimeout(() => setPresent(false), 220);
+    return () => window.clearTimeout(timeout);
+  }, [open, present]);
 
   const isProjectView = activeTab === 'all' && selectedCanvas !== null;
   const sourceNodes = isProjectView ? selectedCanvasNodes : nodes;
@@ -278,7 +296,7 @@ export function CanvasAssetManager({ nodes, edges, currentCanvasId, open, onLoca
       : [...current, category]);
   };
 
-  if (!open) return null;
+  if (!present) return null;
 
   const openSearch = () => {
     setSearchExpanded(true);
@@ -316,9 +334,10 @@ export function CanvasAssetManager({ nodes, edges, currentCanvasId, open, onLoca
   };
 
   return (
-    <aside id="canvas-asset-manager-panel" data-canvas-overlay="left" data-canvas-asset-manager
-      className="absolute inset-y-0 left-0 z-20 flex w-[var(--canvas-assets-width)] flex-col bg-[#0b0b0b] pt-[98px] shadow-[12px_0_32px_rgba(0,0,0,.24)] max-[760px]:pt-[68px]"
-      aria-label="资产管理">
+    <aside ref={panelRef} id="canvas-asset-manager-panel" data-canvas-overlay="left" data-canvas-asset-manager
+      className={`${styles.panel} ${open ? styles.panelEnter : styles.panelExit} absolute inset-y-0 left-0 z-20 flex w-[var(--canvas-assets-width)] flex-col bg-[#0b0b0b] pt-[78px] shadow-[12px_0_32px_rgba(0,0,0,.24)] max-[760px]:pt-[48px]`}
+      style={!open && lastOpenWidth.current ? { width: lastOpenWidth.current } : undefined}
+      aria-label="资产管理" aria-hidden={!open || undefined} inert={!open}>
       {!isProjectView ? (
         <div className="flex shrink-0 items-center gap-2 px-2">
           <button type="button" aria-current={activeTab === 'canvas' ? 'page' : undefined} onClick={() => setTab('canvas')}
@@ -389,7 +408,7 @@ export function CanvasAssetManager({ nodes, edges, currentCanvasId, open, onLoca
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-8 pt-5 [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]">
+      <div className="canvas-hover-scrollbar min-h-0 flex-1 overflow-y-scroll overscroll-contain px-2 pb-8 pt-5">
         {activeTab === 'all' && !selectedCanvas ? (
           <FolderBrowser
             canvases={visibleCanvases}
@@ -442,7 +461,7 @@ function TypeFilterMenu({ open, setOpen, selectedCategories, toggleCategory, cle
         <Filter size={20} aria-hidden="true" />
       </button>
       {open ? (
-        <div id="canvas-asset-type-filter" role="group" aria-label="节点类型" className="absolute right-0 top-[calc(100%+10px)] z-30 max-h-[min(70dvh,480px)] w-[220px] overflow-y-auto rounded-[18px] bg-[#252525] p-2 shadow-[0_16px_40px_rgba(0,0,0,.5)] [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]">
+        <div id="canvas-asset-type-filter" role="group" aria-label="节点类型" className="canvas-hover-scrollbar absolute right-0 top-[calc(100%+10px)] z-30 max-h-[min(70dvh,480px)] w-[220px] overflow-y-auto rounded-[18px] bg-[#252525] p-2 shadow-[0_16px_40px_rgba(0,0,0,.5)]">
           <div className="flex items-center justify-between px-3 pb-1 pt-2">
             <span className="text-[13px] text-[#858585]">节点类型</span>
             <button type="button" disabled={!selectedCategories.length} onClick={clearCategories}

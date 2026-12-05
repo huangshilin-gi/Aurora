@@ -1,9 +1,36 @@
+.panel {
+  will-change: transform, opacity;
+}
+
+.panelEnter {
+  animation: canvas-assets-slide-in 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.panelExit {
+  animation: canvas-assets-slide-out 220ms cubic-bezier(0.4, 0, 1, 1) both;
+  pointer-events: none;
+}
+
+@keyframes canvas-assets-slide-in {
+  from { opacity: 0.72; transform: translateX(-100%); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes canvas-assets-slide-out {
+  from { opacity: 1; transform: translateX(0); }
+  to { opacity: 0.72; transform: translateX(-100%); }
+}
+
 .panelOpen {
   --canvas-assets-width: 320px !important;
 }
 
 .panelAndAgentOpen {
   --canvas-assets-width: max(220px, min(320px, calc(100vw - var(--canvas-agent-width) - 110px))) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panelEnter, .panelExit { animation: none; }
 }
 
 @media (max-width: 760px) {

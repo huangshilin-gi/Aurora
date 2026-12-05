@@ -8,7 +8,7 @@ import {
   type Connection, type EdgeChange, type NodeChange, type OnConnectEnd, type Viewport,
 } from '@xyflow/react';
 import {
-  ArrowLeft, Check, ChevronDown, ChevronRight, Copy, Eye, EyeOff, Grid3X3, LoaderCircle, Minus, PanelLeft, Plus, Redo2, Scan, Undo2,
+  ArrowLeft, Check, ChevronDown, ChevronRight, Copy, Eye, EyeOff, Grid3X3, LoaderCircle, Minus, Plus, Redo2, Scan, Undo2,
 } from 'lucide-react';
 import { AgentPanel } from '@/components/agent/AgentPanel';
 import agentPanelStyles from '@/components/agent/AgentPanel.module.css';
@@ -21,6 +21,7 @@ import { createNodeData, nodePalette } from '@/components/canvas/node-palette';
 import { nodeTypes } from '@/components/canvas/WorkflowNode';
 import { WorkflowNodeIcon } from '@/components/canvas/WorkflowNodeIcon';
 import { WorkflowNodeRenameContext } from '@/components/canvas/WorkflowNodeName';
+import { WorkflowNodeActionContext } from '@/components/canvas/nodes/shared/WorkflowNodeActions';
 import { getNextTextNodeTitle, renameWorkflowNode, replaceReferenceName } from '@/lib/workflow-node-names';
 import { WorkflowEdgeLine } from '@/components/canvas/WorkflowEdge';
 import { ToolRail } from '@/components/canvas/ToolRail';
@@ -193,9 +194,9 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
       const textWidth = context.measureText(input.value || ' ').width
         + Math.max(0, characters.length - 1) * (Number.isFinite(letterSpacing) ? letterSpacing : 0);
       const horizontalPadding = Number.parseFloat(styles.paddingLeft) + Number.parseFloat(styles.paddingRight);
-      const reservedWidth = (canvasMenuTriggerRef.current?.offsetWidth ?? 44)
-        + (assetManagerTriggerRef.current?.offsetWidth ?? 142)
-        + (canvasMetaRef.current?.offsetWidth ?? 132)
+      const reservedWidth = (canvasMenuTriggerRef.current?.offsetWidth ?? 32)
+        + (assetManagerTriggerRef.current?.offsetWidth ?? 120)
+        + (canvasMetaRef.current?.offsetWidth ?? 84)
         + 42;
       const availableWidth = Math.max(48, (canvasMenuRef.current?.clientWidth ?? 360) - reservedWidth);
       const nextWidth = Math.min(Math.ceil(textWidth + horizontalPadding), availableWidth);
@@ -427,6 +428,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
       const root = section.querySelector<HTMLElement>('.react-flow');
       const escapedId = CSS.escape(selectedNodeId);
       const nodeElement = root?.querySelector<HTMLElement>(`.react-flow__node[data-id="${escapedId}"]`);
+      if (nodeElement?.querySelector('[data-image-tool-preview]')) return;
       const toolbarElement = root?.querySelector<HTMLElement>(`.react-flow__node-toolbar[data-id~="${escapedId}"]`);
       const panelElement = toolbarElement?.querySelector<HTMLElement>('[data-node-config-panel]');
 
@@ -442,18 +444,16 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
       const controls = document.querySelector<HTMLElement>('[data-canvas-controls]');
       const controlsRect = controls?.getBoundingClientRect();
       const leftOverlayRect = document.querySelector<HTMLElement>('[data-canvas-overlay="left"]')?.getBoundingClientRect();
-      const rightOverlayRect = document.querySelector<HTMLElement>('[data-canvas-overlay="right"]')?.getBoundingClientRect();
       const topOverlayRect = document.querySelector<HTMLElement>('[data-canvas-overlay="top"]')?.getBoundingClientRect();
-      const bottomOverlayRect = document.querySelector<HTMLElement>('[data-canvas-overlay="bottom"]')?.getBoundingClientRect();
       const overlayGutter = window.innerWidth > 760 ? 16 : 0;
       const overlayLeft = Math.max(rootRect.left + 24, (leftOverlayRect?.right ?? rootRect.left) + overlayGutter);
-      const overlayRight = Math.min(rootRect.right - 24, (rightOverlayRect?.left ?? rootRect.right) - overlayGutter);
-      const canFitPanelBetweenOverlays = overlayRight - overlayLeft >= Math.min(panelRect.width, rootRect.width - 48);
+      const right = rootRect.right - 24;
+      const canFitPanelBesideLeftOverlay = right - overlayLeft >= Math.min(panelRect.width, rootRect.width - 48);
       const safeBounds = {
-        left: canFitPanelBetweenOverlays ? overlayLeft : rootRect.left + 24,
-        right: canFitPanelBetweenOverlays ? overlayRight : rootRect.right - 24,
+        left: canFitPanelBesideLeftOverlay ? overlayLeft : rootRect.left + 24,
+        right,
         top: Math.max(rootRect.top + 24, (topOverlayRect?.bottom ?? rootRect.top) + 16),
-        bottom: Math.min(rootRect.bottom - 24, (controlsRect?.height ? controlsRect.top : rootRect.bottom - 24) - 16, (bottomOverlayRect?.top ?? rootRect.bottom) - 16),
+        bottom: controlsRect?.height ? Math.min(rootRect.bottom - 40, controlsRect.top - 16) : rootRect.bottom - 40,
       };
       const safeWidth = safeBounds.right - safeBounds.left;
       const safeHeight = safeBounds.bottom - safeBounds.top;
@@ -533,13 +533,26 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
       window.cancelAnimationFrame(animationFrame);
       window.removeEventListener('resize', handleResize);
     };
-  }, [agentOpen, flow, selectedNodeId, selectedNodeKind, selectedNodeWidth, selectedNodeHeight]);
+  }, [flow, selectedNodeId, selectedNodeKind, selectedNodeWidth, selectedNodeHeight]);
 
   const saveHistory = useCallback(() => {
     captureGenerationHistory(flow.getNodes());
     setHistory((items) => [...items.slice(-14), { nodes: hideNodeConfig(flow.getNodes()), edges: flow.getEdges() }]);
     setFuture([]);
   }, [flow, captureGenerationHistory]);
+
+  const selectCreatedActionNode = useCallback((nodeIds: string[]) => {
+    const nodeId = nodeIds.at(-1);
+    if (!nodeId) return;
+    setSelectedGroupId(null);
+    setSelectedNodeId(nodeId);
+    setNodes((current) => current.map((node) => {
+      const selected = node.id === nodeId;
+      return { ...node, selected, data: { ...node.data, configOpen: selected } };
+    }));
+  }, [setNodes]);
+  const workflowNodeActionContext = useMemo(() => ({ beforeCreate: saveHistory, onCreated: selectCreatedActionNode }),
+    [saveHistory, selectCreatedActionNode]);
 
   const renameNode = useCallback((id: string, name: string, field?: 'title' | 'referenceName') => {
     const current = flow.getNodes();
@@ -684,10 +697,14 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
       gesture.moved || Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) > 4
     ))) return;
     setSelectedGroupId(null);
-    setSelectedNodeId(node.data.kind === 'material' ? null : node.id);
+    setSelectedNodeId(node.id);
+    const preserveSelection = event.shiftKey || event.metaKey || event.ctrlKey;
     setNodes((current) => current.map((item) => {
-      const configOpen = item.id === node.id && item.data.kind !== 'material';
-      return item.data.configOpen === configOpen ? item : { ...item, data: { ...item.data, configOpen } };
+      const configOpen = item.id === node.id;
+      const selected = preserveSelection ? item.selected : item.id === node.id;
+      return item.data.configOpen === configOpen && item.selected === selected
+        ? item
+        : { ...item, selected, data: { ...item.data, configOpen } };
     }));
   }, [setNodes]);
 
@@ -714,8 +731,10 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
 
   const openMaterialFilePicker = useCallback((target: MaterialPickerTarget = {}) => {
     pendingMaterialPickerRef.current = target;
+    const targetNode = target.nodeId ? flow.getNode(target.nodeId) : undefined;
+    if (materialPickerRef.current) materialPickerRef.current.multiple = !targetNode?.data.media;
     materialPickerRef.current?.click();
-  }, []);
+  }, [flow]);
 
   const openEmptyMaterialPicker = useCallback((nodeId: string) => openMaterialFilePicker({ nodeId }), [openMaterialFilePicker]);
 
@@ -730,10 +749,10 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
       return;
     }
 
-    const emptyNode = target.nodeId ? flow.getNode(target.nodeId) : undefined;
-    if (target.nodeId && (emptyNode?.data.kind !== 'material' || emptyNode.data.media)) return;
+    const targetNode = target.nodeId ? flow.getNode(target.nodeId) : undefined;
+    if (target.nodeId && targetNode?.data.kind !== 'material') return;
     const connection = target.connection && flow.getNode(target.connection.nodeId) ? target.connection : undefined;
-    const targetBounds = emptyNode ? getWorkflowBounds([emptyNode]) : undefined;
+    const targetBounds = targetNode ? getWorkflowBounds([targetNode]) : undefined;
     const anchor = targetBounds
       ? { x: targetBounds.x + targetBounds.width + 228, y: targetBounds.y + targetBounds.height / 2 }
       : target.position ?? visibleCanvasArea().center;
@@ -752,7 +771,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
 
     const batch = materials.map((material, index) => {
       const localUrl = mediaSession.stageLocalMedia(material.file);
-      const existing = index === 0 ? emptyNode : undefined;
+      const existing = index === 0 ? targetNode : undefined;
       const data = createMaterialData(material, localUrl, usedNames, existing?.data.referenceName);
       if (existing) return { data, localUrl, node: null };
       const node: WorkflowNode = {
@@ -762,14 +781,14 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
         data: { ...createNodeData('material'), ...data },
       };
       // Keep a horizontal gap between cards even when portrait images expand their height.
-      const column = emptyNode ? index - 1 : index;
+      const column = targetNode ? index - 1 : index;
       centerNewNode(node, { x: anchor.x + direction * (connectionOffset + column * 408), y: anchor.y });
       return { data, localUrl, node };
     });
 
     const createdNodes = batch.flatMap(({ node }) => node ? [node] : []);
     setNodes((current) => [
-      ...hideNodeConfig(current).map((node) => node.id === emptyNode?.id && !node.data.media
+      ...hideNodeConfig(current).map((node) => node.id === targetNode?.id
         ? { ...node, data: { ...node.data, ...batch[0].data } } : node),
       ...createdNodes,
     ]);
@@ -1286,7 +1305,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
     attachments: agentMaterials.attachments, isUploading: agentMaterials.isUploading, clearAttachments: agentMaterials.clear,
     saveHistory, onBeforeBuild: () => { setSelectedNodeId(null); setContextMenu(null); }, flush: autosave.flush, focusNodes: focusAgentNodes });
   const sendAgentMessage = useCallback(() => {
-    if (agent.isLoading || agentMaterials.isUploading || !agentGeneration.ready || (!prompt.trim() && !agentMaterials.attachments.length)) return;
+    if (agent.isLoading || agentMaterials.isUploading || (!prompt.trim() && !agentMaterials.attachments.length)) return;
     if (agentSessionDraft?.id === activeAgentSessionId) {
       setAgentSessions((current) => current.some((session) => session.id === agentSessionDraft.id)
         ? current
@@ -1294,7 +1313,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
       setAgentSessionDraft(null);
     }
     void agent.send();
-  }, [activeAgentSessionId, agent, agentGeneration.ready, agentMaterials.attachments.length, agentMaterials.isUploading, agentSessionDraft, prompt]);
+  }, [activeAgentSessionId, agent, agentMaterials.attachments.length, agentMaterials.isUploading, agentSessionDraft, prompt]);
   useEffect(() => {
     const firstTask = getFirstAgentWorkflowTask(messages);
     const sessionTitle = firstTask?.plan.title.trim();
@@ -1312,11 +1331,11 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
     setSelectedNodeId(targetId);
     setNodes((current) => current.map((node) => {
       const selected = targetIds.has(node.id);
-      const configOpen = selected && node.data.kind !== 'material';
+      const configOpen = selected;
       return node.selected === selected && node.data.configOpen === configOpen
         ? node : { ...node, selected, data: { ...node.data, configOpen } };
     }));
-    const expandedTargets = targets.map((node) => ({ ...node, selected: true, data: { ...node.data, configOpen: node.data.kind !== 'material' } }));
+    const expandedTargets = targets.map((node) => ({ ...node, selected: true, data: { ...node.data, configOpen: true } }));
     const bottomPanel = document.querySelector<HTMLElement>('aside[data-canvas-overlay="bottom"]')?.getBoundingClientRect();
     if (window.innerWidth <= 760 || (bottomPanel && bottomPanel.top < 240)) {
       setAgentOpen(false);
@@ -1377,56 +1396,56 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
     : 'max-[760px]:hidden';
 
   return (
-    <main className={`${agentPanelStyles.canvasLayout} relative h-screen w-screen overflow-hidden bg-canvas text-ink [--canvas-edge-gap:18px] [--canvas-assets-width:640px] max-[760px]:[--canvas-edge-gap:8px] max-[760px]:[--canvas-assets-width:calc(100vw-84px)] ${assetManagerOpen ? sideAgentOpen ? assetManagerStyles.panelAndAgentOpen : assetManagerStyles.panelOpen : ''}`}>
+    <main data-canvas-border-unified className={`${agentPanelStyles.canvasLayout} relative h-screen w-screen overflow-hidden bg-canvas text-ink [--color-canvas-border:#272728] [--color-line:#272728] [--color-line-strong:#272728] [--canvas-edge-gap:18px] [--canvas-assets-width:640px] max-[760px]:[--canvas-edge-gap:8px] max-[760px]:[--canvas-assets-width:calc(100vw-84px)] ${assetManagerOpen ? sideAgentOpen ? assetManagerStyles.panelAndAgentOpen : assetManagerStyles.panelOpen : ''}`}>
       <CanvasAssetManager nodes={nodes} edges={edges} currentCanvasId={initialCanvas.id} open={assetManagerOpen} onLocate={locateCanvasAsset} onCreate={createCanvasAssetAtCenter} onClose={() => setAssetManagerOpen(false)} triggerRef={assetManagerTriggerRef} />
       <ToolRail onAddNode={addNode} onUploadMaterial={() => openMaterialFilePicker()} assetManagerOpen={assetManagerOpen} hideOnNarrow={nodes.some((node) => ['motion', 'image', 'video'].includes(node.data.kind) && node.data.configOpen)} />
-      <button data-canvas-navigation type="button" onClick={returnToWorkbench} disabled={leaving} aria-label="返回工作台" title="返回工作台" className="absolute left-[26px] top-6 z-20 grid size-11 place-items-center rounded-xl border border-line-strong bg-panel text-ink transition-colors hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink disabled:opacity-50 max-[760px]:left-[14px] max-[760px]:top-3">
-        {leaving ? <LoaderCircle size={19} className="animate-spin" aria-hidden="true" /> : <ArrowLeft size={19} aria-hidden="true" />}
+      <button data-canvas-navigation type="button" onClick={returnToWorkbench} disabled={leaving} aria-label="返回工作台" title="返回工作台" className="absolute left-[26px] top-[calc(var(--canvas-edge-gap)-3px)] z-20 grid size-9 place-items-center rounded-[10px] border border-line-strong bg-[#181818] text-ink transition-colors hover:bg-[#202020] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink disabled:opacity-50 max-[760px]:left-[14px] max-[760px]:top-[5px]">
+        {leaving ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <ArrowLeft size={14} aria-hidden="true" />}
       </button>
       <header data-canvas-overlay="top"
-        className={`absolute top-[var(--canvas-edge-gap)] left-[90px] z-[35] flex h-[var(--canvas-header-height)] items-center justify-between border-b border-white/[.06] pl-5 transition-[right] duration-220 ease-out motion-reduce:transition-none max-[760px]:left-[72px] max-[760px]:pl-2 ${sideAgentOpen ? 'right-[calc(var(--canvas-agent-width)_+_var(--canvas-edge-gap)_+_16px)] max-[600px]:invisible max-[600px]:right-[var(--canvas-edge-gap)]' : 'right-[var(--canvas-edge-gap)]'}`}>
+        className={`absolute top-[calc(var(--canvas-edge-gap)-10px)] left-[90px] z-[35] flex h-[var(--canvas-header-height)] items-center justify-between pl-5 transition-[right] duration-220 ease-out motion-reduce:transition-none max-[760px]:top-0 max-[760px]:left-[72px] max-[760px]:pl-2 ${sideAgentOpen ? 'right-[calc(var(--canvas-agent-width)_+_var(--canvas-edge-gap)_+_16px)] max-[600px]:invisible max-[600px]:right-[var(--canvas-edge-gap)]' : 'right-[var(--canvas-edge-gap)]'}`}>
         <div ref={canvasMenuRef} onKeyDown={(event) => {
           if (event.key !== 'Escape' || !canvasMenuOpen) return;
           event.stopPropagation();
           setCanvasMenuOpen(false);
           canvasMenuTriggerRef.current?.focus();
-        }} className="relative flex min-w-0 flex-1 items-center gap-2 pr-3">
-          <div className="inline-flex h-11 w-fit max-w-full items-center rounded-[12px] bg-transparent transition-colors hover:bg-white/[.08] focus-within:bg-white/[.08]">
+        }} className="relative flex min-w-0 flex-1 -translate-y-1 items-center gap-2 pr-3">
+          <div className="inline-flex h-9 w-fit max-w-full items-center rounded-[10px] bg-[#181818] transition-colors hover:bg-[#202020] focus-within:bg-[#202020]">
             <input ref={canvasTitleInputRef} aria-label="画布名称" value={title} maxLength={80} disabled={canvasSwitching}
               onChange={(event) => setTitle(event.target.value)}
               onBlur={() => setTitle((value) => value.trim() || defaultCanvasTitle)}
               onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }}
               style={{ width: canvasTitleInputWidth }}
-              className="h-full min-w-0 max-w-full overflow-hidden bg-transparent p-[10px] text-ellipsis text-[14px] font-semibold leading-5 text-ink outline-none caret-white selection:bg-[#52759f]/75 selection:text-white disabled:opacity-60" />
+              className="h-full min-w-0 max-w-full overflow-hidden bg-transparent p-2 text-ellipsis text-xs font-normal leading-4 text-ink outline-none selection:bg-[#52759f]/75 selection:text-white disabled:opacity-60" />
             <button ref={canvasMenuTriggerRef} type="button" disabled={canvasSwitching} aria-expanded={canvasMenuOpen} aria-controls="canvas-selector-popover" aria-label="切换画布或新建画布"
-              onClick={() => setCanvasMenuOpen((open) => !open)} className="grid h-full w-11 shrink-0 place-items-center rounded-r-[12px] text-secondary transition-colors hover:bg-white/[.08] hover:text-ink focus-visible:outline-2 focus-visible:outline-white disabled:cursor-wait disabled:opacity-60">
+              onClick={() => setCanvasMenuOpen((open) => !open)} className="grid h-full w-8 shrink-0 place-items-center rounded-r-[10px] text-secondary transition-colors hover:bg-[#202020] hover:text-ink focus-visible:outline-2 focus-visible:outline-white disabled:cursor-wait disabled:opacity-60">
               {canvasSwitching ? <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />
-                : <ChevronDown size={17} className={`transition-transform ${canvasMenuOpen ? 'rotate-180' : ''}`} aria-hidden="true" />}
+                : <ChevronDown size={14} className={`transition-transform ${canvasMenuOpen ? 'rotate-180' : ''}`} aria-hidden="true" />}
             </button>
           </div>
           {canvasMenuOpen ? (
             <div id="canvas-selector-popover" role="region" aria-label="画布列表" className="absolute left-0 top-[calc(100%+8px)] z-50 w-[320px] max-w-[calc(100vw-96px)] overflow-hidden rounded-[14px] border border-white/[.12] bg-[#242424] p-2 shadow-[0_18px_50px_rgba(0,0,0,.55)]">
-              <p className="px-2 pb-2 pt-1 text-[11px] font-medium uppercase tracking-[.12em] text-muted">画布</p>
-              <div className="grid max-h-[min(52vh,360px)] gap-1 overflow-y-auto pr-0.5">
-                {canvasListStatus === 'loading' ? <p role="status" className="px-3 py-3 text-sm text-secondary">正在加载画布…</p> : null}
+              <p className="px-2 pb-2 pt-1 text-xs font-normal text-muted">画布</p>
+              <div className="canvas-hover-scrollbar grid max-h-[min(52vh,360px)] gap-1 overflow-y-auto pr-0.5">
+                {canvasListStatus === 'loading' ? <p role="status" className="px-3 py-3 text-xs text-secondary">正在加载画布…</p> : null}
                 {canvasListStatus === 'error' ? (
-                  <button type="button" onClick={() => setCanvasListAttempt((attempt) => attempt + 1)} className="w-full rounded-[10px] px-3 py-3 text-left text-sm text-secondary transition-colors hover:bg-white/[.08] hover:text-ink focus-visible:outline-2 focus-visible:outline-white">加载失败，点击重试</button>
+                  <button type="button" onClick={() => setCanvasListAttempt((attempt) => attempt + 1)} className="w-full rounded-[10px] px-3 py-3 text-left text-xs text-secondary transition-colors hover:bg-white/[.08] hover:text-ink focus-visible:outline-2 focus-visible:outline-white">加载失败，点击重试</button>
                 ) : null}
-                {canvasListStatus === 'ready' && canvasSummaries.length === 0 ? <p className="px-3 py-3 text-sm text-secondary">暂无画布</p> : null}
+                {canvasListStatus === 'ready' && canvasSummaries.length === 0 ? <p className="px-3 py-3 text-xs text-secondary">暂无画布</p> : null}
                 {canvasListStatus === 'ready' ? canvasSummaries.map((canvas) => <button key={canvas.id} type="button" disabled={canvasSwitching}
-                  onClick={() => void switchCanvas(canvas.id)} className={`flex min-h-11 items-center gap-3 rounded-[10px] px-3 text-left transition-colors hover:bg-white/[.08] focus-visible:outline-2 focus-visible:outline-white ${canvas.id === initialCanvas.id ? 'bg-white/[.1]' : ''}`}>
+                  onClick={() => void switchCanvas(canvas.id)} className={`flex min-h-10 items-center gap-3 rounded-[10px] px-3 text-left transition-colors hover:bg-[#181818] focus-visible:outline-2 focus-visible:outline-white ${canvas.id === initialCanvas.id ? 'bg-[#181818]' : ''}`}>
                   <span className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-[8px] bg-white/[.08] text-secondary">
                     {canvas.previewMedia ? <CanvasPreview preview={canvas.preview} previewMedia={canvas.previewMedia} />
-                      : <Iconfont name="icon-huabu" size={17} />}
+                      : <Iconfont name="icon-huabu" size={16} />}
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-sm text-ink">{canvas.title || defaultCanvasTitle}</span>
-                  {canvas.id === initialCanvas.id ? <Check size={18} className="shrink-0 text-ink" aria-label="当前画布" /> : null}
+                  <span className="min-w-0 flex-1 truncate text-xs font-normal text-ink">{canvas.title || defaultCanvasTitle}</span>
+                  {canvas.id === initialCanvas.id ? <Check size={16} className="shrink-0 text-ink" aria-label="当前画布" /> : null}
                 </button>) : null}
               </div>
               <div className="mt-2 border-t border-white/[.1] pt-2">
                 <button type="button" disabled={canvasSwitching} onClick={() => void createNewCanvas()}
-                  className="flex min-h-11 w-full items-center gap-3 rounded-[10px] px-3 text-left text-sm text-ink transition-colors hover:bg-white/[.08] focus-visible:outline-2 focus-visible:outline-white">
-                  <span className="grid size-7 shrink-0 place-items-center rounded-[8px] bg-white/[.08] text-secondary"><Plus size={17} aria-hidden="true" /></span>
+                  className="flex min-h-10 w-full items-center gap-3 rounded-[10px] px-3 text-left text-xs font-normal text-ink transition-colors hover:bg-[#181818] focus-visible:outline-2 focus-visible:outline-white">
+                  <span className="grid size-7 shrink-0 place-items-center rounded-[8px] bg-white/[.08] text-secondary"><Plus size={15} aria-hidden="true" /></span>
                   <span>新建画布</span>
                 </button>
               </div>
@@ -1437,20 +1456,20 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
             aria-label={assetManagerOpen ? '收起资产管理' : '打开资产管理'}
             title={assetManagerOpen ? '收起资产管理' : '资产管理'}
             onClick={() => setAssetManagerOpen((value) => !value)}
-            className={`flex shrink-0 items-center justify-center rounded-[10px] text-white transition-colors hover:bg-white/[.08] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${assetManagerOpen ? 'size-10' : 'h-10 gap-2 px-3 text-[14px] font-medium'}`}>
-            <PanelLeft size={19} aria-hidden="true" />
+            className={`flex shrink-0 items-center justify-center rounded-[10px] bg-[#181818] text-white transition-colors hover:bg-[#202020] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${assetManagerOpen ? 'size-9' : 'h-9 gap-2 px-2.5 text-xs font-normal'}`}>
+            <Iconfont name="icon-guanlizhongxin-shezhi-04" size={14} />
             {!assetManagerOpen ? <span>资产管理</span> : null}
           </button>
-          <div ref={canvasMetaRef} className="flex shrink-0 items-center gap-3 whitespace-nowrap text-[13px] text-[#a2a2a2] max-[760px]:hidden" aria-live="polite">
+          <div ref={canvasMetaRef} className="flex shrink-0 items-center gap-3 whitespace-nowrap text-[0.625rem] font-normal text-[#a2a2a2] max-[760px]:hidden" aria-live="polite">
             <span>{nodeCountLabel}</span>
             <span className="h-3 w-px bg-white/[.14]" aria-hidden="true" />
             <span>{saveStatusLabel}</span>
           </div>
         </div>
-        <div className="flex items-center gap-2 max-[760px]:gap-1">
+        <div className="flex -translate-y-1 items-center gap-2 max-[760px]:gap-1">
           <GenerationHistory entries={generationHistory} nodes={nodes} onLocate={locateHistoryResult} onRestore={restoreHistoryResult} />
-          <button className="grid h-9 w-9 place-items-center rounded-[10px] border border-line bg-white/[.035] text-ink transition-colors hover:border-line-strong hover:bg-white/[.09] disabled:opacity-35 max-[760px]:h-8 max-[760px]:w-8" onClick={undo} disabled={!history.length} aria-label="撤销" title="撤销"><Undo2 size={15} /></button>
-          <button className="grid h-9 w-9 place-items-center rounded-[10px] border border-line bg-white/[.035] text-ink transition-colors hover:border-line-strong hover:bg-white/[.09] disabled:opacity-35 max-[760px]:h-8 max-[760px]:w-8" onClick={redo} disabled={!future.length} aria-label="重做" title="重做"><Redo2 size={15} /></button>
+          <button className="grid h-8 w-8 place-items-center rounded-[9px] border border-line bg-[#181818] text-ink transition-colors hover:border-line-strong hover:bg-[#202020] disabled:opacity-35 max-[760px]:h-8 max-[760px]:w-8" onClick={undo} disabled={!history.length} aria-label="撤销" title="撤销"><Undo2 size={12} /></button>
+          <button className="grid h-8 w-8 place-items-center rounded-[9px] border border-line bg-[#181818] text-ink transition-colors hover:border-line-strong hover:bg-[#202020] disabled:opacity-35 max-[760px]:h-8 max-[760px]:w-8" onClick={redo} disabled={!future.length} aria-label="重做" title="重做"><Redo2 size={12} /></button>
           <AccountControls account={account} onSignOut={() => void signOut()} />
         </div>
       </header>
@@ -1482,6 +1501,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
         onMouseLeave={() => { nodePointerGestureRef.current = null; }}
       >
         <OpenMaterialPickerContext.Provider value={openEmptyMaterialPicker}>
+        <WorkflowNodeActionContext.Provider value={workflowNodeActionContext}>
         <WorkflowNodeRenameContext.Provider value={renameNode}>
         <ReactFlow
           className={reactFlowClasses + ' ' + canvasGroupStyles.canvas + (connectionsVisible ? '' : ' ' + canvasGroupStyles.edgesHidden)}
@@ -1536,6 +1556,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
           />
         </ReactFlow>
         </WorkflowNodeRenameContext.Provider>
+        </WorkflowNodeActionContext.Provider>
         </OpenMaterialPickerContext.Provider>
         <input ref={materialPickerRef} hidden type="file" accept={storageUploadAccept} multiple onChange={handleMaterialPickerChange} />
         {materialImportFeedback ? (
@@ -1557,7 +1578,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
             ref={mainMenuRef}
             role="menu"
             aria-label={contextMenu.groupId ? '编组操作' : contextMenu.nodeList ? '添加节点' : contextMenu.pendingConnection ? '选择节点并连接' : contextMenu.selectionNodeIds ? '选中区域操作' : '画布快捷操作'}
-            className={`max-h-[calc(100dvh-16px)] w-[228px] max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-[14px] border border-white/[.14] bg-panel p-1.5 shadow-[0_16px_44px_rgba(0,0,0,.52)] [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin] ${!contextMenu.nodeList && !contextMenu.pendingConnection ? 'max-[520px]:w-[calc((100vw-24px)/2)]' : ''}`}
+            className={`canvas-hover-scrollbar max-h-[calc(100dvh-16px)] w-[228px] max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-[14px] border border-white/[.14] bg-panel p-1.5 shadow-[0_16px_44px_rgba(0,0,0,.52)] ${!contextMenu.nodeList && !contextMenu.pendingConnection ? 'max-[520px]:w-[calc((100vw-24px)/2)]' : ''}`}
             onFocusCapture={(event) => { if ((event.target as HTMLElement) !== nodeOptionsTriggerRef.current) setNodeOptionsOpen(false); }}
           >
           {!contextMenu.pendingConnection && !contextMenu.nodeList && !contextMenu.groupId ? (
@@ -1636,7 +1657,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
           </div>
           {nodeOptionsOpen && !contextMenu.pendingConnection && !contextMenu.nodeList ? (
             <div className={`fixed ${nodeOptionsPosition.side === 'right' ? 'pl-2' : 'pr-2'}`} style={{ left: nodeOptionsPosition.left, top: nodeOptionsPosition.top }} onPointerEnter={keepNodeOptionsOpen} onPointerLeave={scheduleCloseNodeOptions}>
-              <div ref={nodeOptionsMenuRef} id="canvas-new-node-menu" role="menu" aria-label="新建节点类型" className="max-h-[calc(100dvh-16px)] w-[228px] overflow-y-auto overscroll-contain rounded-[14px] border border-white/[.14] bg-panel p-1.5 shadow-[0_16px_44px_rgba(0,0,0,.52)] [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin] max-[520px]:w-[calc((100vw-24px)/2)]">
+              <div ref={nodeOptionsMenuRef} id="canvas-new-node-menu" role="menu" aria-label="新建节点类型" className="canvas-hover-scrollbar max-h-[calc(100dvh-16px)] w-[228px] overflow-y-auto overscroll-contain rounded-[14px] border border-white/[.14] bg-panel p-1.5 shadow-[0_16px_44px_rgba(0,0,0,.52)] max-[520px]:w-[calc((100vw-24px)/2)]">
                 {nodePalette.map(({ kind, label }) => (
                   <button key={kind} type="button" role="menuitem" className="flex h-9 w-full items-center gap-3 rounded-[9px] px-3 text-left text-xs transition-colors hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none" onClick={() => addNodeFromMenu(kind)}>
                     <WorkflowNodeIcon kind={kind} size={15} className="text-secondary" />{label}
@@ -1652,7 +1673,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
         generation={agentGeneration}
         attachments={agentMaterials.attachments} isUploading={agentMaterials.isUploading} uploadError={agentMaterials.error}
         onUpload={agentMaterials.upload} onRemoveAttachment={agentMaterials.remove}
-        imageCandidates={agentImages} nodes={nodes} edges={edges} onFocusNode={(id) => focusAgentNodeIds([id])}
+        imageCandidates={agentImages} activeNodeId={selectedNodeId} nodes={nodes} edges={edges} onFocusNode={(id) => focusAgentNodeIds([id])}
         onSend={sendAgentMessage} onToggle={() => setAgentOpen((open) => !open)} sessions={agentSessions} draftSession={agentSessionDraft} activeSessionId={activeAgentSessionId}
         onSelectSession={selectAgentSession} onNewSession={newAgentSession} onDeleteSession={deleteAgentSession}
         onStop={() => agent.stop(activeAgentSessionId)} />

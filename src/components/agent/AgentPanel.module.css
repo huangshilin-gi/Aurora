@@ -14,7 +14,7 @@
   width: auto;
   max-width: 1200px;
   margin-inline: auto;
-  height: clamp(min(410px, var(--canvas-agent-max-height)), var(--canvas-agent-resize-height, 410px), var(--canvas-agent-max-height));
+  height: clamp(min(410px, var(--canvas-agent-max-height)), var(--canvas-agent-resize-height, 440px), var(--canvas-agent-max-height));
 }
 
 .handle {

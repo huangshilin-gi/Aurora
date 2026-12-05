@@ -9,9 +9,18 @@ import { productReferenceSignature } from './plans';
 export type AgentMediaAsset = PromptReferenceCandidate & {
   media: WorkflowMediaAsset;
   canvasSource?: { nodeId: string; image: WorkflowImageSource };
+  canvasNodeId?: string;
 };
 export type AgentImageAsset = AgentMediaAsset;
 export const imageAssetKey = (media: WorkflowMediaAsset) => media.storageUrl ?? media.url;
+
+function videoDisplayName(fileName: string, nodeTitle?: string) {
+  const extension = fileName.match(/\.[a-z0-9]{2,5}$/i)?.[0] ?? '';
+  const stem = fileName.slice(0, fileName.length - extension.length);
+  if (stem.trim() && !/^(?:generated-video-[\w-]+|[a-f0-9]{20,}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(stem)) return fileName;
+  const title = nodeTitle?.trim() || '视频素材';
+  return extension && !title.toLowerCase().endsWith(extension.toLowerCase()) ? title + extension : title;
+}
 
 export function collectAgentProductProfiles(messages: AgentMessage[], images: AgentMediaAsset[]): AgentProductProfile[] {
   const imageNamesByKey = new Map(images.filter(({ mediaKind }) => mediaKind === 'image')
@@ -68,21 +77,26 @@ export function collectAgentProductProfiles(messages: AgentMessage[], images: Ag
 
 /** One catalogue covers uploads, previous messages, node outputs and storyboard images in this canvas. */
 export function collectAgentAssets(nodes: WorkflowNode[], messages: AgentMessage[], attachments: AgentAttachment[], aliases: Record<string, string> = {}): AgentMediaAsset[] {
-  const entries: Array<{ media: WorkflowMediaAsset; preferred?: string; nodeName?: boolean; canvasSource?: AgentMediaAsset['canvasSource'] }> = [];
+  const entries: Array<{ media: WorkflowMediaAsset; preferred?: string; nodeName?: boolean; nodeTitle?: string; canvasNodeId?: string; canvasSource?: AgentMediaAsset['canvasSource'] }> = [];
   const uploads = new Map([...messages.flatMap((message) => message.attachments ?? []), ...attachments].map((asset) => [asset.url, asset]));
   nodes.forEach((node) => {
-    const media = node.data.media;
-    if (media && ['image', 'video', 'audio'].includes(media.kind)) entries.push({ media, preferred: node.data.referenceName,
-      nodeName: node.data.kind === 'material' || node.data.kind === 'draw',
+    const { kind, media, referenceName, title } = node.data;
+    if (media && ['image', 'video', 'audio'].includes(media.kind)) entries.push({ media, preferred: referenceName,
+      nodeTitle: media.kind === 'video' || kind === 'image' || kind === 'panorama' ? title : undefined,
+      nodeName: kind === 'material' || kind === 'draw',
+      canvasNodeId: node.id,
       canvasSource: media.kind === 'image' ? { nodeId: node.id, image: { kind: 'media' } } : undefined });
-    node.data.generatedImages?.forEach((media, index) => entries.push({ media, canvasSource: { nodeId: node.id, image: { kind: 'generated', index } } }));
+    if (node.data.motionCaptureInputMedia?.kind === 'video') entries.push({ media: node.data.motionCaptureInputMedia, canvasNodeId: node.id });
+    node.data.generatedImages?.forEach((media, index) => entries.push({ media, canvasNodeId: node.id, canvasSource: { nodeId: node.id, image: { kind: 'generated', index } } }));
     node.data.storyboardFrames?.forEach((frame) => entries.push({ media: frame.media, preferred: frame.referenceName,
+      canvasNodeId: node.id,
       canvasSource: { nodeId: node.id, image: { kind: 'frame', row: frame.row, column: frame.column } } }));
     node.data.referenceAssets?.filter((asset) => !asset.media.uploadStatus && asset.media.url)
       .forEach((asset) => entries.push({ media: asset.media, preferred: asset.referenceName }));
   });
   const canvasMediaKeys = new Set(nodes.flatMap(({ data }) => [
     ...(data.media ? [imageAssetKey(data.media)] : []),
+    ...(data.motionCaptureInputMedia ? [imageAssetKey(data.motionCaptureInputMedia)] : []),
     ...(data.generatedImages ?? []).map(imageAssetKey),
     ...(data.storyboardFrames ?? []).map(({ media }) => imageAssetKey(media)),
   ]));
@@ -93,13 +107,14 @@ export function collectAgentAssets(nodes: WorkflowNode[], messages: AgentMessage
   entries.forEach((entry) => {
     const key = imageAssetKey(entry.media);
     const current = uniqueByKey.get(key);
-    if (!current || (entry.nodeName && !current.nodeName) || (entry.canvasSource && !current.canvasSource)) uniqueByKey.set(key, entry);
+    if (!current || (entry.nodeName && !current.nodeName) || (entry.canvasSource && !current.canvasSource)
+      || (entry.canvasNodeId && !current.canvasNodeId)) uniqueByKey.set(key, entry);
   });
   const unique = [...uniqueByKey.values()];
   // Reserve existing aliases before allocating image1, image2, ... for newly uploaded images.
   const reserved = new Set([...Object.values(aliases), ...unique.map((entry) => entry.preferred ?? '')].map((name) => name.toLocaleLowerCase()));
   const used = new Set<string>();
-  return unique.map(({ media, preferred, nodeName, canvasSource }) => {
+  return unique.map(({ media, preferred, nodeName, nodeTitle, canvasSource, canvasNodeId }) => {
     const key = imageAssetKey(media);
     const upload = uploads.get(key);
     let desired = aliases[key] ?? preferred ?? '';
@@ -116,11 +131,15 @@ export function collectAgentAssets(nodes: WorkflowNode[], messages: AgentMessage
     }
     used.add(referenceName.toLocaleLowerCase());
     const mimeType = media.kind === 'image' ? getSupportedImageMimeType(media.mimeType, media.name) : getVideoReferenceMimeType(media);
-    return { nodeId: key, referenceName, fileName: upload?.name ?? media.name, mediaKind: media.kind as 'image' | 'video' | 'audio', mimeType: mimeType ?? media.mimeType,
+    const fileName = upload?.name ?? media.name;
+    const displayName = media.kind === 'video' ? upload?.name || videoDisplayName(fileName, nodeTitle)
+      : media.kind === 'image' && !upload ? nodeTitle?.trim() : undefined;
+    return { nodeId: key, referenceName, fileName, mediaKind: media.kind as 'image' | 'video' | 'audio', mimeType: mimeType ?? media.mimeType,
+      ...(displayName ? { displayName } : {}),
       url: getWorkflowMediaUrl(media), storageUrl: media.storageUrl, media,
-      durationSeconds: media.durationSeconds, canvasSource,
+      durationSeconds: media.durationSeconds, canvasSource, canvasNodeId,
       menuGroup: upload ? 'direct' : canvasMediaKeys.has(key) ? 'category' : 'hidden',
-      canReference: Boolean(mimeType && media.uploadStatus !== 'uploading' && media.uploadStatus !== 'failed') };
+      canReference: Boolean((mimeType || upload) && media.uploadStatus !== 'uploading' && media.uploadStatus !== 'failed') };
   });
 }
 

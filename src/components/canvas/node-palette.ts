@@ -18,10 +18,21 @@ export const nodePalette: ToolItem[] = [
   { kind: 'image', label: '图像生成', accent: '#d4d7da' },
   { kind: 'video', label: '视频生成', accent: '#d4d7da' },
   // { kind: 'panorama', label: '全景生成', accent: '#d4d7da' },
-  { kind: 'draw', label: '图层编辑', accent: '#d4d7da' },
-  { kind: 'storyboard', label: '分镜', accent: '#d4d7da' },
   { kind: 'motion', label: '动作捕捉', accent: '#d4d7da' }
 ]
+
+const nodeDefinitions: Record<WorkflowNodeKind, ToolItem> = {
+  prompt: { kind: 'prompt', label: '文本', accent: '#d4d7da' },
+  material: { kind: 'material', label: '素材', accent: '#d4d7da' },
+  llm: { kind: 'llm', label: '大模型', accent: '#d4d7da' },
+  image: { kind: 'image', label: '图像生成', accent: '#d4d7da' },
+  panorama: { kind: 'panorama', label: '全景生成', accent: '#d4d7da' },
+  draw: { kind: 'draw', label: '图层编辑', accent: '#d4d7da' },
+  storyboard: { kind: 'storyboard', label: '分镜裁切', accent: '#d4d7da' },
+  motion: { kind: 'motion', label: '动作捕捉', accent: '#d4d7da' },
+  video: { kind: 'video', label: '视频生成', accent: '#d4d7da' },
+  agent: { kind: 'agent', label: 'Agent', accent: '#d4d7da' },
+}
 
 export const defaultImageNodeConfig: ImageNodeConfig = {
   prompt: '',
@@ -40,7 +51,7 @@ export const defaultVideoNodeConfig: VideoNodeConfig = {
 }
 
 export function createNodeData(kind: WorkflowNodeKind): WorkflowNodeData {
-  const item = nodePalette.find((entry) => entry.kind === kind)
+  const item = nodeDefinitions[kind]
   if (!item) throw new Error(`Unknown workflow node: ${kind}`)
   const defaultBody: Record<WorkflowNodeKind, string> = {
     prompt: '',

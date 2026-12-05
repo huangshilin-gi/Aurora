@@ -10,7 +10,7 @@ import { shallow } from 'zustand/shallow';
 import { captureDialogTrigger, type DialogTrigger } from '@/components/ElasticDialog';
 import { Iconfont } from '@/components/Iconfont';
 import { defaultImageNodeConfig } from '@/components/canvas/node-palette';
-import { PromptReferenceEditor } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
+import { PromptReferenceEditor, type PromptReferenceEditorHandle } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
 import { GenerationControls } from '@/components/canvas/nodes/shared/GenerationControls';
 import styles from '@/components/canvas/nodes/shared/GenerationControls.module.css';
 import { ReferenceMediaPicker } from '@/components/canvas/nodes/shared/ReferenceMediaPicker';
@@ -21,7 +21,6 @@ import type { ImageNodeConfig, WorkflowEdge, WorkflowNode } from '@/lib/workflow
 import { getImageReferencePreviewCandidates, getImageReferences, runImageNodeGeneration, syncLinkedPrompt } from '@/features/image-generation/workflow';
 import { getLinkedPromptText, getPromptNodeText } from '@/lib/workflow-prompts';
 import { maxImageCount } from '@/features/image-generation/count';
-import { ImagePresetDialog } from './ImagePresetDialog';
 import { GenerationPanelDialog } from '../shared/GenerationPanelDialog';
 import { getFixedImagePresetAspectRatio, getImagePresetLabel, getPresetReferencePrompt, isPromptSkillPreset, updatePromptForImagePreset, withImagePresetTag } from '@/features/image-generation/presets';
 import { extractMentionedReferenceNames } from '@/features/image-generation/references';
@@ -82,8 +81,7 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
     });
   }, [config, data.linkedPromptSnapshot, flow, id, linkedPrompt]);
 
-  const promptEditorRef = useRef<{ openReferences: () => void }>(null);
-  const [presetTrigger, setPresetTrigger] = useState<DialogTrigger | null>(null);
+  const promptEditorRef = useRef<PromptReferenceEditorHandle>(null);
   const [panelTrigger, setPanelTrigger] = useState<DialogTrigger | null>(null);
   const [notice, setNotice] = useState('');
   const [providerConfig, setProviderConfig] = useState<PublicImageProviderConfig | null>(null);
@@ -183,12 +181,6 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
                   if (prompt !== undefined) setConfig((current) => ({ ...current, prompt }));
                 }} />
             </div>
-            <button type="button" aria-haspopup="dialog" disabled={isGenerating}
-              className="nodrag nopan mt-1 inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[10px] bg-white/[.05] px-2.5 text-xs font-medium text-ink transition-colors hover:bg-white/[.1] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white/70 disabled:cursor-default disabled:opacity-50 motion-reduce:transition-none"
-              onClick={(event) => setPresetTrigger(captureDialogTrigger(event.currentTarget))}>
-              <Iconfont name={imagePresetIcon} size={16} />
-              <span>预设</span>
-            </button>
             <button type="button" data-generation-panel-trigger={id} data-generation-panel-collapse={expanded ? '' : undefined}
               onClick={(event) => {
                 if (expanded) setPanelTrigger(null);
@@ -244,13 +236,11 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
           {!isCheckingProvider && providerConfig && !providerConfig.apiKeyConfigured ? <p className="mt-2 text-[11px] text-danger" role="status">请先配置图像服务后再生成。</p> : null}
           {notice ? <div className="mt-3 flex items-start gap-1.5 text-[11px] leading-5 text-secondary" role="status"><CircleAlert className="mt-0.5 shrink-0" size={13} />{notice}</div> : null}
         </form>
-        <ImagePresetDialog trigger={presetTrigger} selectedId={data.imagePresetId} disabled={isGenerating}
-          onConfirm={updatePreset} onClose={() => setPresetTrigger(null)} />
       </>
   );
 
   return <>
-    <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(730px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">{expanded ? null : panel}</NodeToolbar>
+    <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(690px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">{expanded ? null : panel}</NodeToolbar>
     <GenerationPanelDialog trigger={panelTrigger} title="图片生成" onClose={() => setPanelTrigger(null)}>{expanded ? panel : null}</GenerationPanelDialog>
   </>;
 }

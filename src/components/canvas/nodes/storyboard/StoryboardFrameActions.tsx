@@ -20,6 +20,7 @@ export function StoryboardFrameActions({ storyboardNodeId, frame }: {
   const containerRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const downloadController = useRef<AbortController | null>(null);
+  const canSplitOut = !flow.getNode(frame.id);
 
   useEffect(() => () => downloadController.current?.abort(), []);
   useEffect(() => {
@@ -109,10 +110,10 @@ export function StoryboardFrameActions({ storyboardNodeId, frame }: {
             className="flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-left text-xs text-ink hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none disabled:opacity-50">
             <Download size={14} aria-hidden="true" />下载
           </button>
-          <button type="button" role="menuitem" onClick={splitOut}
+          {canSplitOut ? <button type="button" role="menuitem" onClick={splitOut}
             className="flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-left text-xs text-ink hover:bg-white/[.08] focus-visible:bg-white/[.08] focus-visible:outline-none">
             <Split size={14} aria-hidden="true" />拆出
-          </button>
+          </button> : null}
         </div>, document.body,
       ) : null}
       {downloadError ? <span role="alert" className="absolute right-0 top-9 w-48 rounded-md border border-white/15 bg-panel px-2 py-1.5 text-[10px] text-red-200">{downloadError}</span> : null}

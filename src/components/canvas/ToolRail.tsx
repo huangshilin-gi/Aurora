@@ -26,21 +26,21 @@ export function ToolRail({ onAddNode, onUploadMaterial, hideOnNarrow = false, as
   };
 
   return (
-    <aside ref={railRef} data-canvas-overlay="left" className={`absolute ${assetManagerOpen ? 'left-[calc(var(--canvas-assets-width)_+_18px)] max-[760px]:left-[calc(var(--canvas-assets-width)_+_8px)]' : 'left-[18px] max-[760px]:left-2'} top-[calc(50%+24px)] z-10 flex max-h-[calc(100dvh-180px)] w-[60px] -translate-y-1/2 flex-col items-center rounded-[18px] border border-white/[.14] bg-panel/85 p-[7px] backdrop-blur-2xl max-[760px]:max-h-[calc(100dvh-160px)] max-[760px]:w-[56px] max-[760px]:rounded-[16px] max-[760px]:p-[5px] ${hideOnNarrow ? 'max-[760px]:hidden' : ''}`} aria-label="画布工具" onPointerLeave={() => setHint(null)} onKeyDown={(event) => { if (event.key === 'Escape') setHint(null); }}>
-      <button type="button" className="mb-1 grid size-11 shrink-0 cursor-pointer place-items-center rounded-full bg-[#f4f4f6] text-[#171717] transition-colors hover:bg-white active:bg-[#dedee3] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+    <aside ref={railRef} data-canvas-overlay="left" className={`absolute ${assetManagerOpen ? 'left-[calc(var(--canvas-assets-width)_+_12px)] max-[760px]:left-[calc(var(--canvas-assets-width)_+_6px)]' : 'left-[8px] max-[760px]:left-1'} top-[calc(50%+24px)] z-10 flex max-h-[calc(100dvh-180px)] w-[52px] -translate-y-1/2 flex-col items-center rounded-[16px] border border-white/[.14] bg-[#181818] p-[5px] backdrop-blur-2xl max-[760px]:max-h-[calc(100dvh-160px)] max-[760px]:w-[48px] max-[760px]:rounded-[14px] max-[760px]:p-1 ${hideOnNarrow ? 'max-[760px]:hidden' : ''}`} aria-label="画布工具" onPointerLeave={() => setHint(null)} onKeyDown={(event) => { if (event.key === 'Escape') setHint(null); }}>
+      <button type="button" className="mb-1 grid size-10 shrink-0 cursor-pointer place-items-center rounded-full bg-[#181818] text-[#f4f4f6] transition-colors hover:bg-[#202020] active:bg-[#252525] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white max-[760px]:size-9"
         aria-label="上传素材" onClick={onUploadMaterial}
         onPointerEnter={(event) => { if (event.pointerType !== 'touch') showName(event.currentTarget, materialTool); }}
         onFocus={(event) => { if (event.currentTarget.matches(':focus-visible')) showName(event.currentTarget, materialTool); }}
         onBlur={() => setHint(null)}>
-        <Plus size={22} strokeWidth={1.8} aria-hidden="true" />
+        <Plus size={20} strokeWidth={1.8} aria-hidden="true" />
       </button>
       <div className="grid min-h-0 w-full gap-1 overflow-y-auto overscroll-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" onScroll={() => setHint(null)}>
         {nodeTools.map((tool) => (
-          <button key={tool.kind} type="button" className="grid h-11 w-full shrink-0 place-items-center rounded-[12px] text-[#d4d7da] transition-colors hover:bg-white/[.1] hover:text-white focus-visible:bg-white/[.1] focus-visible:text-white focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white" onClick={() => onAddNode(tool.kind)}
+          <button key={tool.kind} type="button" className="grid h-10 w-full shrink-0 place-items-center rounded-[10px] bg-[#181818] text-[#d4d7da] transition-colors hover:bg-[#202020] hover:text-white focus-visible:bg-[#202020] focus-visible:text-white focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white max-[760px]:h-9" onClick={() => onAddNode(tool.kind)}
             onPointerEnter={(event) => { if (event.pointerType !== 'touch') showName(event.currentTarget, tool); }}
             onFocus={(event) => { if (event.currentTarget.matches(':focus-visible')) showName(event.currentTarget, tool); }}
             onBlur={() => setHint(null)} aria-label={`添加${tool.label}`}>
-            {tool.kind === 'prompt' ? <Type size={20} aria-hidden="true" /> : <WorkflowNodeIcon kind={tool.kind} size={20} />}
+            {tool.kind === 'prompt' ? <Type size={18} aria-hidden="true" /> : <WorkflowNodeIcon kind={tool.kind} size={18} />}
           </button>
         ))}
       </div>

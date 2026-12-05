@@ -31,7 +31,7 @@ export function WorkflowNodeSurface({ id, selected, padded = false, className = 
         aria-label="左侧输入连接点" title="拖动连接，或点击后选择输出连接点" onKeyDown={activateHandle}>
         <span className="workflow-handle-icon"><Plus size={17} strokeWidth={1.6} aria-hidden="true" /></span>
       </Handle>
-      <div className={`workflow-node-visual relative overflow-hidden rounded-[14px] border bg-surface ${visualClassName} ${padded ? 'p-3' : ''} ${selected ? 'border-white/60 ring-1 ring-white/[.12]' : 'border-white/[.15] group-hover:border-white/30'}`}>
+      <div className={`workflow-node-visual relative overflow-hidden rounded-[14px] border border-canvas-border bg-surface ${visualClassName} ${padded ? 'p-3' : ''} ${selected ? 'ring-1 ring-white/[.12]' : ''}`}>
         {children}
       </div>
       <Handle type="source" position={Position.Right} className="workflow-handle" role="button" tabIndex={0}

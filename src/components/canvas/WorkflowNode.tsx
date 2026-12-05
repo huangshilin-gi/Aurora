@@ -2,7 +2,7 @@
 
 import { NodeResizeControl, NodeToolbar, Position, ResizeControlVariant, useReactFlow, type NodeProps } from '@xyflow/react';
 import { ArrowUp, FileImage, FileText, ImageIcon, LoaderCircle, Maximize2, Minimize2, Music2, Orbit, Plus, Sparkles, Video, X } from 'lucide-react';
-import { useContext, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type MouseEvent } from 'react';
+import { useContext, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import { ConfigSelect } from '@/components/canvas/nodes/shared/ConfigSelect';
 import { NodeVideoPreview } from '@/components/canvas/nodes/shared/NodeVideoPreview';
 import { GeneratedImageActions } from '@/components/canvas/nodes/image/GeneratedImageActions';
@@ -20,6 +20,9 @@ import { WorkflowNodeSurface } from '@/components/canvas/WorkflowNodeSurface';
 import { WorkflowNodeName } from '@/components/canvas/WorkflowNodeName';
 import { WorkflowNodeIcon } from '@/components/canvas/WorkflowNodeIcon';
 import { Iconfont } from '@/components/Iconfont';
+import { WorkflowNodeActions, type ImageNodeTool } from '@/components/canvas/nodes/shared/WorkflowNodeActions';
+import { ImageCropEditor } from '@/components/canvas/nodes/image/ImageCropEditor';
+import { ImageAnnotationEditor } from '@/components/canvas/nodes/image/ImageAnnotationEditor';
 import { captureDialogTrigger } from '@/components/ElasticDialog';
 import { GenerationPanelDialog } from '@/components/canvas/nodes/shared/GenerationPanelDialog';
 import styles from '@/components/canvas/nodes/shared/GenerationControls.module.css';
@@ -28,9 +31,8 @@ import { getWorkflowMediaUrl } from '@/lib/media-url';
 import { prepareMaterialFiles, uploadMaterials } from '@/components/canvas/nodes/material/material-import';
 import { storageUploadAccept } from '@/lib/storage-upload-files';
 import { useVideoTask } from '@/features/video-generation/use-video-task';
+import { getEditableImageSource } from '@/features/layer-editing/image-crop-workflow';
 import type { WorkflowNode } from '@/lib/workflow-types';
-
-const removeImageIcon = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23e7e9eb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 6 6 18'/%3E%3Cpath d='m6 6 12 12'/%3E%3C/svg%3E";
 
 const textNodeResizeControls = [
   { position: 'top-left', translate: '0 0', resizeDirection: undefined, kind: 'corner' },
@@ -66,7 +68,7 @@ function NodeOperationToolbar({ id, data }: { id: string; data: WorkflowNode['da
   };
 
   return (
-    <NodeToolbar position={Position.Bottom} offset={18} align="center" className="nodrag nopan !z-50 w-[min(480px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">
+    <NodeToolbar position={Position.Bottom} offset={18} align="center" className="nodrag nopan !z-50 w-[min(690px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">
       <div data-node-config-panel className="nodrag nowheel max-h-[calc(100vh-220px)] overflow-y-auto rounded-[18px] border border-white/[.16] bg-panel/95 p-4 shadow-[0_18px_60px_rgba(0,0,0,.42)] backdrop-blur-xl">
         <div className="mb-3 flex items-center gap-2">
           <span className="grid h-7 w-7 place-items-center rounded-[8px] border border-white/[.12] bg-white/[.05] text-secondary"><Sparkles size={14} /></span>
@@ -220,13 +222,19 @@ function TextNodeToolbar({ id, data }: { id: string; data: WorkflowNode['data'] 
   );
 
   return <>
-    <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(730px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">{expanded ? null : panel}</NodeToolbar>
+    <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(690px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">{expanded ? null : panel}</NodeToolbar>
     <GenerationPanelDialog trigger={panelTrigger} title="文本节点" onClose={() => setPanelTrigger(null)}>{expanded ? panel : null}</GenerationPanelDialog>
   </>;
 }
 
 export function WorkflowNodeCard({ id, data, selected, width, height }: NodeProps<WorkflowNode>) {
   const flow = useReactFlow<WorkflowNode>();
+  const [imageTool, setImageTool] = useState<{ tool: ImageNodeTool; url: string } | null>(null);
+  const toolSource = getEditableImageSource(data);
+  const activeImageTool = data.configOpen && imageTool && toolSource && imageTool.url === getWorkflowMediaUrl(toolSource) ? imageTool.tool : null;
+  useEffect(() => {
+    if (!activeImageTool) setImageTool(null);
+  }, [activeImageTool]);
   const [isEditingAnalysis, setEditingAnalysis] = useState(false);
   const [analysisDraft, setAnalysisDraft] = useState(data.analysis ?? '');
   const analysisDraftRef = useRef(data.analysis ?? '');
@@ -265,7 +273,6 @@ export function WorkflowNodeCard({ id, data, selected, width, height }: NodeProp
   useVideoTask(id, data.kind === 'video' ? data.videoTaskId : undefined, data.videoGenerationStatus === 'generating' || data.videoGenerationStatus === 'cancelled', flow);
   const openMaterialPicker = useContext(OpenMaterialPickerContext);
   const isMaterial = data.kind === 'material';
-  const isEmptyMaterial = isMaterial && !data.media;
   const generatingPanorama = data.kind === 'panorama' && data.imageGenerationStatus === 'generating';
   const generatingVideo = data.kind === 'video' && data.videoGenerationStatus === 'generating';
   const isWideNode = isMaterial || data.kind === 'prompt' || data.kind === 'image' || data.kind === 'panorama' || data.kind === 'draw' || data.kind === 'storyboard' || data.kind === 'motion' || data.kind === 'video';
@@ -274,18 +281,6 @@ export function WorkflowNodeCard({ id, data, selected, width, height }: NodeProp
     : [];
   // Use the cropped grid, so changing draft settings doesn't rearrange existing results.
   const storyboardColumns = Math.max(1, ...storyboardFrames.map((frame) => frame.column));
-
-  const handleNodeClick = (event: MouseEvent<HTMLElement>) => {
-    if (!isEmptyMaterial || (event.target instanceof Element && event.target.closest('button,audio,video,input,select,textarea,.react-flow__handle,[data-no-upload-click]'))) return;
-    openMaterialPicker(id);
-  };
-
-  const handleNodeKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (!isEmptyMaterial || (event.key !== 'Enter' && event.key !== ' ')) return;
-    if (event.target instanceof Element && event.target.closest('button,audio,video,input,select,textarea,.react-flow__handle,[data-no-upload-click]')) return;
-    event.preventDefault();
-    openMaterialPicker(id);
-  };
 
   const saveMediaDuration = (event: { currentTarget: HTMLMediaElement }) => {
     const durationSeconds = event.currentTarget.duration;
@@ -298,14 +293,9 @@ export function WorkflowNodeCard({ id, data, selected, width, height }: NodeProp
     }
   };
 
-  const removeImage = (event: MouseEvent<HTMLButtonElement>) => {
-    event.stopPropagation();
-    flow.updateNodeData(id, { body: '拖入图片、视频或音频素材', media: undefined, referenceName: undefined });
-  };
-
   return (
     <>
-      {data.configOpen && data.kind !== 'motion' && data.kind !== 'material' ? (
+      {data.configOpen && !activeImageTool && data.kind !== 'motion' && data.kind !== 'material' ? (
         data.kind === 'image'
           ? <ImageGenerationToolbar id={id} data={data} />
           : data.kind === 'panorama'
@@ -320,43 +310,40 @@ export function WorkflowNodeCard({ id, data, selected, width, height }: NodeProp
             ? <TextNodeToolbar id={id} data={data} />
             : <NodeOperationToolbar id={id} data={data} />
       ) : null}
+      {data.configOpen && !activeImageTool && (
+        (data.kind === 'material' && Boolean(data.media?.url))
+        || (data.kind === 'image' && Boolean(data.media?.url || data.generatedImages?.some((image) => image.url)))
+        || (data.kind === 'video' && data.media?.kind === 'video' && Boolean(data.media.url))
+      ) ? (
+        <WorkflowNodeActions id={id} data={data} onReplace={() => openMaterialPicker(id)}
+          onSelectImageTool={(tool) => { if (toolSource) setImageTool({ tool, url: getWorkflowMediaUrl(toolSource) }); }} />
+      ) : null}
       <article
-        className={`workflow-node group ${data.kind === 'prompt' ? 'flex h-full w-full min-h-0 min-w-0 flex-col' : storyboardFrames.length ? 'w-max' : isWideNode ? 'w-[360px]' : 'w-[320px]'} overflow-visible ${isEmptyMaterial ? 'cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white' : ''}`}
+        className={`workflow-node group ${data.kind === 'prompt' ? 'flex h-full w-full min-h-0 min-w-0 flex-col' : storyboardFrames.length ? 'w-max' : isWideNode ? 'w-[360px]' : 'w-[320px]'} overflow-visible`}
         style={data.kind === 'prompt' ? { width: width && width > 0 ? width : 360, height: height && height > 0 ? height : 220 } : undefined}
-        onClick={handleNodeClick}
-        onKeyDown={handleNodeKeyDown}
         role={isMaterial ? 'group' : undefined}
-        tabIndex={isEmptyMaterial ? 0 : undefined}
-        aria-label={isEmptyMaterial ? '上传素材' : undefined}
       >
         <div data-node-drag-handle className="mb-2 flex h-6 shrink-0 cursor-grab items-center gap-2 px-1 active:cursor-grabbing">
           <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full border border-white/[.15] bg-[#171717] text-[#d6d8da]">
             <WorkflowNodeIcon kind={data.kind} size={13} strokeWidth={1.8} />
           </span>
           <WorkflowNodeName id={id} data={data} reference={data.kind === 'draw'} />
-          {(data.kind === 'image' || data.kind === 'panorama') && data.media?.kind === 'image' ? (
-            <GeneratedImageActions id={id} media={data.media} images={data.kind === 'image' ? data.generatedImages : undefined} title={data.title} selected={selected} />
+          {data.kind === 'panorama' && data.media?.kind === 'image' ? (
+            <GeneratedImageActions id={id} media={data.media} title={data.title} selected={selected} />
           ) : null}
           {data.kind === 'storyboard' && storyboardFrames.length ? (
             <GeneratedImageActions id={id} media={storyboardFrames[0].media} images={storyboardFrames.map((frame) => frame.media)} title={data.title} selected={selected} showPreview={false} />
-          ) : null}
-          {isMaterial && (data.media?.kind === 'image' || data.media?.kind === 'video' || data.media?.kind === 'audio') ? (
-            <button
-              type="button"
-              className={`nodrag nopan ml-auto grid h-8 w-8 shrink-0 place-items-center rounded-[9px] border border-white/25 bg-black text-white transition-colors hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'}`}
-              onClick={removeImage}
-              aria-label="移除素材"
-              title="移除素材"
-            >
-              <img className="h-4 w-4" src={removeImageIcon} alt="" />
-            </button>
           ) : null}
         </div>
 
         <WorkflowNodeSurface id={id} selected={selected} padded={!isWideNode}
           className={data.kind === 'prompt' ? 'flex min-h-0 flex-1 flex-col' : undefined}
           visualClassName={data.kind === 'prompt' ? 'flex min-h-0 flex-1 flex-col' : undefined}>
-          {data.kind === 'prompt' ? (
+          {activeImageTool === 'annotation' && toolSource ? (
+            <ImageAnnotationEditor id={id} media={toolSource} onClose={() => setImageTool(null)} />
+          ) : activeImageTool === 'crop' && toolSource ? (
+            <ImageCropEditor id={id} media={toolSource} onClose={() => setImageTool(null)} />
+          ) : data.kind === 'prompt' ? (
             isEditingAnalysis ? (
               <textarea ref={analysisTextareaRef} className="nodrag nowheel min-h-0 w-full flex-1 resize-none overflow-y-auto overscroll-contain bg-transparent p-4 text-[14px] leading-7 text-[#e5e5e5] outline-none placeholder:text-muted [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]"
                 value={analysisDraft} onChange={(event) => {

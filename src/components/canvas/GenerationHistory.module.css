@@ -1,5 +1,5 @@
-.trigger { display: grid; width: 36px; height: 36px; flex-shrink: 0; place-items: center; border: 1px solid var(--color-line); border-radius: 10px; background: rgb(255 255 255 / 3.5%); color: var(--color-ink); cursor: pointer; }
-.trigger:hover, .trigger[aria-expanded="true"] { border-color: var(--color-line-strong); background: rgb(255 255 255 / 9%); }
+.trigger { display: grid; width: 32px; height: 32px; flex-shrink: 0; place-items: center; border: 1px solid var(--color-line); border-radius: 9px; background: #181818; color: var(--color-ink); cursor: pointer; }
+.trigger:hover, .trigger[aria-expanded="true"] { border-color: var(--color-line-strong); background: #202020; }
 .panel { position: fixed; z-index: 80; display: flex; min-height: 220px; flex-direction: column; overflow: hidden; border-radius: 16px; background: #252525; color: var(--color-ink); padding: 14px 16px 16px; box-shadow: 0 16px 48px rgb(0 0 0 / 38%); }
 .heading { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 12px; }
 .heading h2 { font-size: 15px; line-height: 24px; font-weight: 600; }
@@ -35,5 +35,5 @@
 .previewMedia { display: block; width: 100%; max-height: min(480px, calc(100dvh - 160px)); object-fit: contain; background: #111; }
 .inlinePreview .previewMedia { max-height: 200px; }
 .trigger:focus-visible, .close:focus-visible, .tabs button:focus-visible, .thumbnail:focus-visible, .action:focus-visible { outline: 2px solid var(--color-ink); outline-offset: -2px; }
-@media (max-width: 760px) { .trigger { width: 32px; height: 32px; } }
+@media (max-width: 760px) { .trigger { width: 30px; height: 30px; } }
 @media (prefers-reduced-motion: reduce) { .thumbnailAction { transition: none; } }

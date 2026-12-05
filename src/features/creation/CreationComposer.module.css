@@ -25,6 +25,8 @@
   inset: 0 auto auto 0;
   width: var(--stack-width);
   height: 110px;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
 }
 
 .references[data-filled='false'] .track {
@@ -46,8 +48,6 @@
   --add-angle: -6deg;
   width: min(100cqw, calc(var(--add-left) + var(--add-width) + var(--gutter)));
   overflow: auto hidden;
-  scrollbar-width: thin;
-  scrollbar-color: #5a5a5a transparent;
   overscroll-behavior-inline: contain;
 }
 

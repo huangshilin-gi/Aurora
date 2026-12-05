@@ -17,9 +17,10 @@ function load(file) {
   return module.exports;
 }
 const { collectAgentImages, collectAgentProductProfiles, imageAssetKey } = load(path.join(root, 'src/features/agent/images.ts'));
+const { getImplicitlySelectedImageNames } = load(path.join(root, 'src/features/agent/selection.ts'));
 const { parseImagePlan, parsePlanningContext } = load(path.join(root, 'src/features/agent/plans.ts'));
 const { parseProductEvidence } = load(path.join(root, 'src/lib/web-sources.ts'));
-const { buildAgentImageRevision, buildAgentImageSetWorkflows, buildAgentImageWorkflow, getAgentTaskStatus } = load(path.join(root, 'src/features/agent/workflows.ts'));
+const { buildAgentImageRevision, buildAgentImageSetWorkflows, buildAgentImageWorkflow, buildAgentMotionCaptureWorkflow, buildAgentStoryboardWorkflow, getAgentTaskStatus } = load(path.join(root, 'src/features/agent/workflows.ts'));
 const { syncWorkflowReferenceAssets } = load(path.join(root, 'src/lib/workflow-reference-assets.ts'));
 const { imageWorkflowSignature, runImageNodeGeneration, getImageNodeConfig, getImageReferences, prepareMissingImageNodes } = load(path.join(root, 'src/features/image-generation/workflow.ts'));
 const { duplicateWorkflowSelection } = load(path.join(root, 'src/lib/workflow-operations.ts'));
@@ -40,6 +41,56 @@ const fakeFlow = (built) => {
     addEdges: (added) => { edges = [...edges, ...added]; },
     updateNodeData: (id, data) => { nodes = nodes.map((node) => node.id === id ? { ...node, data: { ...node.data, ...data } } : node); } };
 };
+
+test('an explicit @ reference suppresses the separately selected canvas-image context', () => {
+  const nodes = [
+    { id: 'selected', selected: true, data: { kind: 'material', referenceName: 'product', media: media('shirt') } },
+    { id: 'unselected', selected: false, data: { kind: 'material', referenceName: 'scene', media: media('beach') } },
+  ];
+
+  assert.deepEqual(getImplicitlySelectedImageNames(nodes, []), ['product']);
+  assert.deepEqual(getImplicitlySelectedImageNames(nodes, ['product']), []);
+  assert.deepEqual(getImplicitlySelectedImageNames(nodes, ['scene']), []);
+});
+
+test('Agent builds standalone storyboard and depth-capture nodes from directly uploaded materials', () => {
+  const image = images()[0];
+  const storyboard = buildAgentStoryboardWorkflow({ kind: 'storyboard', title: '九宫格分镜', summary: '均分为九张。',
+    sourceImageName: image.referenceName, rows: 3, columns: 3 }, [image], [], [], 1);
+  assert.equal(storyboard.nodes[0].data.kind, 'storyboard');
+  assert.equal(storyboard.nodes[0].data.storyboardSourceIsDirect, true);
+  assert.equal(storyboard.nodes[0].data.storyboardRows, 3);
+  assert.equal(storyboard.nodes[0].data.storyboardColumns, 3);
+  assert.deepEqual(storyboard.edges, []);
+  assert.equal(getAgentTaskStatus(storyboard.task, storyboard.nodes, storyboard.edges), 'ready');
+
+  const video = { kind: 'video', name: 'dance.mp4', mimeType: 'video/mp4', url: 'https://assets.example/dance.mp4',
+    storageUrl: 'https://assets.example/dance.mp4', durationSeconds: 8 };
+  const videoAsset = { referenceName: 'video1', fileName: video.name, mimeType: video.mimeType,
+    mediaKind: 'video', canReference: true, durationSeconds: video.durationSeconds, media: video };
+  const motion = buildAgentMotionCaptureWorkflow({ kind: 'motion-capture', title: '深度捕捉', summary: '采用默认参数处理视频。',
+    sourceVideoName: 'video1', quality: 'medium', contrast: 1, invert: false }, [videoAsset], [], [], 2);
+  assert.equal(motion.nodes[0].data.kind, 'motion');
+  assert.equal(motion.nodes[0].data.motionCaptureSourceIsDirect, true);
+  assert.deepEqual(motion.nodes[0].data.motionCaptureInputMedia, video);
+  assert.deepEqual(motion.nodes[0].data.motionCaptureConfig, { quality: 'medium', contrast: 1, invert: false });
+  assert.deepEqual(motion.edges, []);
+  assert.equal(getAgentTaskStatus(motion.task, motion.nodes, motion.edges), 'ready');
+});
+
+test('Agent result cards receive every storyboard frame produced by the shared runner', async (t) => {
+  const image = images()[0];
+  const built = buildAgentStoryboardWorkflow({ kind: 'storyboard', title: '四格分镜', summary: '按 2×2 裁切。',
+    sourceImageName: image.referenceName, rows: 2, columns: 2 }, [image], [], [], 1);
+  const flow = fakeFlow(built);
+  const frames = Array.from({ length: 4 }, (_, index) => ({ id: `material-${index + 1}`, referenceName: `分镜${index + 1}`,
+    media: { kind: 'image', name: `frame-${index + 1}.png`, mimeType: 'image/png', url: `https://assets.example/frame-${index + 1}.png` } }));
+  const storyboard = load(path.join(root, 'src/features/storyboard/workflow.ts'));
+  t.mock.method(storyboard, 'runStoryboardNode', async () => frames);
+  const result = await runAgentWorkflow(built.task, flow, { signal: new AbortController().signal, flush: async () => true });
+  assert.deepEqual(result.outputs.map(({ nodeId }) => nodeId), frames.map(({ id }) => id));
+  assert.deepEqual(result.outputs.map(({ title, media }) => [title, media.name]), frames.map((frame) => [frame.referenceName, frame.media.name]));
+});
 
 test('confirming an ecommerce set builds one independently prompted image node per item', () => {
   const proposal = {
@@ -81,6 +132,18 @@ test('catalogue includes old uploads, drafts, canvas results and frames; aliases
   const next = collectAgentImages([], history, [attachment('new')], aliases);
   assert.equal(next.find((asset) => asset.fileName === 'old.png').referenceName, aliases[media('old').url]);
   assert.ok(!Object.values(aliases).includes(next.find((asset) => asset.fileName === 'new.png').referenceName));
+});
+
+test('named image outputs expose the current canvas title while retaining saved reference aliases', () => {
+  const output = media('macbook-display');
+  const node = { id: 'output', data: { kind: 'image', title: '大屏卖点图', referenceName: '生成图', media: output, generatedImages: [output] } };
+  const aliases = { [imageAssetKey(output)]: '生成图-9' };
+  const display = (title) => collectAgentImages([{ ...node, data: { ...node.data, title } }], [], [], aliases)
+    .map(({ referenceName, displayName, canvasNodeId }) => ({ referenceName, displayName, canvasNodeId }));
+
+  assert.deepEqual(display('大屏卖点图'), [{ referenceName: '生成图-9', displayName: '大屏卖点图', canvasNodeId: 'output' }]);
+  assert.deepEqual(display('15.3 英寸大屏'), [{ referenceName: '生成图-9', displayName: '15.3 英寸大屏', canvasNodeId: 'output' }]);
+  assert.equal(display(' ')[0].displayName, undefined);
 });
 
 test('product evidence remains complete and reusable for the exact source product', () => {

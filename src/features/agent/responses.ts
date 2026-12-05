@@ -1,9 +1,9 @@
 import { Validator, type Schema } from '@cfworker/json-schema';
 import { randomUUID } from 'node:crypto';
-import type { AgentImageSetProposal, AgentImagePlan, AgentProductProfile, AgentVideoPlan } from '@/lib/workflow-types';
+import type { AgentImageSetProposal, AgentImagePlan, AgentMotionCapturePlan, AgentProductProfile, AgentStoryboardPlan, AgentVideoPlan } from '@/lib/workflow-types';
 import { parseProductEvidence, parseWebSources } from '@/lib/web-sources';
 import type { ImageModelOption } from '@/features/image-generation/types';
-import { imagePlanAspectRatios, imagePlanSchema, imagePlanSizes, maxImageSetPlanItems, parseImagePlan, type AgentPlanningContext } from './plans';
+import { imagePlanAspectRatios, imagePlanSchema, imagePlanSizes, maxImageSetPlanItems, parseImagePlan, createAgentMotionCapturePlanSchema, createAgentStoryboardPlanSchema, parseAgentMotionCapturePlan, parseAgentStoryboardPlan, type AgentPlanningContext } from './plans';
 import { resolveImageOutput } from './image-output-planner';
 import { createVideoPlanSchema, parseVideoPlan } from './video-plans';
 import type { AgentSkill } from './skill-registry';
@@ -17,7 +17,9 @@ export type AgentResponse =
   | { kind: 'image_revision'; message: null; targetId: string; plan: AgentImagePlan }
   | { kind: 'image_set_proposal' | 'image_set_workflow'; message: null; plan: AgentImageSetProposal }
   | { kind: 'image_set_confirmation'; message: null; proposalId: string }
-  | { kind: 'video_workflow'; message: null; plan: AgentVideoPlan };
+  | { kind: 'video_workflow'; message: null; plan: AgentVideoPlan }
+  | { kind: 'storyboard_workflow'; message: null; plan: AgentStoryboardPlan }
+  | { kind: 'motion_capture_workflow'; message: null; plan: AgentMotionCapturePlan };
 
 export type AgentResponsePlanningOptions = {
   preferredImageModel?: string;
@@ -32,8 +34,8 @@ function productInfoKey(row: AgentProductProfile['productInfo'][number]) {
 /** Bind the available models and image aliases into each request's schema. */
 export function createAgentResponseSchema(context: AgentPlanningContext, models: string[], videoModel = '', skill?: AgentSkill): Schema {
   const selection = context.generation;
-  const imageAvailable = models.length > 0 && selection?.kind !== 'video';
-  const videoAvailable = Boolean(videoModel) && selection?.kind !== 'image';
+  const imageAvailable = context.generationEnabled !== false && models.length > 0 && selection?.kind !== 'video';
+  const videoAvailable = context.generationEnabled !== false && Boolean(videoModel) && selection?.kind !== 'image';
   const allowImage = !context.revisionTargetId && imageAvailable && (!skill || skill.executor === 'image-workflow');
   const allowVideo = !context.revisionTargetId && videoAvailable && (!skill || skill.executor === 'video-workflow');
   const names = context.images.map((image) => image.referenceName);
@@ -114,9 +116,11 @@ export function createAgentResponseSchema(context: AgentPlanningContext, models:
   };
   const canReturnImageSetProposal = !context.revisionTargetId && skill?.executor === 'image-set-workflow' && imageAvailable;
   const canReturnImageSetWorkflow = canReturnImageSetProposal && !context.pendingProposal && !context.requiresImageSetConfirmation;
+  const canReturnStoryboard = !context.revisionTargetId && context.images.length > 0;
+  const canReturnMotionCapture = !context.revisionTargetId && Boolean(context.videos?.length);
   const revisionTargets = context.revisionTargetId
     ? context.imageRevisionTargets?.filter(({ id }) => id === context.revisionTargetId) ?? []
-    : models.length && (!skill || skill.supportsImageRevision) ? context.imageRevisionTargets ?? [] : [];
+    : context.generationEnabled !== false && models.length && (!skill || skill.supportsImageRevision) ? context.imageRevisionTargets ?? [] : [];
   const imageRevisionSchema: Schema = {
     type: 'object', additionalProperties: false, required: ['targetId', 'prompt', 'summary', 'referenceNames'],
     properties: {
@@ -135,10 +139,10 @@ export function createAgentResponseSchema(context: AgentPlanningContext, models:
     type: 'object', additionalProperties: false,
     required: ['kind', 'message', 'plan'],
     properties: {
-      kind: { type: 'string', enum: ['reply', 'clarification', ...(context.productResearchTarget ? ['product_research_reply'] : []), ...(allowImage ? ['image_workflow'] : []), ...(revisionTargets.length ? ['image_revision'] : []), ...(canReturnImageSetProposal ? ['image_set_proposal'] : []), ...(canReturnImageSetWorkflow ? ['image_set_workflow'] : []), ...(canConfirmImageSet ? ['image_set_confirmation'] : []), ...(allowVideo ? ['video_workflow'] : [])],
-        description: 'image_set_workflow 立即生成。image_set_proposal 等待确认，用于完整套图、用户要求先看方案、修改待确认方案或补查后仍有影响出图的关键缺口。' },
+      kind: { type: 'string', enum: ['reply', 'clarification', ...(context.productResearchTarget ? ['product_research_reply'] : []), ...(allowImage ? ['image_workflow'] : []), ...(revisionTargets.length ? ['image_revision'] : []), ...(canReturnImageSetProposal ? ['image_set_proposal'] : []), ...(canReturnImageSetWorkflow ? ['image_set_workflow'] : []), ...(canConfirmImageSet ? ['image_set_confirmation'] : []), ...(allowVideo ? ['video_workflow'] : []), ...(canReturnStoryboard ? ['storyboard_workflow'] : []), ...(canReturnMotionCapture ? ['motion_capture_workflow'] : [])],
+        description: '分镜裁切和深度捕捉是始终可发现的通用画布工具，不依赖创作技能。用户未说清分镜网格时使用 clarification 追问。普通深度捕捉未指定参数时采用默认设置。image_set_workflow 立即生成。image_set_proposal 等待确认，用于完整套图、用户要求先看方案、修改待确认方案或补查后仍有影响出图的关键缺口。' },
       message: { type: ['string', 'null'], minLength: 1, maxLength: 4000, pattern: '\\S', description: 'reply、clarification 或 product_research_reply 的中文回复；生成工单、图片方案或方案确认必须为 null' },
-      plan: { anyOf: [...(allowImage ? [planSchema] : []), ...(revisionTargets.length ? [imageRevisionSchema] : []), ...(allowVideo ? [createVideoPlanSchema(context, videoModel)] : []), ...(canReturnImageSetProposal ? [imageSetPlanSchema] : []), ...(canConfirmImageSet ? [confirmationSchema] : []), ...(context.productResearchTarget ? [researchReplySchema] : []), { type: 'null' }], description: '对应生成方案、确认动作或可归档的商品事实' },
+      plan: { anyOf: [...(allowImage ? [planSchema] : []), ...(revisionTargets.length ? [imageRevisionSchema] : []), ...(allowVideo ? [createVideoPlanSchema(context, videoModel)] : []), ...(canReturnImageSetProposal ? [imageSetPlanSchema] : []), ...(canConfirmImageSet ? [confirmationSchema] : []), ...(context.productResearchTarget ? [researchReplySchema] : []), ...(canReturnStoryboard ? [createAgentStoryboardPlanSchema(context)] : []), ...(canReturnMotionCapture ? [createAgentMotionCapturePlanSchema(context)] : []), { type: 'null' }], description: '对应图片或视频生成方案、分镜或深度捕捉工具、确认动作或可归档的商品事实' },
     },
   };
 }
@@ -148,7 +152,7 @@ export function createAgentResponseTool(context: AgentPlanningContext, models: s
     type: 'function' as const,
     function: {
       name: agentResponseToolName,
-      description: '每轮必须且只调用一次，提交符合 schema 的回复、追问、图片或视频工单。只准备画布，不执行生成和深度处理，不允许提交任意节点、代码或其他操作。',
+      description: '每轮必须且只调用一次，提交符合 schema 的回复、追问或受限工作流动作。分镜和深度捕捉动作会创建对应画布节点并自动执行。图片和视频工单按系统流程创建节点并执行。禁止提交任意节点、代码或其他操作。',
       parameters: createAgentResponseSchema(context, models, videoModel, skill),
       // Native strict mode is optional for compatible providers; local schema validation is always mandatory.
       ...(strict ? { strict: true } : {}),
@@ -228,6 +232,16 @@ export function parseAgentResponse(value: unknown, context: AgentPlanningContext
     if (response.message !== null) return null;
     const plan = parseVideoPlan(response.plan, context, videoModel, requiredNames);
     return plan ? { kind: 'video_workflow', message: null, plan } : null;
+  }
+  if (response.kind === 'storyboard_workflow') {
+    if (response.message !== null) return null;
+    const plan = parseAgentStoryboardPlan(response.plan, context, requiredNames);
+    return plan ? { kind: 'storyboard_workflow', message: null, plan } : null;
+  }
+  if (response.kind === 'motion_capture_workflow') {
+    if (response.message !== null) return null;
+    const plan = parseAgentMotionCapturePlan(response.plan, context, requiredNames);
+    return plan ? { kind: 'motion_capture_workflow', message: null, plan } : null;
   }
   if (response.kind === 'image_workflow') {
     if (response.message !== null) return null;

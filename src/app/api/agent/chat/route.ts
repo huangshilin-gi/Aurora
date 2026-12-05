@@ -72,6 +72,10 @@ export async function POST(request: Request) {
   const videoModel = videoProvider.supported && videoProvider.apiKeyConfigured ? videoProvider.model : '';
   const context = parsePlanningContext(isRecord(body) ? body.canvas : undefined, models, videoModel);
   if (!context) return Response.json({ error: '画布素材信息无效，请刷新后重试。' }, { status: 400 });
+  if (isRecord(body) && body.generationReady !== undefined) {
+    if (typeof body.generationReady !== 'boolean') return Response.json({ error: '生成设置状态无效，请刷新后重试。' }, { status: 400 });
+    context.generationEnabled = body.generationReady;
+  }
   if (isRecord(body) && body.generation !== undefined) {
     const generation = parseAgentGenerationSelection(body.generation, models, videoModel, imageProvider.model);
     if (!generation) return Response.json({ error: '所选模型或规格不可用，请重新选择生成参数。' }, { status: 400 });
@@ -419,6 +423,14 @@ export async function POST(request: Request) {
         }
         abortController.signal.throwIfAborted();
         if (invalidCalls || calls.length !== 1 || finalText.trim() || (finishReason !== 'tool_calls' && finishReason !== 'stop')) {
+          if (process.env.NODE_ENV !== 'production' && process.env.NEXT_RUNTIME) {
+            console.warn('[agent] 结构化回复未完成', {
+              invalidToolCalls: invalidCalls,
+              toolCallCount: calls.length,
+              hasTextOutput: Boolean(finalText.trim()),
+              finishReason: typeof finishReason === 'string' ? finishReason : undefined,
+            });
+          }
           throw new AgentResponseError('invalid_response');
         }
         const call = calls[0];
@@ -452,6 +464,7 @@ export async function POST(request: Request) {
         } else {
           const responseText = removeSkillLabel(
             result.kind === 'image_workflow' || result.kind === 'video_workflow'
+              || result.kind === 'storyboard_workflow' || result.kind === 'motion_capture_workflow'
               || result.kind === 'image_set_proposal' || result.kind === 'image_set_workflow'
               ? result.plan.summary : typeof result.message === 'string' ? result.message : '',
             skill,
@@ -464,8 +477,11 @@ export async function POST(request: Request) {
             emit({ type: result.kind === 'image_set_workflow' ? 'image_set_workflow' : 'proposal', proposal: { ...result.plan, summary: responseText },
               replacesPending: continuation === 'proposal' });
           }
-          if ((result.kind === 'image_workflow' || result.kind === 'video_workflow')) emit({ type: 'workflow', plan: { ...result.plan, summary: responseText },
-            ...(result.kind === 'video_workflow' ? { videoProvider: videoProvider.provider } : {}) });
+          if (result.kind === 'image_workflow' || result.kind === 'video_workflow'
+            || result.kind === 'storyboard_workflow' || result.kind === 'motion_capture_workflow') {
+            emit({ type: 'workflow', plan: { ...result.plan, summary: responseText },
+              ...(result.kind === 'video_workflow' ? { videoProvider: videoProvider.provider } : {}) });
+          }
         }
         emit({ type: 'done' });
       } catch (error) {

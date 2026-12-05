@@ -13,6 +13,11 @@ export type IconfontName =
   | 'icon-xiaoditu'
   | 'icon-ait_aizhushou'
   | 'icon-yushewenti4'
+  | 'icon-guanlizhongxin-shezhi-04'
+  | 'icon-tihuan'
+  | 'icon-gengduogongju'
+  | 'icon-AIxiaochubi'
+  | 'icon-tupiancaijian'
   | 'icon-dingwei'
   | 'icon-wenbenyu';
 

@@ -21,7 +21,8 @@
   border: 0;
   background: transparent;
   color: #ededf2;
-  font-size: 14px;
+  font-size: 0.75rem;
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
 }

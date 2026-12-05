@@ -33,7 +33,7 @@ const { collectAgentAssets } = feature('agent/images')
 const { parsePlanningContext } = feature('agent/plans')
 const { parseVideoPlan } = feature('agent/video-plans')
 const { parseAgentResponse } = feature('agent/responses')
-const { buildAgentVideoWorkflow, getAgentTaskStatus } =
+const { buildAgentMotionCaptureWorkflow, buildAgentVideoWorkflow, getAgentTaskStatus } =
   feature('agent/workflows')
 const { runAgentVideoWorkflow, runAgentWorkflow } = feature(
   'agent/video-execution'
@@ -500,6 +500,24 @@ test('shared motion runner updates node progress and exposes only a successful u
       .motionCaptureStatus,
     'failed'
   )
+})
+
+test('the shared depth runner processes a directly uploaded video without a source edge', async () => {
+  const [asset] = collectAgentAssets([], [], [{ id: 'upload', ...media('video', 'uploaded-dance') }]);
+  const built = buildAgentMotionCaptureWorkflow({ kind: 'motion-capture', title: '舞蹈深度图',
+    summary: '使用默认深度参数。', sourceVideoName: asset.referenceName, quality: 'medium', contrast: 1, invert: false }, [asset], [], [], 1)
+  const flow = fakeFlow(built)
+  const output = media('video', 'depth-output')
+  let captured
+  await runMotionNode(built.task.motionNodeId, flow, {
+    signal: new AbortController().signal,
+    capture: async ({ media: input }) => { captured = input; return output },
+  })
+  const node = flow.getNodes().find(({ id }) => id === built.task.motionNodeId)
+  assert.deepEqual(flow.getEdges(), [])
+  assert.deepEqual(captured, asset.media)
+  assert.equal(node.data.motionCaptureStatus, 'succeeded')
+  assert.deepEqual(node.data.media, output)
 })
 
 test('video runner submits once after its pre-submit guard, keeps output duration separate from depth duration and polls with the panel closed', async (t) => {

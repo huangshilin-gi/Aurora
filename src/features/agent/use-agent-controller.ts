@@ -5,9 +5,10 @@ import type { ReactFlowInstance } from '@xyflow/react';
 import type { AgentAttachment, AgentExecutionStep, AgentImageSetProposal, AgentPlan, AgentMessage, AgentProductProfile, AgentResultSummary, AgentWorkflowTask, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
 import { extractMentionedReferenceNames } from '@/features/image-generation/references';
 import { getImageNodeConfig, imageWorkflowSignature } from '@/features/image-generation/workflow';
-import { buildAgentImageRevision, buildAgentImageSetWorkflows, buildAgentImageWorkflow, buildAgentVideoWorkflow, getAgentOutputNodeId, getAgentTaskStatus } from './workflows';
+import { buildAgentImageRevision, buildAgentImageSetWorkflows, buildAgentImageWorkflow, buildAgentMotionCaptureWorkflow, buildAgentStoryboardWorkflow, buildAgentVideoWorkflow, getAgentOutputNodeId, getAgentTaskStatus } from './workflows';
 import { collectAgentProductProfiles, imageAssetKey, type AgentImageAsset } from './images';
-import { parseImagePlan, type AgentPlanningContext } from './plans';
+import { getImplicitlySelectedImageNames } from './selection';
+import { isAgentMotionCapturePlan, isAgentStoryboardPlan, parseAgentMotionCapturePlan, parseAgentStoryboardPlan, parseImagePlan, type AgentPlanningContext } from './plans';
 import { closestImageAspectRatio } from './image-output-planner';
 import { isVideoPlan, parseVideoPlan } from './video-plans';
 import { getVideoNodeConfig } from '@/features/video-generation/workflow';
@@ -136,13 +137,27 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
         kind: task.kind ?? 'image',
         title: task.plan.title,
         direction: task.plan.summary,
-        expected: task.kind === 'video' ? 1 : task.plan.count ?? 1,
+        expected: task.kind === 'storyboard' ? task.plan.rows * task.plan.columns
+          : task.kind === 'video' || task.kind === 'motion-capture' ? 1 : task.plan.count ?? 1,
         outputs: result?.outputs.map(({ title }) => ({ title })) ?? [],
         error,
       };
     }));
     if (signal.aborted) return;
     updateExecution(assistantId, jobs.every(({ error }) => error) ? 'failed' : 'complete', 'summary');
+    if (tasks.some((task) => task.kind === 'storyboard' || task.kind === 'motion-capture')) {
+      const summary = tasks.map((task, index) => {
+        const job = jobs[index];
+        if (job.error) return `${task.plan.title}处理失败：${job.error}`;
+        if (task.kind === 'storyboard') return `${task.plan.title}已按 ${task.plan.rows}×${task.plan.columns} 裁切为 ${task.plan.rows * task.plan.columns} 张分镜。`;
+        if (task.kind === 'motion-capture') return `${task.plan.title}的深度视频已处理完成。`;
+        return `${task.plan.title}已完成。`;
+      }).join('\n');
+      setMessages((items) => items.map((message) => message.id === assistantId
+        ? { ...message, resultSummary: { text: summary } } : message));
+      updateExecution(assistantId, jobs.every(({ error }) => error) ? 'failed' : 'complete');
+      return;
+    }
     try {
       const response = await fetch('/api/agent/results', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ jobs, skillId, revision: Boolean(tasks[0]?.revision) }),
@@ -198,7 +213,7 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
 
   const send = async () => {
     const text = prompt.trim() || (attachments.length ? '请根据这些素材帮我准备一个生成流程。' : '');
-    if (!text || activeRun.current || isUploading || !generationReady) return;
+    if (!text || activeRun.current || isUploading) return;
     const assistantId = crypto.randomUUID();
     const controller = new AbortController();
     activeRun.current = { sessionId, assistantId, controller };
@@ -231,7 +246,8 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
       if (required.some((name) => !available.some((image) => image.referenceName.toLocaleLowerCase() === name.toLocaleLowerCase()))) {
         throw new Error('有 @ 素材不可用，请重新选择当前画布中的有效素材。');
       }
-      const previousTask = [...conversation].reverse().map((message) => message.workflow ?? message.workflows?.at(-1)).find((task) => task !== undefined);
+      const previousTask = [...conversation].reverse().map((message) => message.workflow ?? message.workflows?.at(-1))
+        .find((task) => task !== undefined && (task.kind === 'video' || task.kind === 'image' || task.kind === undefined));
       const previousNode = previousTask ? flow.getNodes().find((node) => node.id === getAgentOutputNodeId(previousTask)) : undefined;
       let previousPlan = previousTask?.plan;
       if (previousTask && previousNode) {
@@ -242,13 +258,13 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
           const config = getVideoNodeConfig(previousNode);
           previousPlan = { ...previousTask.plan, model: config.model, resolution: config.resolution, duration: config.duration,
             aspectRatio: config.aspectRatio, prompt: restored, referenceNames: extractMentionedReferenceNames(restored) };
-        } else {
+        } else if (previousTask.kind === 'image' || previousTask.kind === undefined) {
           const config = getImageNodeConfig(previousNode, flow.getNodes(), flow.getEdges());
           previousPlan = { ...previousTask.plan, ...config, referenceNames: extractMentionedReferenceNames(config.prompt) };
         }
       }
-      const selectedImages = new Set(flow.getNodes().filter((node) => node.selected && node.data.media?.kind === 'image')
-        .map((node) => node.data.referenceName?.toLocaleLowerCase()).filter((name): name is string => Boolean(name)));
+      const selectedImages = new Set(getImplicitlySelectedImageNames(flow.getNodes(), required)
+        .map((name) => name.toLocaleLowerCase()));
       const attachmentUrls = new Set(attachments.map(({ url }) => url));
       const availableImages = available.filter((asset) => asset.mediaKind === 'image');
       const hasExplicitReference = (asset: AgentImageAsset) => required.some((name) => name.toLocaleLowerCase() === asset.referenceName.toLocaleLowerCase());
@@ -286,7 +302,7 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
         ...(asset.storageUrl ? { storageUrl: asset.storageUrl } : {}), selected: selectedImages.has(asset.referenceName.toLocaleLowerCase()),
       }));
       const canvas: AgentPlanningContext = { images: metadata('image'), videos: metadata('video'), audios: metadata('audio'),
-        textNodes, visualAssets, previousPlan, generation };
+        textNodes, visualAssets, previousPlan, ...(generationReady ? { generation } : {}) };
       const previousProductProfiles = collectAgentProductProfiles(conversation, available);
       if (previousProductProfiles.length) canvas.previousProductProfiles = previousProductProfiles;
       const liveNodes = flow.getNodes();
@@ -298,7 +314,7 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
       for (const message of [...messages].reverse()) {
         const latest = targets.length === 0;
         for (const task of message.workflows ?? (message.workflow ? [message.workflow] : [])) {
-          if (task.kind === 'video') continue;
+          if (task.kind !== 'image' && task.kind !== undefined) continue;
           for (const id of new Set(task.result?.outputs.map(({ nodeId }) => nodeId) ?? [task.imageNodeId])) {
             const node = nodesById.get(id);
             if (targets.length >= 40 || revisionSignatures.has(id) || node?.data.imageGenerationStatus !== 'succeeded' || !node.data.media) continue;
@@ -320,7 +336,8 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
       pendingProposalMessageId = pendingProposalMessage?.id;
       if (pendingProposal) canvas.pendingProposal = pendingProposal;
       const response = await fetch('/api/agent/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: history.map(({ role, text: content, attachments }) => ({ role, content, attachments })), canvas, generation }), signal: controller.signal });
+        body: JSON.stringify({ messages: history.map(({ role, text: content, attachments }) => ({ role, content, attachments })), canvas,
+          generationReady, ...(generationReady ? { generation } : {}) }), signal: controller.signal });
       if (!response.ok) {
         const payload = await response.json().catch(() => null) as { error?: string } | null;
         throw new Error(payload?.error || '对话请求失败，请稍后重试。');
@@ -366,24 +383,39 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
         if (event.type === 'workflow') {
           if (plan) throw new Error('收到重复的流程方案，未修改画布。');
           const target = canvas.imageRevisionTargets?.find(({ id }) => id === event.targetId);
-          if (event.targetId && (!target || !event.plan || isVideoPlan(event.plan))) throw new Error('要修改的图片节点已不可用。');
+          if (event.targetId && (!target || !event.plan || isVideoPlan(event.plan) || isAgentStoryboardPlan(event.plan) || isAgentMotionCapturePlan(event.plan))) {
+            throw new Error('要修改的图片节点已不可用。');
+          }
           revisionId = target?.id;
           // The server enforces its model allowlist; the client also checks aliases, options and structure.
           plan = event.plan && isVideoPlan(event.plan)
             ? parseVideoPlan(event.plan, canvas, event.plan.model, required)
-            : parseImagePlan(event.plan, canvas, typeof event.plan?.model === 'string' ? [event.plan.model] : [],
-              required.filter((name) => name.toLowerCase() !== target?.referenceName?.toLowerCase()));
+            : event.plan && isAgentStoryboardPlan(event.plan)
+              ? parseAgentStoryboardPlan(event.plan, canvas, required)
+              : event.plan && isAgentMotionCapturePlan(event.plan)
+                ? parseAgentMotionCapturePlan(event.plan, canvas, required)
+                : parseImagePlan(event.plan, canvas, typeof event.plan?.model === 'string' ? [event.plan.model] : [],
+                  required.filter((name) => name.toLowerCase() !== target?.referenceName?.toLowerCase()));
           if (typeof event.videoProvider === 'string') videoProvider = event.videoProvider;
           if (!plan) throw new Error('流程中的素材引用或参数无效，未修改画布。');
-          const specificationsMatch = isVideoPlan(plan)
-            ? generation.kind === 'video' && plan.model === generation.model && plan.aspectRatio === generation.aspectRatio && plan.resolution === generation.resolution
-            : generation.kind === 'image' && (generation.modelMode === 'auto' || plan.model === generation.model)
+          let specificationsMatch = true;
+          if (isVideoPlan(plan)) {
+            specificationsMatch = generation.kind === 'video' && plan.model === generation.model
+              && plan.aspectRatio === generation.aspectRatio && plan.resolution === generation.resolution;
+          } else if (isAgentStoryboardPlan(plan) || isAgentMotionCapturePlan(plan)) {
+            specificationsMatch = true;
+          } else {
+            specificationsMatch = generation.kind === 'image' && (generation.modelMode === 'auto' || plan.model === generation.model)
               && (generation.aspectRatioMode === 'auto' || plan.aspectRatio === generation.aspectRatio)
               && (generation.sizeMode === 'auto' || plan.size === generation.size);
+          }
           if (target) {
-            if (isVideoPlan(plan) || plan.count !== 1 || plan.model !== target.plan.model
-              || plan.aspectRatio !== target.plan.aspectRatio || plan.size !== target.plan.size) throw new Error('续改规格与原图片节点不一致。');
-          } else if ((isVideoPlan(plan) ? 'video' : 'image') !== generation.kind || !specificationsMatch) {
+            if (isAgentStoryboardPlan(plan) || isAgentMotionCapturePlan(plan) || isVideoPlan(plan)) throw new Error('续改规格与原图片节点不一致。');
+            if (plan.count !== 1 || plan.model !== target.plan.model || plan.aspectRatio !== target.plan.aspectRatio || plan.size !== target.plan.size) {
+              throw new Error('续改规格与原图片节点不一致。');
+            }
+          } else if (!isAgentStoryboardPlan(plan) && !isAgentMotionCapturePlan(plan)
+            && ((isVideoPlan(plan) ? 'video' : 'image') !== generation.kind || !specificationsMatch)) {
             throw new Error('流程规格与本轮选择不一致，请重新发送。');
           }
         }
@@ -458,7 +490,7 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
         const currentNodes = flow.getNodes();
         const currentEdges = flow.getEdges();
         const version = messages.reduce((count, message) => count + (message.workflows?.length ?? Number(Boolean(message.workflow))), 0) + 1;
-        if (revisionId && !isVideoPlan(preparedPlan)) {
+        if (revisionId && !('kind' in preparedPlan)) {
           const target = currentNodes.find((node) => node.id === revisionId);
           if (!target || target.data.imageGenerationStatus !== 'succeeded'
             || imageWorkflowSignature(target.id, currentNodes, currentEdges) !== revisionSignatures.get(target.id)) {
@@ -476,7 +508,11 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
         }
         const built = isVideoPlan(preparedPlan)
           ? buildAgentVideoWorkflow(preparedPlan, currentImages.current, currentNodes, currentEdges, version, videoProvider)
-          : buildAgentImageWorkflow(preparedPlan, currentImages.current.filter((asset) => asset.mediaKind === 'image'), currentNodes, currentEdges, version);
+          : isAgentStoryboardPlan(preparedPlan)
+            ? buildAgentStoryboardWorkflow(preparedPlan, currentImages.current, currentNodes, currentEdges, version)
+            : isAgentMotionCapturePlan(preparedPlan)
+              ? buildAgentMotionCaptureWorkflow(preparedPlan, currentImages.current, currentNodes, currentEdges, version)
+              : buildAgentImageWorkflow(preparedPlan, currentImages.current.filter((asset) => asset.mediaKind === 'image'), currentNodes, currentEdges, version);
         saveHistory();
         onBeforeBuild();
         flow.setNodes([...currentNodes.map((node) => ({ ...node, selected: false, data: { ...node.data, configOpen: false } })), ...built.nodes]);

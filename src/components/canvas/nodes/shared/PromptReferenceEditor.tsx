@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CompositionEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
+import { useCallback, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CompositionEvent, type DragEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { AudioLines, ChevronRight, File as FileIcon, Image as ImageIcon, Type, Video } from 'lucide-react';
 import type { IconfontName } from '@/components/Iconfont';
@@ -11,6 +11,7 @@ export type PromptReferenceCandidate = {
   nodeId: string;
   referenceName: string;
   fileName: string;
+  displayName?: string;
   mediaKind: WorkflowMediaAsset['kind'];
   mimeType: string;
   url: string;
@@ -28,7 +29,7 @@ export type PromptTextNodeReference = {
 };
 
 type PromptReferenceEditorProps = {
-  ref?: Ref<{ openReferences: () => void }>;
+  ref?: Ref<PromptReferenceEditorHandle>;
   value: string;
   candidates: PromptReferenceCandidate[];
   textNodes?: PromptTextNodeReference[];
@@ -43,10 +44,17 @@ type PromptReferenceEditorProps = {
   emptyHint?: string;
   expanded?: boolean;
   largeText?: boolean;
+  movableReferences?: boolean;
   onSubmit?: () => void;
   footer?: ReactNode;
   fixedPrefix?: string;
   fixedPrefixIcon?: IconfontName;
+};
+
+export type PromptReferenceEditorHandle = {
+  openReferences: () => void;
+  insertReferences: (candidates: PromptReferenceCandidate[], atCursor: boolean) => boolean;
+  removeReferences: (referenceNames: string[]) => boolean;
 };
 
 type MentionRange = { node: Text; start: number; end: number; query: string };
@@ -67,6 +75,20 @@ const mediaKindLabels: Record<WorkflowMediaAsset['kind'], string> = {
 };
 
 const mediaKindIcons = { image: ImageIcon, video: Video, audio: AudioLines, file: FileIcon };
+const videoFrameClassName = 'pointer-events-none absolute inset-0 size-full object-cover opacity-0 data-[frame-ready]:opacity-100';
+const chipThumbnailClassName = 'size-4 shrink-0 rounded-[3px]';
+
+function updateVideoFrame({ currentTarget, type }: Pick<Event, 'currentTarget' | 'type'>) {
+  if (currentTarget instanceof HTMLVideoElement) currentTarget.toggleAttribute('data-frame-ready', type === 'loadeddata');
+}
+
+export function ReferenceVideoThumbnail({ url, className }: { url: string; className: string }) {
+  return <span aria-hidden="true" className={`relative grid shrink-0 place-items-center overflow-hidden bg-white/[.08] text-[#b8b8b8] ${className}`}>
+    <Video className="size-[60%]" />
+    <video src={url} className={videoFrameClassName} muted playsInline preload="metadata" draggable={false}
+      onLoadedData={updateVideoFrame} onError={updateVideoFrame} />
+  </span>;
+}
 
 function ReferenceMediaMenuItem({ candidate, id, group, active, onHighlight, onChoose }: {
   candidate: PromptReferenceCandidate;
@@ -77,15 +99,17 @@ function ReferenceMediaMenuItem({ candidate, id, group, active, onHighlight, onC
   onChoose: () => void;
 }) {
   const Icon = mediaKindIcons[candidate.mediaKind];
-  const label = group === 'direct' ? candidate.fileName : candidate.referenceName;
+  const label = candidate.displayName ?? (group === 'direct' ? candidate.fileName : candidate.referenceName);
   return (
     <button id={id} type="button" role={group === 'direct' ? 'menuitem' : 'option'} tabIndex={-1}
-      aria-selected={group === 'category' ? active : undefined} title={candidate.fileName}
+      aria-selected={group === 'category' ? active : undefined} title={candidate.displayName ?? candidate.fileName}
       className={'flex min-h-[52px] w-full items-center gap-3 rounded-[12px] px-3 text-left text-[14px] transition-colors focus-visible:outline-2 focus-visible:outline-white '
         + (active ? 'bg-white/[.1]' : 'hover:bg-white/[.08]')}
       onMouseEnter={onHighlight} onClick={onChoose}>
       {candidate.mediaKind === 'image' && candidate.url ? (
         <img className="size-8 shrink-0 rounded-[9px] object-cover" src={candidate.url} alt="" />
+      ) : candidate.mediaKind === 'video' && candidate.url ? (
+        <ReferenceVideoThumbnail url={candidate.url} className="size-8 rounded-[9px]" />
       ) : (
         <span className="grid size-8 shrink-0 place-items-center rounded-[9px] bg-white/[.08] text-[#b8b8b8]">
           <Icon size={18} aria-hidden="true" />
@@ -96,11 +120,12 @@ function ReferenceMediaMenuItem({ candidate, id, group, active, onHighlight, onC
   );
 }
 
-const referenceChipClassName = 'mx-0.5 inline-flex max-w-full translate-y-[2px] items-center gap-1.5 rounded-[7px] border border-white/[.2] bg-white/[.1] px-1.5 py-1 align-baseline text-[11px] leading-none text-[#ededed]';
+const referenceChipClassName = 'mx-0.5 inline-flex max-w-full items-center gap-1.5 rounded-[7px] border border-white/[.2] bg-white/[.1] px-1.5 py-1 align-middle text-[11px] leading-none text-[#ededed]';
 const largeReferenceChipClassName = referenceChipClassName.replace('text-[11px]', 'text-[14px]');
+const referenceDragPreviewGap = 28;
 
 /** 把不可编辑的素材标签还原成提示词中的 @名称 文本。 */
-function serializePromptNode(node: Node): string {
+function serializePromptNode(node: Node, separateReferences = false): string {
   if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
   if (node.nodeType !== Node.ELEMENT_NODE && node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) return '';
   const element = node as HTMLElement;
@@ -110,28 +135,62 @@ function serializePromptNode(node: Node): string {
   if (fixedPrefix) return fixedPrefix;
   if (element.tagName === 'BR') return '\n';
 
-  const children = Array.from(node.childNodes);
-  return children.reduce((text, child, index) => {
+  let previousWasReference = false;
+  return Array.from(node.childNodes).reduce((text, child, index) => {
     const isBlock = child instanceof HTMLElement && ['DIV', 'P'].includes(child.tagName);
-    const prefix = isBlock && index > 0 && text && !text.endsWith('\n') ? '\n' : '';
-    return text + prefix + serializePromptNode(child);
+    const content = serializePromptNode(child, separateReferences);
+    if (!content && !isBlock) return text;
+    const isReference = child instanceof HTMLElement && Boolean(child.dataset.promptReference);
+    const prefix = isBlock && index > 0 && text && !text.endsWith('\n') ? '\n'
+      : separateReferences && previousWasReference && (isReference || /^[\p{L}\p{N}_-]/u.test(content)) ? ' ' : '';
+    previousWasReference = isReference;
+    return text + prefix + content;
   }, '');
 }
 
+function updateReferenceChipLabel(chip: HTMLElement, name: HTMLElement, candidate: PromptReferenceCandidate) {
+  const label = candidate.displayName ?? candidate.referenceName;
+  if (name.textContent !== label) {
+    name.textContent = label;
+    chip.setAttribute('aria-label', `引用${mediaKindLabels[candidate.mediaKind]}素材 ${label}`);
+  }
+  const title = candidate.displayName ?? candidate.fileName;
+  if (chip.title !== title) chip.title = title;
+}
+
 /** 创建行内标签 DOM，避免把素材名或 URL 拼进 HTML 字符串。 */
-function createReferenceChip(candidate: PromptReferenceCandidate, largeText = false): HTMLElement {
+function createReferenceChip(candidate: PromptReferenceCandidate, largeText = false, movable = false): HTMLElement {
   const chip = document.createElement('span');
   chip.contentEditable = 'false';
   chip.dataset.promptReference = candidate.referenceName;
   chip.className = largeText ? largeReferenceChipClassName : referenceChipClassName;
-  chip.setAttribute('aria-label', `引用${mediaKindLabels[candidate.mediaKind]}素材 ${candidate.referenceName}`);
-
+  if (movable) {
+    chip.draggable = true;
+    chip.classList.add('cursor-grab', 'active:cursor-grabbing');
+  }
   if (candidate.mediaKind === 'image') {
     const image = document.createElement('img');
     image.src = candidate.url;
     image.alt = '';
-    image.className = 'h-4 w-4 shrink-0 rounded-[3px] object-cover';
+    image.draggable = false;
+    image.className = `${chipThumbnailClassName} object-cover`;
     chip.append(image);
+  } else if (candidate.mediaKind === 'video' && candidate.url) {
+    const thumbnail = document.createElement('span');
+    thumbnail.className = `${chipThumbnailClassName} relative grid place-items-center overflow-hidden bg-white/[.12] text-[8px]`;
+    thumbnail.setAttribute('aria-hidden', 'true');
+    thumbnail.textContent = '视频';
+    const video = document.createElement('video');
+    video.className = videoFrameClassName;
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'metadata';
+    video.draggable = false;
+    video.addEventListener('loadeddata', updateVideoFrame);
+    video.addEventListener('error', updateVideoFrame);
+    video.src = candidate.url;
+    thumbnail.append(video);
+    chip.append(thumbnail);
   } else {
     const mediaLabel = document.createElement('span');
     mediaLabel.className = 'shrink-0 rounded-[3px] bg-white/[.12] px-1 py-0.5 text-[8px]';
@@ -140,8 +199,9 @@ function createReferenceChip(candidate: PromptReferenceCandidate, largeText = fa
   }
 
   const name = document.createElement('span');
+  name.dataset.promptReferenceLabel = '';
   name.className = 'max-w-[140px] truncate';
-  name.textContent = candidate.referenceName;
+  updateReferenceChipLabel(chip, name, candidate);
   chip.append(name);
   return chip;
 }
@@ -172,23 +232,20 @@ function hasFixedPrefixChip(editor: HTMLElement, fixedPrefix?: string): boolean 
   )));
 }
 
-function renderPromptValue(editor: HTMLDivElement, value: string, candidates: PromptReferenceCandidate[], fixedPrefix?: string, fixedPrefixIcon?: IconfontName, largeText = false) {
+function renderPromptValue(editor: HTMLDivElement, value: string, candidatesByName: ReadonlyMap<string, PromptReferenceCandidate>, fixedPrefix?: string, fixedPrefixIcon?: IconfontName, largeText = false, movable = false) {
   const fragment = document.createDocumentFragment();
   let editableValue = value;
   if (fixedPrefix) {
     fragment.append(createFixedPrefixChip(fixedPrefix, fixedPrefixIcon), document.createTextNode(' '));
     editableValue = value.startsWith(fixedPrefix) ? value.slice(fixedPrefix.length).trimStart() : value;
   }
-  const candidateByName = new Map(candidates
-    .filter((candidate) => candidate.canReference)
-    .map((candidate) => [candidate.referenceName.toLocaleLowerCase(), candidate]));
   const parts = editableValue.split(/@([\p{L}\p{N}_-]{1,32})/gu);
 
   for (let index = 0; index < parts.length; index += 1) {
     const part = parts[index];
     if (index % 2 === 1) {
-      const candidate = candidateByName.get(part.toLocaleLowerCase());
-      fragment.append(candidate ? createReferenceChip(candidate, largeText) : document.createTextNode(`@${part}`));
+      const candidate = candidatesByName.get(part.toLocaleLowerCase());
+      fragment.append(candidate ? createReferenceChip(candidate, largeText, movable) : document.createTextNode(`@${part}`));
     } else if (part) {
       const lines = part.split('\n');
       lines.forEach((line, lineIndex) => {
@@ -199,6 +256,25 @@ function renderPromptValue(editor: HTMLDivElement, value: string, candidates: Pr
   }
 
   editor.replaceChildren(fragment);
+}
+
+function getReferenceDropRange(editor: HTMLElement, event: DragEvent<HTMLDivElement>): Range | null {
+  const { clientX, clientY, target } = event;
+  const chip = target instanceof Element ? target.closest<HTMLElement>('[data-prompt-reference]') : null;
+  if (chip && editor.contains(chip)) {
+    const rect = chip.getBoundingClientRect();
+    const range = document.createRange();
+    if (clientX < rect.left + rect.width / 2) range.setStartBefore(chip);
+    else range.setStartAfter(chip);
+    range.collapse(true);
+    return range;
+  }
+  const point = document.caretPositionFromPoint?.(clientX, clientY);
+  const range = point ? document.createRange() : document.caretRangeFromPoint?.(clientX, clientY);
+  if (point) range?.setStart(point.offsetNode, point.offset);
+  if (!range || !editor.contains(range.startContainer)) return null;
+  range.collapse(true);
+  return range;
 }
 
 export function PromptReferenceText({ value, candidates, largeText = false }: {
@@ -217,11 +293,14 @@ export function PromptReferenceText({ value, candidates, largeText = false }: {
         if (index % 2 === 0) return part;
         const candidate = candidateByName.get(part.toLocaleLowerCase());
         if (!candidate) return `@${part}`;
+        const label = candidate.displayName ?? candidate.referenceName;
         return (
-          <span key={index} className={largeText ? largeReferenceChipClassName : referenceChipClassName} aria-label={`引用${mediaKindLabels[candidate.mediaKind]}素材 ${candidate.referenceName}`}>
-            {candidate.mediaKind === 'image' ? <img src={candidate.url} alt="" className="h-4 w-4 shrink-0 rounded-[3px] object-cover" />
+          <span key={index} className={largeText ? largeReferenceChipClassName : referenceChipClassName}
+            aria-label={`引用${mediaKindLabels[candidate.mediaKind]}素材 ${label}`} title={candidate.displayName ?? candidate.fileName}>
+            {candidate.mediaKind === 'image' ? <img src={candidate.url} alt="" className={`${chipThumbnailClassName} object-cover`} />
+              : candidate.mediaKind === 'video' && candidate.url ? <ReferenceVideoThumbnail url={candidate.url} className={chipThumbnailClassName} />
               : <span className="shrink-0 rounded-[3px] bg-white/[.12] px-1 py-0.5 text-[8px]">{mediaKindLabels[candidate.mediaKind]}</span>}
-            <span className="max-w-[140px] truncate">{candidate.referenceName}</span>
+            <span className="max-w-[140px] truncate">{label}</span>
           </span>
         );
       })}
@@ -261,7 +340,7 @@ function adjacentDeletionTarget(editor: HTMLElement, range: Range, backwards: bo
       if (next.tagName === 'BR') {
         let previous = next.previousSibling;
         while (previous?.nodeType === Node.TEXT_NODE && isSpacer(previous.textContent ?? '')) previous = previous.previousSibling;
-        return backwards && previous instanceof HTMLElement && (previous.dataset.promptReference || previous.dataset.promptFixedPrefix) ? next : null;
+          return backwards && previous instanceof HTMLElement && (previous.dataset.promptReference || previous.dataset.promptFixedPrefix) ? previous : null;
       }
     }
     if (next.nodeType === Node.TEXT_NODE) {
@@ -277,19 +356,13 @@ function adjacentDeletionTarget(editor: HTMLElement, range: Range, backwards: bo
   return null;
 }
 
-function selectAdjacentPromptChipForDeletion(editor: HTMLElement, backwards: boolean): boolean {
+function adjacentPromptChipForDeletion(editor: HTMLElement, backwards: boolean): HTMLElement | null {
   const selection = window.getSelection();
-  if (!selection?.rangeCount || !selection.isCollapsed) return false;
+  if (!selection?.rangeCount || !selection.isCollapsed) return null;
   const range = selection.getRangeAt(0).cloneRange();
-  if (!editor.contains(range.startContainer)) return false;
+  if (!editor.contains(range.startContainer)) return null;
   const target = adjacentDeletionTarget(editor, range, backwards);
-  if (!target) return false;
-  if (backwards) range.setStartBefore(target);
-  else range.setEndAfter(target);
-  selection.removeAllRanges();
-  selection.addRange(range);
-  // The browser performs the deletion itself, keeping native undo/redo available.
-  return true;
+  return target?.dataset.promptReference || target?.dataset.promptFixedPrefix ? target : null;
 }
 
 /** 以纯文本保存提示词，在编辑区内将已连接素材显示为原子标签。 */
@@ -309,6 +382,7 @@ export function PromptReferenceEditor({
   emptyHint = '没有匹配的已连接素材',
   expanded = false,
   largeText = false,
+  movableReferences = false,
   onSubmit,
   footer,
   fixedPrefix,
@@ -316,11 +390,14 @@ export function PromptReferenceEditor({
 }: PromptReferenceEditorProps) {
   const listId = useId();
   const editorRef = useRef<HTMLDivElement>(null);
+  const lastCaretRange = useRef<Range | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const submenuRef = useRef<HTMLDivElement>(null);
   const mentionRangeRef = useRef<MentionRange | null>(null);
   const mentionQueryRef = useRef<string | null>(null);
   const isComposingRef = useRef(false);
+  const draggedReference = useRef<HTMLElement | null>(null);
+  const dropCaret = useRef<HTMLDivElement>(null);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [activeOption, setActiveOption] = useState(0);
   const [activeCategory, setActiveCategory] = useState<ReferenceCategoryId | null>(null);
@@ -330,11 +407,15 @@ export function PromptReferenceEditor({
   const isCategoryMenu = textNodes !== undefined;
   const menuOpen = !disabled && mentionQuery !== null;
 
+  const candidatesByName = useMemo(() => new Map(candidates
+    .filter((candidate) => candidate.canReference)
+    .map((candidate) => [candidate.referenceName.toLocaleLowerCase(), candidate])), [candidates]);
   const matchingCandidates = useMemo(() => {
     if (mentionQuery === null) return [];
     const query = mentionQuery.toLocaleLowerCase();
     return candidates.filter((candidate) => candidate.canReference && candidate.menuGroup !== 'hidden'
       && (candidate.referenceName.toLocaleLowerCase().includes(query)
+        || candidate.displayName?.toLocaleLowerCase().includes(query)
         || (candidate.menuGroup === 'direct' && candidate.fileName.toLocaleLowerCase().includes(query))));
   }, [candidates, mentionQuery]);
   const matchingTextNodes = useMemo(() => {
@@ -444,9 +525,16 @@ export function PromptReferenceEditor({
     const prefixMatches = fixedPrefix
       ? prefixChip?.getAttribute('data-prompt-fixed-prefix') === fixedPrefix && iconHref === expectedIconHref
       : !prefixChip;
-    if (serializePromptNode(editor) === value && prefixMatches) return;
-    renderPromptValue(editor, value, candidates, fixedPrefix, fixedPrefixIcon, largeText);
-  }, [value, candidates, fixedPrefix, fixedPrefixIcon, largeText]);
+    if (serializePromptNode(editor, movableReferences) !== value || !prefixMatches) {
+      renderPromptValue(editor, value, candidatesByName, fixedPrefix, fixedPrefixIcon, largeText, movableReferences);
+      return;
+    }
+    for (const chip of editor.querySelectorAll<HTMLElement>('[data-prompt-reference]')) {
+      const candidate = candidatesByName.get(chip.dataset.promptReference!.toLocaleLowerCase());
+      const name = chip.querySelector<HTMLElement>('[data-prompt-reference-label]');
+      if (candidate && name) updateReferenceChipLabel(chip, name, candidate);
+    }
+  }, [value, candidatesByName, fixedPrefix, fixedPrefixIcon, largeText, movableReferences]);
 
   const refreshMention = useCallback(() => {
     const editor = editorRef.current;
@@ -486,9 +574,16 @@ export function PromptReferenceEditor({
   const syncValue = useCallback(() => {
     const editor = editorRef.current;
     if (!editor) return;
-    onChange(serializePromptNode(editor), hasFixedPrefixChip(editor, fixedPrefix));
+    onChange(serializePromptNode(editor, movableReferences), hasFixedPrefixChip(editor, fixedPrefix));
     refreshMention();
-  }, [onChange, refreshMention]);
+  }, [fixedPrefix, movableReferences, onChange, refreshMention]);
+
+  const rememberCaret = useCallback(() => {
+    const editor = editorRef.current;
+    const selection = window.getSelection();
+    if (!editor || !selection?.rangeCount || !editor.contains(selection.focusNode)) return;
+    lastCaretRange.current = selection.getRangeAt(0).cloneRange();
+  }, []);
 
   useImperativeHandle(ref, () => ({
     openReferences: () => {
@@ -514,7 +609,50 @@ export function PromptReferenceEditor({
       selection.addRange(range);
       syncValue();
     },
-  }), [disabled, syncValue]);
+    insertReferences: (references, atCursor) => {
+      const editor = editorRef.current;
+      if (!editor || disabled || isComposingRef.current || !references.length) return false;
+      const selection = window.getSelection();
+      const currentRange = atCursor && selection?.rangeCount && editor.contains(selection.focusNode)
+        ? selection.getRangeAt(0).cloneRange() : null;
+      const savedRange = atCursor && !currentRange && lastCaretRange.current
+        && editor.contains(lastCaretRange.current.startContainer) ? lastCaretRange.current.cloneRange() : null;
+      const insertionRange = currentRange ?? savedRange;
+      const range = insertionRange ?? document.createRange();
+      if (!insertionRange) range.selectNodeContents(editor);
+      range.collapse(false);
+      const fragment = document.createDocumentFragment();
+      for (const candidate of references) fragment.append(createReferenceChip(candidate, largeText, movableReferences));
+      const lastChip = fragment.lastChild!;
+      range.insertNode(fragment);
+      if (atCursor && insertionRange && selection) {
+        editor.focus();
+        range.setStartAfter(lastChip);
+        range.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      rememberCaret();
+      syncValue();
+      return true;
+    },
+    removeReferences: (referenceNames) => {
+      const editor = editorRef.current;
+      if (!editor || disabled || !referenceNames.length) return false;
+      const names = new Set(referenceNames.map((name) => name.toLocaleLowerCase()));
+      let changed = false;
+      for (const chip of Array.from(editor.querySelectorAll<HTMLElement>('[data-prompt-reference]'))) {
+        const name = chip.dataset.promptReference;
+        if (!name || !names.has(name.toLocaleLowerCase())) continue;
+        chip.remove();
+        changed = true;
+      }
+      if (!changed) return false;
+      rememberCaret();
+      syncValue();
+      return true;
+    },
+  }), [disabled, largeText, movableReferences, rememberCaret, syncValue]);
 
   const insertReference = useCallback((candidate: PromptReferenceCandidate) => {
     const editor = editorRef.current;
@@ -526,7 +664,7 @@ export function PromptReferenceEditor({
     range.setEnd(mentionRange.node, mentionRange.end);
     range.deleteContents();
 
-    const chip = createReferenceChip(candidate, largeText);
+    const chip = createReferenceChip(candidate, largeText, movableReferences);
     const spacer = document.createTextNode(' ');
     range.insertNode(spacer);
     range.insertNode(chip);
@@ -541,8 +679,8 @@ export function PromptReferenceEditor({
     mentionQueryRef.current = null;
     setActiveCategory(null);
     setMentionQuery(null);
-    onChange(serializePromptNode(editor), hasFixedPrefixChip(editor, fixedPrefix));
-  }, [disabled, fixedPrefix, largeText, onChange]);
+    onChange(serializePromptNode(editor, movableReferences), hasFixedPrefixChip(editor, fixedPrefix));
+  }, [disabled, fixedPrefix, largeText, movableReferences, onChange]);
 
   const insertTextNode = useCallback((textNode: PromptTextNodeReference) => {
     const editor = editorRef.current;
@@ -570,18 +708,87 @@ export function PromptReferenceEditor({
     mentionQueryRef.current = null;
     setActiveCategory(null);
     setMentionQuery(null);
-    onChange(serializePromptNode(editor), hasFixedPrefixChip(editor, fixedPrefix));
+    onChange(serializePromptNode(editor, movableReferences), hasFixedPrefixChip(editor, fixedPrefix));
     onTextNodeReference?.(textNode);
-  }, [disabled, fixedPrefix, onChange, onTextNodeReference]);
+  }, [disabled, fixedPrefix, movableReferences, onChange, onTextNodeReference]);
+
+  const startReferenceDrag = (event: DragEvent<HTMLDivElement>) => {
+    const chip = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-prompt-reference]') : null;
+    if (disabled || !chip || !event.currentTarget.contains(chip)) return;
+    draggedReference.current = chip;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('application/x-prompt-reference', chip.dataset.promptReference!);
+    const grabX = Math.round(event.clientX - chip.getBoundingClientRect().left);
+    event.dataTransfer.setDragImage(chip, grabX, -referenceDragPreviewGap);
+  };
+
+  const hideDropCaret = () => {
+    if (dropCaret.current) dropCaret.current.hidden = true;
+  };
+
+  const previewReferenceDrop = (event: DragEvent<HTMLDivElement>) => {
+    if (disabled || !draggedReference.current) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    const marker = dropCaret.current;
+    const range = getReferenceDropRange(event.currentTarget, event);
+    if (!marker?.parentElement || !range) { hideDropCaret(); return; }
+    const rect = range.getClientRects()[0];
+    const next = range.startContainer.childNodes[range.startOffset];
+    const previous = range.startContainer.childNodes[range.startOffset - 1];
+    const adjacent = next instanceof HTMLElement ? next : previous instanceof HTMLElement ? previous : null;
+    const line = rect ?? adjacent?.getBoundingClientRect();
+    if (!line?.height) { hideDropCaret(); return; }
+    const origin = marker.parentElement.getBoundingClientRect();
+    const left = rect || adjacent === next ? line.left : line.right;
+    marker.style.transform = `translate(${left - origin.left}px, ${line.top - origin.top}px)`;
+    marker.style.height = `${line.height}px`;
+    marker.hidden = false;
+  };
+
+  const dropReference = (event: DragEvent<HTMLDivElement>) => {
+    const chip = draggedReference.current;
+    const editor = event.currentTarget;
+    if (disabled || !chip || !editor.contains(chip)) return;
+    event.preventDefault();
+    draggedReference.current = null;
+    hideDropCaret();
+    const range = getReferenceDropRange(editor, event);
+    if (!range) return;
+    range.insertNode(chip);
+    editor.focus();
+    range.setStartAfter(chip);
+    range.collapse(true);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    syncValue();
+  };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (disabled) return;
     // IME 用 Enter 确认中文候选字时，不应被素材菜单拦截。
     if (event.nativeEvent.isComposing || isComposingRef.current) return;
     if ((event.key === 'Backspace' || event.key === 'Delete') && !event.metaKey && !event.ctrlKey && !event.altKey
-      && editorRef.current && selectAdjacentPromptChipForDeletion(editorRef.current, event.key === 'Backspace')) {
-      event.stopPropagation();
-      return;
+      && editorRef.current) {
+      const target = adjacentPromptChipForDeletion(editorRef.current, event.key === 'Backspace');
+      if (target) {
+        event.preventDefault();
+        event.stopPropagation();
+        const parent = target.parentNode;
+        const childIndex = parent ? Array.prototype.indexOf.call(parent.childNodes, target) : -1;
+        if (!parent || childIndex < 0) return;
+        target.remove();
+        const range = document.createRange();
+        range.setStart(parent, Math.min(childIndex, parent.childNodes.length));
+        range.collapse(true);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        syncValue();
+        rememberCaret();
+        return;
+      }
     }
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && onSubmit) {
       event.preventDefault();
@@ -664,7 +871,7 @@ export function PromptReferenceEditor({
     <div className={`relative ${expanded ? 'flex min-h-0 flex-1 flex-col' : ''} ${footer ? 'rounded-[14px] bg-black/30 transition-colors focus-within:bg-black/45' : ''}`}>
       <div
         ref={editorRef}
-          className={`nodrag nowheel w-full overflow-y-auto whitespace-pre-wrap break-words leading-[1.75] text-[#e5e5e5] outline-none empty:before:content-[attr(data-placeholder)] empty:before:text-muted ${integrated ? `${expanded ? 'min-h-[min(320px,45dvh)] max-h-none flex-1' : 'min-h-[112px] max-h-52'} bg-transparent px-0 py-2 ${largeText ? 'text-[14px]' : 'text-[13px]'}` : `px-3 py-2.5 ${largeText ? 'text-[14px]' : 'text-[12px]'} ${footer ? 'min-h-28 max-h-48 rounded-t-[13px]' : `rounded-[11px] border border-white/[.13] bg-black/30 transition focus:border-white/45 focus:ring-2 focus:ring-white/[.08] ${compact ? 'min-h-20 max-h-36' : 'min-h-[112px]'}`}`}`}
+          className={`canvas-hover-scrollbar nodrag nowheel w-full overflow-y-auto whitespace-pre-wrap break-words leading-[1.75] text-[#e5e5e5] outline-none empty:before:content-[attr(data-placeholder)] empty:before:text-muted ${integrated ? `${expanded ? 'min-h-[min(320px,45dvh)] max-h-none flex-1' : 'min-h-[112px] max-h-52'} bg-transparent px-0 py-2 ${largeText ? 'text-[14px]' : 'text-[13px]'}` : `px-3 py-2.5 ${largeText ? 'text-[14px]' : 'text-[12px]'} ${footer ? 'min-h-28 max-h-48 rounded-t-[13px]' : `rounded-[11px] border border-white/[.13] bg-black/30 transition focus:border-white/45 focus:ring-2 focus:ring-white/[.08] ${compact ? 'min-h-20 max-h-36' : 'min-h-[112px]'}`}`}`}
         contentEditable={!disabled}
         suppressContentEditableWarning
         role="textbox"
@@ -673,20 +880,28 @@ export function PromptReferenceEditor({
         aria-controls={menuOpen ? listId : undefined}
         aria-activedescendant={menuOpen ? activeOptionId : undefined}
         data-placeholder={placeholder}
-        onInput={() => { if (!disabled && !isComposingRef.current) syncValue(); }}
+        onInput={() => { if (!disabled && !isComposingRef.current) { syncValue(); rememberCaret(); } }}
         onKeyDown={handleKeyDown}
-        onKeyUp={(event) => { if (event.key !== 'Escape') refreshMention(); }}
-        onMouseUp={refreshMention}
+        onKeyUp={(event) => { rememberCaret(); if (event.key !== 'Escape') refreshMention(); }}
+        onMouseUp={() => { rememberCaret(); refreshMention(); }}
         onCompositionStart={handleCompositionStart}
         onCompositionEnd={handleCompositionEnd}
-        onBlur={() => { mentionQueryRef.current = null; setMentionQuery(null); setActiveCategory(null); mentionRangeRef.current = null; }}
+        onDragStart={movableReferences ? startReferenceDrag : undefined}
+        onDragOver={movableReferences ? previewReferenceDrop : undefined}
+        onDragLeave={movableReferences ? (event) => {
+          if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) hideDropCaret();
+        } : undefined}
+        onDrop={movableReferences ? dropReference : undefined}
+        onDragEnd={movableReferences ? () => { draggedReference.current = null; hideDropCaret(); } : undefined}
+        onBlur={() => { rememberCaret(); mentionQueryRef.current = null; setMentionQuery(null); setActiveCategory(null); mentionRangeRef.current = null; }}
       />
+      {movableReferences ? <div ref={dropCaret} hidden aria-hidden="true" className="pointer-events-none absolute top-0 left-0 z-10 w-0.5 bg-caret" /> : null}
       {footer}
 
       {menuOpen && isCategoryMenu ? createPortal(
         <>
           <div ref={menuRef} id={listId} data-prompt-reference-menu
-            className="nodrag nopan nowheel fixed z-[110] overflow-y-auto overscroll-contain rounded-[20px] bg-[#252525] p-2 text-[#ededed] shadow-[0_16px_40px_rgba(0,0,0,.48)] [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]"
+            className="canvas-hover-scrollbar nodrag nopan nowheel fixed z-[110] overflow-y-auto overscroll-contain rounded-[20px] bg-[#252525] p-2 text-[#ededed] shadow-[0_16px_40px_rgba(0,0,0,.48)]"
             style={menuPosition ?? { visibility: 'hidden', left: 0, top: 0, width: 248, maxHeight: 420 }}
             role="menu" aria-label="添加参考" onMouseDown={(event) => event.preventDefault()}>
             {directCandidates.length ? (
@@ -734,7 +949,7 @@ export function PromptReferenceEditor({
             })}
           </div>
           {activeCategory ? (
-            <div ref={submenuRef} id={listId + '-submenu'} className="nodrag nopan nowheel fixed z-[111] max-h-[min(420px,70dvh)] overflow-y-auto overscroll-contain rounded-[20px] bg-[#252525] p-2 text-[#ededed] shadow-[0_16px_40px_rgba(0,0,0,.48)] [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]"
+            <div ref={submenuRef} id={listId + '-submenu'} className="canvas-hover-scrollbar nodrag nopan nowheel fixed z-[111] max-h-[min(420px,70dvh)] overflow-y-auto overscroll-contain rounded-[20px] bg-[#252525] p-2 text-[#ededed] shadow-[0_16px_40px_rgba(0,0,0,.48)]"
               style={submenuPosition ?? { visibility: 'hidden', left: 0, top: 0, width: 248, maxHeight: 420 }}
               role="listbox" aria-label={'选择' + (activeCategoryLabel ?? '参考素材')}
               onMouseDown={(event) => event.preventDefault()}>
@@ -767,7 +982,7 @@ export function PromptReferenceEditor({
       ) : null}
       {!isCategoryMenu && menuOpen ? createPortal(
         <div ref={menuRef} id={listId} data-prompt-reference-menu
-          className="nodrag nopan nowheel fixed z-[110] overflow-y-auto overscroll-contain rounded-[12px] border border-white/[.16] bg-[#191919] p-1.5 text-[#ededed] shadow-[0_16px_40px_rgba(0,0,0,.55)] [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]"
+          className="canvas-hover-scrollbar nodrag nopan nowheel fixed z-[110] overflow-y-auto overscroll-contain rounded-[12px] border border-white/[.16] bg-[#191919] p-1.5 text-[#ededed] shadow-[0_16px_40px_rgba(0,0,0,.55)]"
           style={menuPosition ?? { visibility: 'hidden', left: 0, top: 0, width: 360 }}
           role={matchingCandidates.length ? 'listbox' : 'status'} aria-label="选择引用素材"
           onMouseDown={(event) => event.preventDefault()}>
@@ -785,6 +1000,8 @@ export function PromptReferenceEditor({
             >
               {candidate.mediaKind === 'image' ? (
                 <img className="h-8 w-8 shrink-0 rounded-[6px] border border-white/[.12] object-cover" src={candidate.url} alt="" />
+              ) : candidate.mediaKind === 'video' && candidate.url ? (
+                <ReferenceVideoThumbnail url={candidate.url} className="size-8 rounded-[6px] border border-white/[.12]" />
               ) : (
                 <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-[6px] border border-white/[.12] bg-white/[.06] text-muted ${largeText ? 'text-[14px]' : 'text-[8px]'}`}>{mediaKindLabels[candidate.mediaKind]}</span>
               )}

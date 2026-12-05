@@ -1,22 +1,62 @@
 'use client';
 
-import { useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { Check, ChevronDown, ChevronRight, Circle, CircleAlert, LoaderCircle, MessageSquarePlus, Minus, PanelBottom, PanelRight, Send, Square, Upload, X } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { Check, ChevronDown, ChevronRight, Circle, CircleAlert, LoaderCircle, MessageSquarePlus, Minus, PanelBottom, PanelRight, ScanLine, Send, Square, Upload, X } from 'lucide-react';
 import { Iconfont } from '@/components/Iconfont';
 import { getImagePointsCost } from '@/features/points/pricing';
-import type { AgentAttachment, AgentImageSetProposal, AgentMessage, AgentSession, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
+import type { AgentAttachment, AgentImageSetProposal, AgentMessage, AgentSession, AgentWorkflowTask, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
 import { agentMaterialAccept } from '@/features/agent/materials';
 import { getAgentOutputNodeId, getAgentTaskStatus } from '@/features/agent/workflows';
 import { extractMentionedReferenceNames } from '@/features/image-generation/references';
 import { useElasticPopover } from '@/components/elastic-dialog-motion';
-import { PromptReferenceEditor, PromptReferenceText, type PromptReferenceCandidate, type PromptTextNodeReference } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
-import { AgentMaterialList, AgentMaterialTags } from './AgentMaterialList';
+import { getWorkflowMediaUrl } from '@/lib/media-url';
+import { PromptReferenceEditor, PromptReferenceText, ReferenceVideoThumbnail, type PromptReferenceCandidate, type PromptReferenceEditorHandle, type PromptTextNodeReference } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
+import { AgentMaterialTags, AgentTextReferences } from './AgentMaterialList';
 import { AgentGenerationResult, AgentOutputThumbnail, getAgentTaskOutputs } from './AgentGenerationResult';
 import { AgentGenerationPicker } from './AgentGenerationPicker';
 import type { useAgentGenerationSettings } from '@/features/agent/use-agent-generation-settings';
 import styles from './AgentPanel.module.css';
 
 const suggestions = ['帮我搭建一个文生图流程', '帮我搭建一个文生视频流程', '根据参考视频复刻人物动作'];
+
+type AgentPromptCandidate = PromptReferenceCandidate & { canvasNodeId?: string };
+type AgentPromptSelectionState = {
+  selectedNames: Set<string>;
+  autoInsertedNames: Map<string, string>;
+  initialized: boolean;
+};
+
+function appendPromptReference(prompt: string, referenceName: string) {
+  const base = prompt.trimEnd();
+  return `${base}${base ? ' ' : ''}@${referenceName} `;
+}
+
+function removePromptReference(prompt: string, referenceName: string) {
+  const escapedName = referenceName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const matches = [...prompt.matchAll(new RegExp(`@${escapedName}(?![\\p{L}\\p{N}_-])`, 'giu'))];
+  if (!matches.length) return prompt;
+
+  let result = prompt;
+  for (const match of matches.reverse()) {
+    let start = match.index!;
+    let end = start + match[0].length;
+    const previous = result[start - 1] ?? '';
+    const next = result[end] ?? '';
+    if (/\s/u.test(previous)) {
+      start -= 1;
+    } else if (!previous && /\s/u.test(next)) {
+      end += 1;
+    }
+    result = result.slice(0, start) + result.slice(end);
+  }
+
+  return result;
+}
+
+function countPromptReference(prompt: string, referenceName: string) {
+  const escapedName = referenceName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return [...prompt.matchAll(new RegExp(`@${escapedName}(?![\\p{L}\\p{N}_-])`, 'giu'))].length;
+}
 
 function getSessionTitle(session: AgentSession) {
   const firstTask = session.messages.map((message) => message.workflow ?? message.workflows?.[0]).find((task) => task !== undefined);
@@ -100,7 +140,7 @@ function ImageWorkflowGroup({ tasks, nodes, nodesById, edges, onFocusNode }: {
   onFocusNode: (id: string) => void;
 }) {
   const entries = tasks.flatMap((task) => {
-    if (task.kind === 'video') return [];
+    if (task.kind !== 'image' && task.kind !== undefined) return [];
     const node = nodesById.get(task.imageNodeId);
     const status = getAgentTaskStatus(task, nodes, edges);
     const outputs = status === 'succeeded' ? getAgentTaskOutputs(task, node, nodesById) : [];
@@ -179,6 +219,76 @@ function ImageWorkflowGroup({ tasks, nodes, nodesById, edges, onFocusNode }: {
   );
 }
 
+function CanvasToolTaskStatus({ task, nodes, edges, candidates, onFocusNode }: {
+  task: Extract<AgentWorkflowTask, { kind: 'storyboard' | 'motion-capture' }>;
+  nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
+  candidates: PromptReferenceCandidate[];
+  onFocusNode: (id: string) => void;
+}) {
+  const nodeId = getAgentOutputNodeId(task);
+  const node = nodes.find((item) => item.id === nodeId);
+  const status = getAgentTaskStatus(task, nodes, edges);
+  const isStoryboard = task.kind === 'storyboard';
+  const detail = isStoryboard ? `${task.plan.rows}×${task.plan.columns} · ${task.plan.rows * task.plan.columns} 张分镜`
+    : `${task.plan.quality === 'low' ? '低精度' : task.plan.quality === 'high' ? '高精度' : '中精度'} · ${task.plan.contrast.toFixed(2)}× · ${task.plan.invert ? '近黑远白' : '近白远黑'}`;
+  const error = isStoryboard ? node?.data.storyboardError : node?.data.motionCaptureError;
+  const locateLabel = `在画布中定位${task.plan.title}`;
+  const locate = () => onFocusNode(nodeId);
+  const title = status === 'generating' ? `正在处理：${task.plan.title}` : task.plan.title;
+  const hasError = status === 'failed' || status === 'stale';
+  const notice = hasError ? <p role="alert" className="mt-1 break-words text-[12px] leading-relaxed text-red-200">{error || task.error || '工具执行失败。'}</p>
+    : status === 'cancelled' ? <p className="mt-1 text-[12px] text-muted">已停止</p> : null;
+
+  if (!isStoryboard) {
+    const source = node?.data.motionCaptureSourceIsDirect ? node.data.motionCaptureInputMedia
+      : nodes.find(({ id }) => id === node?.data.motionCaptureSourceNodeId)?.data.media;
+    const sourceUrl = source?.kind === 'video' ? getWorkflowMediaUrl(source)
+      : candidates.find(({ mediaKind, referenceName }) => mediaKind === 'video'
+        && referenceName.toLowerCase() === task.plan.sourceVideoName.toLowerCase())?.url;
+    const preview = hasError ? <CircleAlert size={15} className="text-red-300" aria-hidden="true" />
+      : status === 'cancelled' || status === 'superseded' ? <Circle size={15} className="text-muted" aria-hidden="true" />
+        : sourceUrl ? <ReferenceVideoThumbnail url={sourceUrl} className="size-6 rounded-[4px]" />
+          : status === 'generating' ? <LoaderCircle size={15} className="motion-safe:animate-spin" aria-hidden="true" />
+            : <ScanLine size={15} aria-hidden="true" />;
+
+    return (
+      <div role="status" className="min-w-0 rounded-lg bg-white/[.04] text-[14px] text-secondary">
+        <button type="button" onClick={locate} disabled={!node} aria-label={locateLabel} title={locateLabel}
+          className="group/target flex w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-2 text-left enabled:cursor-pointer focus-visible:outline-2 focus-visible:outline-white">
+          <span className="relative grid size-6 shrink-0 place-items-center">
+            <span className="group-enabled/target:group-hover/target:invisible group-focus-visible/target:invisible">{preview}</span>
+            <Iconfont name="icon-dingwei" size={16} className="absolute hidden text-ink group-enabled/target:group-hover/target:block group-focus-visible/target:block" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block break-words font-medium text-ink">{title}</span>
+            <span className="mt-0.5 block text-[12px] text-muted">{detail}</span>
+          </span>
+        </button>
+        {notice ? <div className="pb-2 pl-[42px] pr-2.5">{notice}</div> : null}
+      </div>
+    );
+  }
+
+  return (
+    <div role="status" className="flex min-w-0 items-start gap-2 rounded-lg bg-white/[.04] px-2.5 py-2 text-[14px] text-secondary">
+      <button type="button" onClick={locate} disabled={!node} aria-label={locateLabel} title={locateLabel}
+        className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-sm focus-visible:outline-2 focus-visible:outline-white disabled:cursor-default">
+        {status === 'generating' ? <LoaderCircle size={15} className="motion-safe:animate-spin" aria-hidden="true" />
+          : status === 'succeeded' ? <Check size={15} aria-hidden="true" />
+            : status === 'cancelled' || status === 'superseded' ? <Circle size={15} className="text-muted" aria-hidden="true" />
+              : status === 'failed' || status === 'stale' ? <CircleAlert size={15} className="text-red-300" aria-hidden="true" />
+                : <Iconfont name="icon-chaifenfenjing" size={15} />}
+      </button>
+      <div className="min-w-0 flex-1">
+        <div className="break-words font-medium text-ink">{title}</div>
+        <div className="mt-0.5 text-[12px] text-muted">{detail}</div>
+        {notice}
+      </div>
+    </div>
+  );
+}
+
 function ImageSetProposalCard({ proposal }: {
   proposal: AgentImageSetProposal;
 }) {
@@ -223,7 +333,7 @@ function ImageSetProposalCard({ proposal }: {
           ) : null}
           <section aria-label="图片方案">
             <h4 className="font-semibold text-ink">图片方案（共 {proposal.items.length} 张）</h4>
-            <div data-image-set-table-scroll className="mt-2 block w-full min-w-0 max-w-full overflow-x-auto [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]">
+            <div data-image-set-table-scroll className="canvas-hover-scrollbar mt-2 block w-full min-w-0 max-w-full overflow-x-auto">
               <table className="w-full min-w-[520px] border-collapse text-left">
                 <thead>
                   <tr className="text-ink">
@@ -310,7 +420,7 @@ export function AgentPanel({
   isOpen, messages, prompt, isLoading, onPromptChange, onSend, onStop, onToggle, chatModel,
   dockedBottom, onToggleDock,
   attachments, isUploading, uploadError, onUpload, onRemoveAttachment,
-  imageCandidates, nodes, edges, onFocusNode,
+  imageCandidates, activeNodeId, nodes, edges, onFocusNode,
   generation, sessions, draftSession, activeSessionId, onSelectSession, onNewSession, onDeleteSession,
 }: {
   isOpen: boolean;
@@ -329,7 +439,8 @@ export function AgentPanel({
   uploadError: string;
   onUpload: (files: File[]) => void;
   onRemoveAttachment: (id: string) => void;
-  imageCandidates: PromptReferenceCandidate[];
+  imageCandidates: AgentPromptCandidate[];
+  activeNodeId: string | null;
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   onFocusNode: (id: string) => void;
@@ -342,9 +453,12 @@ export function AgentPanel({
   onDeleteSession: (id: string) => void;
 }) {
   const materialInput = useRef<HTMLInputElement>(null);
+  const promptEditor = useRef<PromptReferenceEditorHandle>(null);
+  const uploadSession = useRef<string | null>(null);
   const conversation = useRef<HTMLDivElement>(null);
   const conversationContent = useRef<HTMLDivElement>(null);
   const followConversation = useRef(true);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const sessionSelector = useRef<HTMLDivElement>(null);
@@ -354,6 +468,7 @@ export function AgentPanel({
   const sessionMenuId = useId();
   const panelPresent = useElasticPopover(isOpen, true, panel, trigger);
   const [textReferences, setTextReferences] = useState<PromptTextNodeReference[]>([]);
+  const promptSelectionBySession = useRef(new Map<string, AgentPromptSelectionState>());
   const activeSession = sessions.find((session) => session.id === activeSessionId)
     ?? (draftSession?.id === activeSessionId ? draftSession : undefined);
   const activeTitle = activeSession ? getSessionTitle({ ...activeSession, messages }) : '新会话';
@@ -365,15 +480,127 @@ export function AgentPanel({
     const content = node.data.analysis?.trim() || node.data.body.trim();
     return content ? [{ nodeId: node.id, title: node.data.title || '文本', content }] : [];
   }), [nodes]);
+  const selectedMediaCandidates = useMemo(() => {
+    if (!activeNodeId) return [];
+    const foundNodeIds = new Set<string>();
+    const foundReferenceNames = new Set<string>();
+    return imageCandidates.filter((candidate) => {
+      const nodeId = candidate.canvasNodeId;
+      if (!nodeId || nodeId !== activeNodeId || !candidate.canReference || foundNodeIds.has(nodeId)) return false;
+      foundNodeIds.add(nodeId);
+      const referenceName = candidate.referenceName.toLocaleLowerCase();
+      if (foundReferenceNames.has(referenceName)) return false;
+      foundReferenceNames.add(referenceName);
+      return true;
+    });
+  }, [activeNodeId, imageCandidates]);
+  const draftMaterials = useMemo(() => {
+    const candidatesByUrl = new Map(imageCandidates.map((candidate) => [candidate.nodeId, candidate]));
+    return attachments.flatMap(({ id, url }) => {
+      const candidate = candidatesByUrl.get(url);
+      return candidate?.canReference ? [{ id, candidate }] : [];
+    });
+  }, [attachments, imageCandidates]);
+  useLayoutEffect(() => {
+    const atCursor = uploadSession.current === activeSessionId;
+    if (!isUploading) uploadSession.current = null;
+    if (!isOpen || !draftMaterials.length) return;
+    const mentioned = new Set(extractMentionedReferenceNames(prompt).map((name) => name.toLowerCase()));
+    const missing = draftMaterials.map(({ candidate }) => candidate).filter(({ referenceName }) => {
+      const name = referenceName.toLowerCase();
+      if (mentioned.has(name)) return false;
+      mentioned.add(name);
+      return true;
+    });
+    promptEditor.current?.insertReferences(missing, atCursor);
+  }, [activeSessionId, draftMaterials, isOpen, isUploading, prompt]);
+  useEffect(() => {
+    let selectionState = promptSelectionBySession.current.get(activeSessionId);
+    if (!selectionState) {
+      selectionState = { selectedNames: new Set(), autoInsertedNames: new Map(), initialized: false };
+      promptSelectionBySession.current.set(activeSessionId, selectionState);
+    }
+
+    const currentSelectedNames = new Map(selectedMediaCandidates.map((candidate) => [
+      candidate.referenceName.toLocaleLowerCase(), candidate.referenceName,
+    ]));
+    const mentionedNames = new Set(extractMentionedReferenceNames(prompt).map((name) => name.toLocaleLowerCase()));
+    let nextPrompt = prompt;
+
+    const availableCanvasNames = new Map(imageCandidates.flatMap((candidate) => candidate.canvasNodeId
+      ? [[candidate.referenceName.toLocaleLowerCase(), candidate.referenceName] as const] : []));
+
+    if (!selectionState.initialized) {
+      for (const [key, name] of availableCanvasNames) {
+        if (currentSelectedNames.has(key)) continue;
+        if (mentionedNames.has(key)) {
+          nextPrompt = removePromptReference(nextPrompt, name);
+          mentionedNames.delete(key);
+        }
+      }
+      selectionState.initialized = true;
+    }
+
+    for (const [key, autoInsertedName] of selectionState.autoInsertedNames) {
+      if (currentSelectedNames.has(key)) continue;
+      if (mentionedNames.has(key)) {
+        nextPrompt = removePromptReference(nextPrompt, autoInsertedName);
+        mentionedNames.delete(key);
+      }
+      selectionState.autoInsertedNames.delete(key);
+    }
+
+    for (const [referenceKey, referenceName] of currentSelectedNames) {
+      if (selectionState.selectedNames.has(referenceKey)) continue;
+      if (mentionedNames.has(referenceKey) && countPromptReference(nextPrompt, referenceName) === 1) {
+        selectionState.autoInsertedNames.set(referenceKey, referenceName);
+        continue;
+      }
+      if (mentionedNames.has(referenceKey)) nextPrompt = removePromptReference(nextPrompt, referenceName);
+      nextPrompt = appendPromptReference(nextPrompt, referenceName);
+      mentionedNames.add(referenceKey);
+      selectionState.autoInsertedNames.set(referenceKey, referenceName);
+    }
+
+    selectionState.selectedNames = new Set(currentSelectedNames.keys());
+    if (nextPrompt !== prompt) onPromptChange(nextPrompt);
+  }, [activeSessionId, imageCandidates, onPromptChange, prompt, selectedMediaCandidates]);
+  const changePrompt = (value: string) => {
+    const selectionState = promptSelectionBySession.current.get(activeSessionId);
+    if (selectionState) {
+      const remaining = new Set(extractMentionedReferenceNames(value).map((name) => name.toLocaleLowerCase()));
+      for (const referenceKey of selectionState.autoInsertedNames.keys()) {
+        if (!remaining.has(referenceKey)) selectionState.autoInsertedNames.delete(referenceKey);
+      }
+    }
+    if (draftMaterials.length) {
+      const remaining = new Set(extractMentionedReferenceNames(value).map((name) => name.toLowerCase()));
+      const previous = new Set(extractMentionedReferenceNames(prompt).map((name) => name.toLowerCase()));
+      for (const { id, candidate } of draftMaterials) {
+        const name = candidate.referenceName.toLowerCase();
+        if (previous.has(name) && !remaining.has(name)) onRemoveAttachment(id);
+      }
+    }
+    onPromptChange(value);
+  };
   useEffect(() => { setTextReferences([]); }, [activeSessionId]);
   useEffect(() => {
-    if (followConversation.current && conversation.current) conversation.current.scrollTop = conversation.current.scrollHeight;
+    if (!followConversation.current || !conversation.current) return;
+    conversation.current.scrollTop = conversation.current.scrollHeight;
+    setShowScrollToBottom(false);
   }, [messages, isLoading, isOpen]);
   useEffect(() => {
     const content = conversationContent.current;
     if (!content) return;
     const observer = new ResizeObserver(() => {
-      if (followConversation.current && conversation.current) conversation.current.scrollTop = conversation.current.scrollHeight;
+      const element = conversation.current;
+      if (!element) return;
+      if (followConversation.current) {
+        element.scrollTop = element.scrollHeight;
+        setShowScrollToBottom(false);
+        return;
+      }
+      setShowScrollToBottom(element.scrollHeight - element.scrollTop - element.clientHeight > 200);
     });
     observer.observe(content);
     return () => observer.disconnect();
@@ -397,8 +624,9 @@ export function AgentPanel({
     };
   }, [sessionMenuOpen]);
   const send = () => {
-    if (isLoading || isUploading || !generation.ready) return;
+    if (isLoading || isUploading) return;
     followConversation.current = true;
+    setShowScrollToBottom(false);
     setTextReferences([]);
     onSend();
   };
@@ -416,7 +644,7 @@ export function AgentPanel({
           className={`pointer-events-none absolute ${dockedBottom ? `${styles.bottom} z-30` : 'inset-y-[var(--canvas-edge-gap)] right-[var(--canvas-edge-gap)] z-20 w-[var(--canvas-agent-width)]'}`} aria-label="AI助手">
           {isOpen ? <AgentPanelResizeHandle key={String(dockedBottom)} bottom={dockedBottom} panelId={panelId} /> : null}
           <div ref={panel} className={`flex h-full min-h-0 flex-col rounded-[22px] border border-white/[.14] bg-panel/85 backdrop-blur-2xl ${isOpen ? 'pointer-events-auto' : ''}`}>
-            <header className="flex h-[58px] shrink-0 items-center justify-between gap-3 border-b border-white/[.06] px-3">
+            <header className="flex h-[48px] shrink-0 items-center justify-between gap-3 border-b border-white/[.06] px-3">
               <div ref={sessionSelector} className="relative min-w-0 flex-1">
                 <button ref={sessionTrigger} type="button" aria-expanded={sessionMenuOpen} aria-controls={sessionMenuId} aria-haspopup="true"
                   onClick={() => setSessionMenuOpen((open) => !open)}
@@ -424,7 +652,7 @@ export function AgentPanel({
                   <span className="min-w-0 flex-1 truncate" title={activeTitle}>{activeTitle}</span>
                   <ChevronDown size={17} className={`shrink-0 text-secondary transition-transform ${sessionMenuOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
                 </button>
-                {sessionMenuOpen ? <div id={sessionMenuId} role="group" aria-label="Agent 会话" className="absolute left-0 top-[calc(100%+6px)] z-50 max-h-[min(45vh,320px)] w-full min-w-[220px] overflow-y-auto rounded-[12px] bg-[#242424] p-1.5 shadow-[0_16px_40px_rgba(0,0,0,.48)] [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]">
+                {sessionMenuOpen ? <div id={sessionMenuId} role="group" aria-label="Agent 会话" className="canvas-hover-scrollbar absolute left-0 top-[calc(100%+6px)] z-50 max-h-[min(45vh,320px)] w-full min-w-[220px] overflow-y-auto rounded-[12px] bg-[#242424] p-1.5 shadow-[0_16px_40px_rgba(0,0,0,.48)]">
                   {sessions.map((session) => {
                     const selected = session.id === activeSessionId;
                     const title = getSessionTitle(session);
@@ -456,8 +684,15 @@ export function AgentPanel({
                 requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }));
               }} aria-label="收起 AI助手" title="收起 AI助手"><Minus size={17} aria-hidden="true" /></button>
             </header>
-            <div ref={conversation} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 pb-3 pt-1 [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]"
-              onScroll={() => { const el = conversation.current; if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 64) followConversation.current = true; }}
+            <div className="relative min-h-0 flex-1">
+              <div ref={conversation} className="canvas-hover-scrollbar absolute inset-0 overflow-x-hidden overflow-y-auto px-3 pb-3 pt-1"
+              onScroll={() => {
+                const element = conversation.current;
+                if (!element) return;
+                const distanceFromBottom = element.scrollHeight - element.scrollTop - element.clientHeight;
+                if (distanceFromBottom < 64) followConversation.current = true;
+                setShowScrollToBottom(distanceFromBottom > 200);
+              }}
               onWheel={(event) => { if (event.deltaY < 0) followConversation.current = false; }}
               onPointerDown={() => { followConversation.current = false; }}
               onTouchStart={() => { followConversation.current = false; }}
@@ -475,16 +710,18 @@ export function AgentPanel({
               <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-[10px]">
                 {visibleMessages.map((message, index) => {
                   const workflow = message.workflow;
-                  const imageTasks = message.workflows?.length ? message.workflows : workflow && workflow.kind !== 'video' ? [workflow] : undefined;
+                  const imageTasks = message.workflows?.length
+                    ? message.workflows.filter((task) => task.kind === 'image' || task.kind === undefined)
+                    : workflow && (workflow.kind === 'image' || workflow.kind === undefined) ? [workflow] : undefined;
                   const videoTask = workflow?.kind === 'video' ? workflow : undefined;
+                  const canvasToolTask = workflow && (workflow.kind === 'storyboard' || workflow.kind === 'motion-capture') ? workflow : undefined;
                   const messageText = getVisibleMessageText(message);
                   const materialTags = message.role === 'user' ? getMessageMaterialTags(message, imageCandidates) : [];
                   const videoNode = videoTask ? nodesById.get(videoTask.videoNodeId) : undefined;
                   const motionNode = videoTask?.motionNodeId ? nodesById.get(videoTask.motionNodeId) : undefined;
-                  const resultTasks = imageTasks ?? (videoTask ? [videoTask] : undefined);
                   const videoStatus = videoTask ? getAgentTaskStatus(videoTask, nodes, edges) : undefined;
                   const showLoading = isLoading && index === visibleMessages.length - 1 && message.role === 'assistant'
-                    && !imageTasks && !videoTask && !message.imageSetProposal && !message.productProfile;
+                    && !imageTasks?.length && !videoTask && !canvasToolTask && !message.imageSetProposal && !message.productProfile;
                   return (
                   <div className={`flex w-full min-w-0 flex-col gap-2 ${message.role === 'user' ? 'mt-[18px] mb-[34px] items-end' : 'items-stretch'}`} key={message.id ?? `${message.role}-${index}`}>
                     {showLoading ? <div role="status" className="flex min-h-8 items-center gap-2 text-[14px] text-secondary"><LoaderCircle size={15} className="motion-safe:animate-spin" aria-hidden="true" />{getLoadingLabel(message)}</div> : null}
@@ -493,7 +730,7 @@ export function AgentPanel({
                       <div className="whitespace-pre-wrap break-words"><PromptReferenceText value={messageText} candidates={imageCandidates} largeText /></div>
                     </div> : null}
                     {message.imageSetProposal ? <ImageSetProposalCard proposal={message.imageSetProposal} /> : null}
-                    {imageTasks ? <ImageWorkflowGroup tasks={imageTasks} nodes={nodes} nodesById={nodesById} edges={edges} onFocusNode={onFocusNode} />
+                    {imageTasks?.length ? <ImageWorkflowGroup tasks={imageTasks} nodes={nodes} nodesById={nodesById} edges={edges} onFocusNode={onFocusNode} />
                       : videoTask ? <div role="status" className="flex min-h-8 items-center gap-2 text-[14px] text-secondary">
                         {videoStatus === 'generating' || motionNode?.data.motionCaptureStatus === 'processing'
                           ? <LoaderCircle size={15} className="motion-safe:animate-spin" aria-hidden="true" />
@@ -502,8 +739,8 @@ export function AgentPanel({
                         <span>{videoStatus === 'generating' ? '正在生成视频'
                           : videoStatus === 'succeeded' ? '视频已生成'
                             : videoNode?.data.videoError || videoTask.error || '视频生成未完成'}</span>
-                      </div> : null}
-                    {videoTask && resultTasks ? <AgentGenerationResult message={message} tasks={resultTasks} nodes={nodesById} onFocus={onFocusNode} /> : null}
+                      </div> : canvasToolTask ? <CanvasToolTaskStatus task={canvasToolTask} nodes={nodes} edges={edges} candidates={imageCandidates} onFocusNode={onFocusNode} /> : null}
+                    {videoTask ? <AgentGenerationResult message={message} tasks={[videoTask]} nodes={nodesById} onFocus={onFocusNode} /> : null}
                   </div>
                   );
                 })}
@@ -519,22 +756,35 @@ export function AgentPanel({
                 ))}
               </div> : null}
               </div>
+              </div>
+              {showScrollToBottom ? <button type="button" onClick={() => {
+                const element = conversation.current;
+                if (!element) return;
+                followConversation.current = true;
+                element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' });
+              }} aria-label="回到底部" title="回到底部"
+                className="absolute bottom-3 left-1/2 z-10 grid size-11 -translate-x-1/2 place-items-center rounded-full border border-white/[.14] bg-[#242424] text-[#d0d0d0] shadow-[0_8px_24px_rgba(0,0,0,.45)] transition-colors hover:bg-[#323232] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
+                <ChevronDown size={20} aria-hidden="true" />
+              </button> : null}
             </div>
             <form className="shrink-0 p-2.5" onSubmit={(event) => { event.preventDefault(); send(); }}>
               <input ref={materialInput} type="file" accept={agentMaterialAccept} multiple hidden aria-label="选择 Agent 素材" onChange={(event) => {
                 const files = Array.from(event.target.files ?? []);
                 event.target.value = '';
-                if (files.length) onUpload(files);
+                if (files.length) {
+                  uploadSession.current = activeSessionId;
+                  onUpload(files);
+                }
               }} />
-              {attachments.length || textReferences.length ? <div className="mb-3 max-h-[min(9rem,22dvh)] overflow-y-auto overscroll-contain p-0.5 [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]"><AgentMaterialList attachments={attachments} textReferences={textReferences} onRemove={onRemoveAttachment} disabled={isLoading || isUploading} /></div> : null}
-              <PromptReferenceEditor value={prompt} candidates={imageCandidates} textNodes={textNodes}
+              {textReferences.length ? <div className="canvas-hover-scrollbar mb-3 max-h-[min(9rem,22dvh)] overflow-y-auto overscroll-contain p-0.5"><AgentTextReferences textReferences={textReferences} /></div> : null}
+              <PromptReferenceEditor key={activeSessionId} ref={promptEditor} value={prompt} candidates={imageCandidates} textNodes={textNodes}
                 onTextNodeReference={(node) => setTextReferences((current) => current.some(({ nodeId }) => nodeId === node.nodeId) ? current : [...current, node])}
-                onChange={onPromptChange} menuPlacement="top" largeText
+                onChange={changePrompt} menuPlacement="top" largeText movableReferences
                 ariaLabel="发送给 AI助手" placeholder="描述创作需求，输入 @ 引用素材…" emptyHint="当前画布没有匹配的可用素材"
                 onSubmit={send}
                 footer={
                   <div className="flex items-center justify-between px-1.5 pb-1.5">
-                    <button type="button" className="group grid size-11 shrink-0 place-items-center rounded-full text-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white disabled:cursor-wait disabled:opacity-50" onClick={() => materialInput.current?.click()} disabled={isLoading || isUploading} aria-label={isUploading ? '上传中…' : '上传素材'} title={isUploading ? '上传中…' : '上传素材'}>
+                    <button type="button" className="group grid size-11 shrink-0 place-items-center rounded-full text-secondary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white disabled:cursor-wait disabled:opacity-50" onMouseDown={(event) => event.preventDefault()} onClick={() => materialInput.current?.click()} disabled={isLoading || isUploading} aria-label={isUploading ? '上传中…' : '上传素材'} title={isUploading ? '上传中…' : '上传素材'}>
                       <span className="grid size-8 place-items-center cursor-pointer rounded-full transition-colors group-hover:bg-white/[.1] group-hover:text-white">
                         {isUploading ? <LoaderCircle size={17} className="animate-spin" aria-hidden="true" /> : <Upload size={17} aria-hidden="true" />}
                       </span>
@@ -547,7 +797,7 @@ export function AgentPanel({
                           <span className="sr-only">当前对话模型：</span>{chatModel}
                         </span>
                       ) : null}
-                      <button type={isLoading ? 'button' : 'submit'} onClick={isLoading ? onStop : undefined} className="group grid size-11 shrink-0 cursor-pointer place-items-center rounded-full focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-40" disabled={!isLoading && (isUploading || !generation.ready || (!prompt.trim() && !attachments.length))} aria-label={isLoading ? '停止执行' : '发送'} title={isLoading ? '停止执行' : '发送'}>
+                      <button type={isLoading ? 'button' : 'submit'} onClick={isLoading ? onStop : undefined} className="group grid size-11 shrink-0 cursor-pointer place-items-center rounded-full focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-40" disabled={!isLoading && (isUploading || (!prompt.trim() && !attachments.length))} aria-label={isLoading ? '停止执行' : '发送'} title={isLoading ? '停止执行' : '发送'}>
                         <span className="grid size-8 place-items-center rounded-full bg-[#eceeef] text-[#171819] transition-colors group-hover:bg-white">
                           {isLoading ? <Square size={13} strokeWidth={0} fill="currentColor" aria-hidden="true" /> : <Send size={15} aria-hidden="true" />}
                         </span>

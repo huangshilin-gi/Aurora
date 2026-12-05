@@ -3,8 +3,6 @@ import type { AgentAttachment } from '@/lib/workflow-types';
 export const maxAgentAttachments = 8;
 export const agentMaterialAccept = 'image/jpeg,image/png,image/webp,image/gif,image/avif,video/mp4,video/webm,video/quicktime,video/x-m4v,video/ogg,audio/mpeg,audio/wav,audio/ogg,audio/mp4,audio/aac,audio/flac,audio/opus,.jpg,.jpeg,.png,.webp,.gif,.avif,.mp4,.webm,.mov,.m4v,.ogv,.mp3,.wav,.ogg,.oga,.m4a,.aac,.flac,.opus';
 
-export const agentMaterialLabels = { image: '图片', video: '视频', audio: '音频' };
-
 export async function uploadAgentMaterials(files: File[], existingCount: number, signal: AbortSignal): Promise<AgentAttachment[]> {
   if (!files.length) return [];
   if (files.length + existingCount > maxAgentAttachments) throw new Error(`每条消息最多添加 ${maxAgentAttachments} 个素材，请减少文件后重试。`);

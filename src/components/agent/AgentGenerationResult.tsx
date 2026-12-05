@@ -20,7 +20,10 @@ export function getAgentTaskOutputs(task: AgentWorkflowTask, node: WorkflowNode 
   if (!node || !media) return [];
   const { generatedImages, group, generatedAt } = node.data;
   const first = { nodeId: node.id, title: task.plan.title, media };
-  if (task.kind === 'video') return [first];
+  if (task.kind === 'storyboard') {
+    return (node.data.storyboardFrames ?? []).map((frame) => ({ nodeId: node.id, title: frame.referenceName, media: frame.media }));
+  }
+  if (task.kind === 'motion-capture' || task.kind === 'video') return [first];
   if (generatedImages?.length) return generatedImages.map((image) => ({ ...first, media: image }));
   if ((task.plan.count ?? 1) <= 1 || !group || generatedAt === undefined) return [first];
 
@@ -45,13 +48,15 @@ export function AgentGenerationResult({ message, tasks, nodes, onFocus }: {
     const status = task.result || task.status === 'cancelled' ? task.status : resumedStatus ?? task.status;
     const outputs = status === 'succeeded' ? getAgentTaskOutputs(task, node, nodes) : [];
     const outputPoints = outputs.length
-      ? task.kind === 'video' ? getVideoPointsCost(task.plan.model) : getImagePointsCost(task.plan.model, outputs.length)
+      ? task.kind === 'video' ? getVideoPointsCost(task.plan.model)
+        : task.kind === 'image' || task.kind === undefined ? getImagePointsCost(task.plan.model, outputs.length) : undefined
       : undefined;
     const points = task.result?.pointsSpent
       ?? (task.kind === 'video' && (status === 'succeeded' || status === 'cancelled') ? data?.videoPointsSpent : undefined)
       ?? outputPoints;
     return { task, outputs, points, status };
   });
+  const localCanvasToolsOnly = rows.length > 0 && rows.every(({ task }) => task.kind === 'storyboard' || task.kind === 'motion-capture');
   if (rows.some(({ status }) => status === 'ready' || status === 'generating')) return null;
   if (!rows.some(({ status, points }) => status === 'succeeded' || status === 'failed' || (status === 'cancelled' && points !== undefined))) return null;
   const outputs = rows.flatMap((row) => row.outputs);
@@ -59,7 +64,7 @@ export function AgentGenerationResult({ message, tasks, nodes, onFocus }: {
   const videoCount = outputs.filter(({ media }) => media.kind === 'video').length;
   const failed = rows.filter(({ status }) => status === 'failed').length;
   const stopped = rows.some(({ status }) => status === 'cancelled');
-  const missingImages = rows.reduce((count, { task, outputs: generated }) => task.kind === 'video' ? count
+  const missingImages = rows.reduce((count, { task, outputs: generated }) => task.kind !== 'image' && task.kind !== undefined ? count
     : count + Math.max(0, (task.plan.count ?? 1) - generated.length), 0);
   const pointsSpent = rows.some(({ points, status }) => points === undefined && status === 'succeeded')
     ? undefined : rows.reduce((total, { points }) => total + (points ?? 0), 0);
@@ -67,6 +72,9 @@ export function AgentGenerationResult({ message, tasks, nodes, onFocus }: {
   const resultText = message.resultSummary?.text ?? (mediaCounts
     ? `${tasks[0]?.revision ? '已更新' : '已生成'} ${mediaCounts}。${missingImages ? `另有 ${missingImages} 张图片未生成。` : failed ? `另有 ${failed} 个工单未完成。` : ''}`
     : '本次生成没有产出。');
+  const pointsLabel = localCanvasToolsOnly ? '本地处理 · 无积分消耗'
+    : pointsSpent === undefined ? '本次消耗积分暂无记录'
+      : `${stopped ? '本次已记录消耗' : '本次消耗'} ${pointsSpent} 积分`;
   const resultTable = message.resultSummary?.table ?? (message.workflows?.length ? {
     headers: ['序号', '素材', '结果'],
     rows: rows.map(({ task, outputs, status }, index) => [String(index + 1), task.plan.title,
@@ -103,9 +111,7 @@ export function AgentGenerationResult({ message, tasks, nodes, onFocus }: {
           </button>
         </li>
       ))}</ul> : null}
-      <p className="text-[13px] tabular-nums text-secondary">
-        {pointsSpent === undefined ? '本次消耗积分暂无记录' : `${stopped ? '本次已记录消耗' : '本次消耗'} ${pointsSpent} 积分`}
-      </p>
+      <p className="text-[13px] tabular-nums text-secondary">{pointsLabel}</p>
     </section>
   );
 }

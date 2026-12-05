@@ -57,12 +57,12 @@ function AccountPoints({ account, onSignOut, rechargeButtonClassName }: {
       <div className={styles.accountArea}>
         <button type="button" className={styles.points} title="积分充值" aria-label={`积分充值，当前积分 ${points ?? '暂不可用'}`}
           onClick={(event) => setRechargeTrigger(captureDialogTrigger(event.currentTarget))}>
-          <Iconfont name="icon-jifen" size={15} />
+          <Iconfont name="icon-jifen" size={13} />
           <span>{points ?? '—'}</span>
         </button>
         <details>
           <summary className={styles.avatar} aria-label="账号菜单">
-            <UserRound size={17} aria-hidden="true" />
+            <UserRound size={15} aria-hidden="true" />
             <span className={styles.onlineDot} />
           </summary>
           <div className={styles.accountMenu}>

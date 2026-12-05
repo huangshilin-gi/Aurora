@@ -6,14 +6,58 @@
   --color-surface: #171717;
   --color-panel: #1b1b1b;
   --color-ink: #f1f2f3;
+  --color-caret: #a855f7;
   --color-muted: #919497;
   --color-secondary: #b8bbbe;
+  --color-canvas-border: #272728;
   --color-line: rgb(255 255 255 / 10%);
   --color-line-strong: rgb(255 255 255 / 19%);
   --color-danger: #ff9b9b;
   --color-danger-fill: #b52b36;
   --font-sans: 'Manrope', system-ui, sans-serif;
   --font-mono: 'DM Mono', monospace;
+}
+
+@layer base {
+  :where(input, textarea, [contenteditable='true'], [contenteditable='plaintext-only']) {
+    caret-color: var(--color-caret);
+  }
+}
+
+main[data-canvas-border-unified] :where([class*="border-white"]:not([class*="border-dashed"]), [class*="border-line"]) {
+  border-color: var(--color-canvas-border) !important;
+}
+
+.canvas-hover-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  scrollbar-color: transparent transparent;
+}
+
+.canvas-hover-scrollbar:hover {
+  scrollbar-color: #323232 transparent;
+}
+
+.canvas-hover-scrollbar::-webkit-scrollbar {
+  width: 2px;
+  height: 2px;
+}
+
+.canvas-hover-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.canvas-hover-scrollbar::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: transparent;
+}
+
+.canvas-hover-scrollbar:hover::-webkit-scrollbar-thumb {
+  background: #323232;
+}
+
+.canvas-hover-scrollbar:hover::-webkit-scrollbar-thumb:hover {
+  background: #323232;
 }
 
 .iconfont {
@@ -34,7 +78,7 @@ symbol:is(#icon-chuangzuo, #icon-xiaoditu) path {
   fill: currentColor;
 }
 
-symbol#icon-dingwei path {
+symbol:is(#icon-dingwei, #icon-tupiancaijian) path {
   fill: currentColor;
 }
 
@@ -50,7 +94,7 @@ symbol#icon-dingwei path {
   transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), border-color 140ms ease-out, box-shadow 200ms ease-out;
 }
 .workflow-node-surface[data-active-side] > .workflow-node-visual {
-  border-color: rgb(255 255 255 / 85%);
+  border-color: var(--color-canvas-border, #272728);
   box-shadow: 0 12px 30px rgb(0 0 0 / 35%);
 }
 .workflow-node-surface[data-active-side="left"] > .workflow-node-visual {

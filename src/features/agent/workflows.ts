@@ -1,4 +1,4 @@
-import type { AgentImageSetProposal, AgentImagePlan, AgentVideoPlan, AgentWorkflowTask, NodeReferenceAsset, WorkflowEdge, WorkflowEdgeImageReference, WorkflowNode } from '@/lib/workflow-types';
+import type { AgentImageSetProposal, AgentImagePlan, AgentMotionCapturePlan, AgentStoryboardPlan, AgentVideoPlan, AgentWorkflowTask, NodeReferenceAsset, WorkflowEdge, WorkflowEdgeImageReference, WorkflowNode } from '@/lib/workflow-types';
 import { createNodeData } from '@/components/canvas/node-palette';
 import { getWorkflowBounds } from '@/lib/workflow-operations';
 import { getImageReferences, imageWorkflowSignature } from '@/features/image-generation/workflow';
@@ -7,8 +7,41 @@ import { createUniqueReferenceName } from '@/features/image-generation/reference
 import { videoWorkflowSignature } from '@/features/video-generation/workflow';
 import { getWorkflowImageSource } from '@/lib/workflow-reference-assets';
 
-export const getAgentOutputNodeId = (task: AgentWorkflowTask) => task.kind === 'video' ? task.videoNodeId : task.imageNodeId;
-export const getAgentTaskNodeIds = (task: AgentWorkflowTask) => [getAgentOutputNodeId(task), ...task.materialNodeIds, ...(task.kind === 'video' && task.motionNodeId ? [task.motionNodeId] : [])];
+export const getAgentOutputNodeId = (task: AgentWorkflowTask) => task.kind === 'video' ? task.videoNodeId
+  : task.kind === 'storyboard' ? task.storyboardNodeId
+    : task.kind === 'motion-capture' ? task.motionNodeId
+      : task.imageNodeId;
+export const getAgentTaskNodeIds = (task: AgentWorkflowTask) => [getAgentOutputNodeId(task), ...task.materialNodeIds,
+  ...(task.kind === 'video' && task.motionNodeId ? [task.motionNodeId] : [])];
+
+export function storyboardWorkflowSignature(id: string, nodes: WorkflowNode[], edges: WorkflowEdge[]) {
+  const node = nodes.find((item) => item.id === id && item.data.kind === 'storyboard');
+  if (!node) return '';
+  const sourceNode = node.data.storyboardSourceNodeId ? nodes.find((item) => item.id === node.data.storyboardSourceNodeId) : undefined;
+  const media = node.data.storyboardSourceIsDirect ? node.data.media : sourceNode?.data.media;
+  return JSON.stringify({
+    rows: node.data.storyboardRows,
+    columns: node.data.storyboardColumns,
+    sourceNodeId: node.data.storyboardSourceNodeId,
+    sourceIsDirect: node.data.storyboardSourceIsDirect,
+    source: media ? imageAssetKey(media) : undefined,
+    connected: sourceNode ? edges.some((edge) => edge.source === sourceNode.id && edge.target === id) : false,
+  });
+}
+
+export function motionCaptureWorkflowSignature(id: string, nodes: WorkflowNode[], edges: WorkflowEdge[]) {
+  const node = nodes.find((item) => item.id === id && item.data.kind === 'motion');
+  if (!node) return '';
+  const sourceNode = node.data.motionCaptureSourceNodeId ? nodes.find((item) => item.id === node.data.motionCaptureSourceNodeId) : undefined;
+  const media = node.data.motionCaptureSourceIsDirect ? node.data.motionCaptureInputMedia : sourceNode?.data.media;
+  return JSON.stringify({
+    config: node.data.motionCaptureConfig,
+    sourceNodeId: node.data.motionCaptureSourceNodeId,
+    sourceIsDirect: node.data.motionCaptureSourceIsDirect,
+    source: media ? imageAssetKey(media) : undefined,
+    connected: sourceNode ? edges.some((edge) => edge.source === sourceNode.id && edge.target === id) : false,
+  });
+}
 
 function buildAgentImageReferences(plan: AgentImagePlan, targetId: string, images: AgentImageAsset[], nodes: WorkflowNode[], edges: WorkflowEdge[], target?: WorkflowNode) {
   const canvasNodes = new Map(nodes.map((node) => [node.id, node]));
@@ -97,6 +130,20 @@ export function getAgentTaskStatus(task: AgentWorkflowTask, nodes: WorkflowNode[
   if (task.result || task.status === 'cancelled' || (task.revision && task.status === 'failed')) return task.status;
   const node = nodes.find((item) => item.id === getAgentOutputNodeId(task));
   if (!node) return 'stale';
+  if (task.kind === 'storyboard') {
+    if (node.data.storyboardStatus === 'processing') return 'generating';
+    if (node.data.storyboardStatus === 'succeeded' && node.data.storyboardFrames?.length) return 'succeeded';
+    if (node.data.storyboardStatus === 'failed') return 'failed';
+    if (task.status === 'ready' && storyboardWorkflowSignature(task.storyboardNodeId, nodes, edges) !== task.signature) return 'stale';
+    return task.status === 'generating' ? 'failed' : task.status;
+  }
+  if (task.kind === 'motion-capture') {
+    if (node.data.motionCaptureStatus === 'processing') return 'generating';
+    if (node.data.motionCaptureStatus === 'succeeded' && node.data.media?.kind === 'video') return 'succeeded';
+    if (node.data.motionCaptureStatus === 'failed') return 'failed';
+    if (task.status === 'ready' && motionCaptureWorkflowSignature(task.motionNodeId, nodes, edges) !== task.signature) return 'stale';
+    return task.status === 'generating' ? 'failed' : task.status;
+  }
   if (task.kind === 'video') {
     if (node.data.videoGenerationStatus === 'generating' || (task.motionNodeId && nodes.some((item) => item.id === task.motionNodeId && item.data.motionCaptureStatus === 'processing'))) return 'generating';
     if (node.data.videoGenerationStatus === 'succeeded' && node.data.media) return 'succeeded';
@@ -112,6 +159,71 @@ export function getAgentTaskStatus(task: AgentWorkflowTask, nodes: WorkflowNode[
   // Reloading never resumes or retries a paid request.
   if (task.status === 'generating') return 'failed';
   return task.status;
+}
+
+function nextAgentNodePosition(nodes: WorkflowNode[]) {
+  const bounds = getWorkflowBounds(nodes);
+  return { x: nodes.length ? bounds.x + bounds.width + 160 : 160, y: nodes.length ? bounds.y : 120 };
+}
+
+function getUsedReferenceNames(nodes: WorkflowNode[]) {
+  return nodes.flatMap((node) => [node.data.referenceName ?? '',
+    ...(node.data.referenceAssets ?? []).map((asset) => asset.referenceName),
+    ...(node.data.storyboardFrames ?? []).map((frame) => frame.referenceName)]).filter(Boolean);
+}
+
+export function buildAgentStoryboardWorkflow(plan: AgentStoryboardPlan, assets: AgentImageAsset[], nodes: WorkflowNode[], edges: WorkflowEdge[], version: number) {
+  const asset = assets.find((item) => item.mediaKind === 'image' && item.canReference
+    && item.referenceName.toLocaleLowerCase() === plan.sourceImageName.toLocaleLowerCase());
+  if (!asset) throw new Error(`@${plan.sourceImageName} 已失效，请重新选择图片。`);
+  const sourceNode = asset.canvasNodeId ? nodes.find((node) => node.id === asset.canvasNodeId
+    && node.data.media?.kind === 'image' && imageAssetKey(node.data.media) === imageAssetKey(asset.media)) : undefined;
+  const node: WorkflowNode = {
+    id: `storyboard-${crypto.randomUUID()}`,
+    type: 'storyboard',
+    position: nextAgentNodePosition(nodes),
+    data: {
+      ...createNodeData('storyboard'),
+      title: plan.title,
+      media: { ...asset.media },
+      storyboardSourceNodeId: sourceNode?.id,
+      storyboardSourceIsDirect: !sourceNode,
+      storyboardRows: plan.rows,
+      storyboardColumns: plan.columns,
+    },
+  };
+  const connections: WorkflowEdge[] = sourceNode ? [{ id: `edge-${crypto.randomUUID()}`, type: 'workflow', source: sourceNode.id, target: node.id }] : [];
+  const nextNodes = [...nodes, node];
+  const nextEdges = [...edges, ...connections];
+  const task: AgentWorkflowTask = { id: crypto.randomUUID(), kind: 'storyboard', version, plan, storyboardNodeId: node.id,
+    materialNodeIds: [], status: 'ready', signature: storyboardWorkflowSignature(node.id, nextNodes, nextEdges) };
+  return { nodes: [node], edges: connections, task };
+}
+
+export function buildAgentMotionCaptureWorkflow(plan: AgentMotionCapturePlan, assets: AgentImageAsset[], nodes: WorkflowNode[], edges: WorkflowEdge[], version: number) {
+  const asset = assets.find((item) => item.mediaKind === 'video' && item.canReference
+    && item.referenceName.toLocaleLowerCase() === plan.sourceVideoName.toLocaleLowerCase());
+  if (!asset) throw new Error(`@${plan.sourceVideoName} 已失效，请重新选择视频。`);
+  if (asset.durationSeconds && asset.durationSeconds > 60) throw new Error('深度捕捉仅支持不超过 60 秒的视频。');
+  const sourceNode = asset.canvasNodeId ? nodes.find((node) => node.id === asset.canvasNodeId
+    && node.data.media?.kind === 'video' && imageAssetKey(node.data.media) === imageAssetKey(asset.media)) : undefined;
+  const position = nextAgentNodePosition(nodes);
+  const node: WorkflowNode = {
+    id: `motion-${crypto.randomUUID()}`,
+    type: 'motion',
+    position: { ...position, x: position.x + 500 },
+    data: {
+      ...createNodeData('motion'),
+      title: plan.title,
+      ...(sourceNode ? { motionCaptureSourceNodeId: sourceNode.id, motionCaptureSourceIsDirect: false }
+        : { motionCaptureInputMedia: { ...asset.media }, motionCaptureSourceIsDirect: true }),
+      motionCaptureConfig: { quality: plan.quality, contrast: plan.contrast, invert: plan.invert },
+    },
+  };
+  const connections: WorkflowEdge[] = sourceNode ? [{ id: `edge-${crypto.randomUUID()}`, type: 'workflow', source: sourceNode.id, target: node.id }] : [];
+  const task: AgentWorkflowTask = { id: crypto.randomUUID(), kind: 'motion-capture', version, plan, motionNodeId: node.id,
+    materialNodeIds: [], status: 'ready', signature: motionCaptureWorkflowSignature(node.id, [...nodes, node], [...edges, ...connections]) };
+  return { nodes: [node], edges: connections, task };
 }
 
 export function buildAgentVideoWorkflow(plan: AgentVideoPlan, assets: AgentImageAsset[], nodes: WorkflowNode[], edges: WorkflowEdge[], version: number, provider = 'xcmapi') {

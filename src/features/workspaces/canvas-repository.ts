@@ -1,4 +1,5 @@
 import type { AgentMessage, AgentWorkflowTask, WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
+import { replaceMotionCaptureSourceAlias } from '../agent/motion-capture-label';
 import { getAuthenticatedAccount } from '../auth/auth-store';
 import { createCanvasDocument, defaultCanvasTitle, type CanvasDocument, type CanvasSummary } from './types';
 import { abortable } from './abortable';
@@ -184,14 +185,15 @@ export class CanvasMediaSession {
 async function mapNodeMedia(nodes: WorkflowNode[], transform: (media: WorkflowMediaAsset) => Promise<WorkflowMediaAsset>): Promise<WorkflowNode[]> {
   return Promise.all(nodes.map(async (node) => {
     const { selected: _selected, dragging: _dragging, resizing: _resizing, measured: _measured, ...storedNode } = node;
-    const [media, attachments, storyboardFrames, generatedImages, referenceAssets] = await Promise.all([
+    const [media, motionCaptureInputMedia, attachments, storyboardFrames, generatedImages, referenceAssets] = await Promise.all([
       node.data.media ? transform(node.data.media) : undefined,
+      node.data.motionCaptureInputMedia ? transform(node.data.motionCaptureInputMedia) : undefined,
       node.data.attachments ? Promise.all(node.data.attachments.map(transform)) : undefined,
       node.data.storyboardFrames ? Promise.all(node.data.storyboardFrames.map(async (frame) => ({ ...frame, media: await transform(frame.media) }))) : undefined,
       node.data.generatedImages ? Promise.all(node.data.generatedImages.map(transform)) : undefined,
       node.data.referenceAssets ? Promise.all(node.data.referenceAssets.map(async (asset) => ({ ...asset, media: await transform(asset.media) }))) : undefined,
     ]);
-    return { ...storedNode, data: { ...node.data, configOpen: false, media, attachments, storyboardFrames, generatedImages, referenceAssets } };
+    return { ...storedNode, data: { ...node.data, configOpen: false, media, motionCaptureInputMedia, attachments, storyboardFrames, generatedImages, referenceAssets } };
   }));
 }
 
@@ -275,6 +277,7 @@ function copyNode(node: WorkflowNode): WorkflowNode {
     data: {
       ...node.data,
       media: node.data.media ? copyMedia(node.data.media) : undefined,
+      motionCaptureInputMedia: node.data.motionCaptureInputMedia ? copyMedia(node.data.motionCaptureInputMedia) : undefined,
       attachments: node.data.attachments?.map(copyMedia),
       generatedImages: node.data.generatedImages?.map(copyMedia),
       referenceAssets: node.data.referenceAssets?.map((asset) => ({ ...asset, media: copyMedia(asset.media) })),
@@ -334,22 +337,44 @@ export async function deleteCanvas(id: string, signal = AbortSignal.timeout(15_0
 
 function normalizeLoadedCanvas(canvas: CanvasDocument, mediaSession: CanvasMediaSession): Promise<CanvasDocument> {
   const transform = (media: WorkflowMediaAsset) => mediaSession.restoreMedia(media);
+  const nodesById = new Map(canvas.nodes.map((node) => [node.id, node]));
+  const motionTitles = new Map<string, string>();
   const normalizeMessage = (message: AgentMessage): AgentMessage => {
     const interrupted = message.executionSteps?.some((step) => step.status === 'running');
-    const stopInterruptedWorkflow = (task: AgentWorkflowTask): AgentWorkflowTask =>
-      task.status === 'generating' || (interrupted && task.status === 'ready')
+    let { text, resultSummary } = message;
+    const normalizeWorkflow = (task: AgentWorkflowTask): AgentWorkflowTask => {
+      if (task.kind === 'motion-capture') {
+        const { plan } = task;
+        const node = nodesById.get(task.motionNodeId);
+        const source = node?.data.motionCaptureSourceIsDirect ? node.data.motionCaptureInputMedia
+          : nodesById.get(node?.data.motionCaptureSourceNodeId ?? '')?.data.media;
+        const fileName = source?.kind === 'video' ? source.name.trim() : '';
+        if (fileName) {
+          const display = (value: string) => replaceMotionCaptureSourceAlias(value, plan.sourceVideoName, fileName);
+          const title = display(plan.title).slice(0, 100);
+          if (node?.data.title === plan.title && title !== plan.title) motionTitles.set(node.id, title);
+          text = display(text);
+          if (resultSummary) resultSummary = { ...resultSummary, text: display(resultSummary.text) };
+          task = { ...task, plan: { ...plan, title, summary: display(plan.summary) } };
+        }
+      }
+      return task.status === 'generating' || (interrupted && task.status === 'ready')
         ? { ...task, status: 'failed', error: '上次流程已中断。已提交的视频任务会继续查询；未提交的步骤请在画布中手动处理。' }
         : task;
+    };
+    const workflow = message.workflow && normalizeWorkflow(message.workflow);
+    const workflows = message.workflows?.map(normalizeWorkflow);
     return {
-      ...message,
-      ...(message.workflow ? { workflow: stopInterruptedWorkflow(message.workflow) } : {}),
-      ...(message.workflows ? { workflows: message.workflows.map(stopInterruptedWorkflow) } : {}),
+      ...message, text,
+      ...(resultSummary ? { resultSummary } : {}),
+      ...(workflow ? { workflow } : {}),
+      ...(workflows ? { workflows } : {}),
       ...(interrupted ? {
         executionSteps: message.executionSteps?.map((step) => step.status === 'running' ? { ...step, status: 'failed' } : step),
       } : {}),
       ...(message.skillCallout?.status === 'running' ? {
         skillCallout: { ...message.skillCallout, status: 'failed', stage: undefined },
-        text: message.text || '上次对话已中断，请重新发送需求。',
+        text: text || '上次对话已中断，请重新发送需求。',
       } : {}),
     };
   };
@@ -363,6 +388,7 @@ function normalizeLoadedCanvas(canvas: CanvasDocument, mediaSession: CanvasMedia
     agentSessions: canvas.agentSessions?.map((session) => ({ ...session, messages: session.messages.map(normalizeMessage) })),
     nodes: nodes.map((node) => ({ ...node, data: {
       ...node.data,
+      ...(motionTitles.has(node.id) ? { title: motionTitles.get(node.id)! } : {}),
       ...(node.data.kind === 'draw' && node.data.title === '绘制' ? { title: '图层编辑' } : {}),
       ...(node.data.motionCaptureStatus === 'processing' ? {
         motionCaptureStatus: 'failed' as const,

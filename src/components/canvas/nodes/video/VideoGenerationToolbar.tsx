@@ -10,7 +10,7 @@ import { shallow } from 'zustand/shallow';
 import { defaultVideoNodeConfig } from '@/components/canvas/node-palette';
 import { captureDialogTrigger, type DialogTrigger } from '@/components/ElasticDialog';
 import { GenerationPanelDialog } from '@/components/canvas/nodes/shared/GenerationPanelDialog';
-import { PromptReferenceEditor, type PromptReferenceCandidate } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
+import { PromptReferenceEditor, type PromptReferenceCandidate, type PromptReferenceEditorHandle } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
 import { GenerationControls } from '@/components/canvas/nodes/shared/GenerationControls';
 import styles from '@/components/canvas/nodes/shared/GenerationControls.module.css';
 import { ReferenceMediaPicker } from '@/components/canvas/nodes/shared/ReferenceMediaPicker';
@@ -62,7 +62,7 @@ export function VideoGenerationToolbar({ id, data }: { id: string; data: Workflo
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [notice, setNotice] = useState('');
   const [panelTrigger, setPanelTrigger] = useState<DialogTrigger | null>(null);
-  const promptEditorRef = useRef<{ openReferences: () => void }>(null);
+  const promptEditorRef = useRef<PromptReferenceEditorHandle>(null);
   const isGenerating = data.videoGenerationStatus === 'generating';
   const activeModel = providerConfig ? providerConfig.model : config.model;
   const activeProvider = providerConfig ? providerConfig.provider : config.provider;
@@ -186,7 +186,7 @@ export function VideoGenerationToolbar({ id, data }: { id: string; data: Workflo
   );
 
   return <>
-    <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(730px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">{expanded ? null : panel}</NodeToolbar>
+    <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(690px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">{expanded ? null : panel}</NodeToolbar>
     <GenerationPanelDialog trigger={panelTrigger} title="视频生成" onClose={() => setPanelTrigger(null)}>{expanded ? panel : null}</GenerationPanelDialog>
   </>;
 }

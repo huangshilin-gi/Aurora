@@ -153,6 +153,39 @@ test('a stopped turn stays visible but cannot supply references or a pending pro
   assert.equal(messages.at(-1).skillCallout.status, 'complete');
 });
 
+test('the Agent can send a general canvas-tool request while generation settings are unavailable', async (t) => {
+  const load = createLoader({ react: {
+    useRef(initial) { return { current: initial }; },
+    useState(initial) { return [initial, () => {}]; },
+    useEffect() {},
+  } });
+  const { useAgentController } = load(path.join(root, 'src/features/agent/use-agent-controller.ts'));
+  let requestBody;
+  t.mock.method(global, 'fetch', async (url, options) => {
+    assert.equal(url, '/api/agent/chat');
+    requestBody = JSON.parse(options.body);
+    return new Response([
+      { type: 'token', token: '你想按几行几列裁切？' },
+      { type: 'done' },
+    ].map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''));
+  });
+
+  let messages = [];
+  const agent = useAgentController({
+    sessionId: 'canvas-tools', prompt: '帮我把这张图做宫格裁剪', messages, images: [], attachments: [],
+    isUploading: false, generationReady: false,
+    generation: { kind: 'image', model: '', aspectRatio: '16:9', size: '2K', modelMode: 'auto', aspectRatioMode: 'auto', sizeMode: 'auto' },
+    flow: { getNodes: () => [], getEdges: () => [] },
+    setMessages(update) { messages = update(messages); }, setPrompt() {}, clearAttachments() {},
+    saveHistory() {}, onBeforeBuild() {}, flush: async () => true, focusNodes() {},
+  });
+
+  await agent.send();
+  assert.equal(requestBody.generationReady, false);
+  assert.equal(Object.hasOwn(requestBody, 'generation'), false);
+  assert.equal(messages.at(-1).text, '你想按几行几列裁切？');
+});
+
 test('real LangChain schema output supports workflows, chat and clarification; invalid output never reaches the canvas', async (t) => {
   const plan = { title: '小狗合成', summary: '我会连接两张素材并设置 2K 方形图片，提交后自动生成。', prompt: '以 @image1 为背景，@image2 小狗坐在中央仰望天空。', referenceNames: ['image1', 'image2'], aspectRatio: '1:1', size: '2K', model: 'gpt-image-2', count: 1 };
   const envelope = { kind: 'image_workflow', message: null, plan };
@@ -1182,6 +1215,52 @@ test('DeepSeek through the OpenAI-compatible endpoint can plan the cat edit with
   assert.match(errors[0].error, /不接受当前模型调用参数/);
   assert.doesNotMatch(errors[0].error, /未通过.*校验|Thinking|fixture-only-key/);
   assert.equal(calls, 2);
+});
+
+test('general Agent planning can discover depth capture without generation settings or a skill', async (t) => {
+  configureModel(t);
+  const videoSettings = { VIDEO_PROVIDER: 'xcmapi', VIDEO_MODEL: 'minimax-h3', VIDEO_BASE_URL: 'https://video-fixture.invalid', VIDEO_API_KEY: 'fixture-video-key' };
+  const previous = Object.fromEntries(Object.keys(videoSettings).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, videoSettings);
+  t.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+
+  const load = createLoader();
+  const agent = load(path.join(root, 'src/lib/agent.ts'));
+  const { createAgentResponseSchema } = load(path.join(root, 'src/features/agent/responses.ts'));
+  t.mock.method(agent, 'routeAgentSkill', async () => undefined);
+  t.mock.method(agent, 'getAgentGraph', async (context, models, videoModel, skill) => {
+    assert.equal(skill, undefined);
+    assert.equal(context.generationEnabled, false);
+    assert.equal(context.generation, undefined);
+    const schema = createAgentResponseSchema(context, models, videoModel, skill);
+    assert.ok(schema.properties.kind.enum.includes('storyboard_workflow'));
+    assert.ok(schema.properties.kind.enum.includes('motion_capture_workflow'));
+    assert.ok(!schema.properties.kind.enum.includes('image_workflow'));
+    assert.ok(!schema.properties.kind.enum.includes('video_workflow'));
+    return { async *stream() {
+      yield { assistant: { messages: [{ tool_calls: [{ name: 'submit_agent_response', args: {
+        kind: 'motion_capture_workflow', message: null, plan: {
+          kind: 'motion-capture', title: '深度捕捉 video1', summary: '对素材video1进行深度捕捉，使用 @video1 的原始音频。',
+          sourceVideoName: 'video1', quality: 'medium', contrast: 1, invert: false,
+        },
+      } }], content: '', response_metadata: { finish_reason: 'tool_calls' } }] } };
+    } };
+  });
+
+  const { POST } = load(path.join(root, 'src/app/api/agent/chat/route.ts'));
+  const response = await POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({
+    messages: [{ role: 'user', content: '对 @video1 做深度捕捉' }],
+    canvas: { images: [{ referenceName: 'image1', fileName: 'grid.png' }], videos: [{ referenceName: 'video1', fileName: 'dance.mp4', durationSeconds: 8 }] },
+    generationReady: false,
+  }) }));
+  assert.equal(response.status, 200);
+  const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
+  assert.deepEqual(frames.map(({ type }) => type), ['token', 'workflow', 'done']);
+  assert.equal(frames[1].plan.kind, 'motion-capture');
+  assert.equal(frames[1].plan.title, '深度捕捉 · dance.mp4');
+  assert.equal(frames[1].plan.sourceVideoName, 'video1');
+  assert.equal(frames[0].token, '对素材dance.mp4进行深度捕捉，使用 dance.mp4 的原始音频。');
+  assert.equal(frames[1].plan.summary, frames[0].token);
 });
 
 test('video planner route validates the video schema, includes model defaults, and never calls video generation', async (t) => {

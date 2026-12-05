@@ -23,8 +23,10 @@ export async function runMotionNode(id: string, flow: MotionFlow, options: {
   const ids = new Set(flow.getEdges().filter((edge) => edge.target === id).map((edge) => edge.source));
   const sources = flow.getNodes().filter((item) => ids.has(item.id) && item.data.media?.kind === 'video');
   const source = sources.find((item) => item.id === node.data.motionCaptureSourceNodeId) ?? (sources.length === 1 ? sources[0] : undefined);
-  if (!source?.data.media) throw new Error('请为深度捕捉选择已连接的视频素材。');
-  const media = source.data.media;
+  const direct = node.data.motionCaptureSourceIsDirect && node.data.motionCaptureInputMedia?.kind === 'video'
+    ? node.data.motionCaptureInputMedia : undefined;
+  const media = direct ?? source?.data.media;
+  if (media?.kind !== 'video') throw new Error('请连接一个视频素材，或直接上传视频。');
   if (media.durationSeconds && media.durationSeconds > 60) throw new Error('深度处理仅支持不超过 60 秒的视频。');
   const config = resolveMotionCaptureConfig(node.data.motionCaptureConfig);
   const controller = new AbortController();
@@ -42,10 +44,19 @@ export async function runMotionNode(id: string, flow: MotionFlow, options: {
     } });
     signal.throwIfAborted();
     const current = flow.getNodes().find((item) => item.id === id);
-    const currentSource = flow.getNodes().find((item) => item.id === source.id);
-    if (!current || currentSource?.data.media?.url !== media.url || currentSource.data.media.storageUrl !== media.storageUrl
+    const currentNodes = flow.getNodes();
+    const currentSource = source ? currentNodes.find((item) => item.id === source.id) : undefined;
+    const sourceChanged = direct
+      ? !current?.data.motionCaptureSourceIsDirect || current.data.motionCaptureInputMedia?.kind !== 'video'
+        || current.data.motionCaptureInputMedia.url !== media.url || current.data.motionCaptureInputMedia.storageUrl !== media.storageUrl
+      : !source || !currentSource || currentSource.data.media?.kind !== 'video'
+        || currentSource.data.media.url !== media.url || currentSource.data.media.storageUrl !== media.storageUrl
+        || !flow.getEdges().some((edge) => edge.source === source.id && edge.target === id);
+    if (!current || sourceChanged
       || JSON.stringify(resolveMotionCaptureConfig(current.data.motionCaptureConfig)) !== JSON.stringify(config)
-      || !flow.getEdges().some((edge) => edge.source === source.id && edge.target === id)) throw new Error('深度配置、上游视频或连线已变化，请重新处理。');
+      || (!direct && current.data.motionCaptureSourceNodeId && current.data.motionCaptureSourceNodeId !== source?.id)) {
+      throw new Error('深度配置、输入视频或连线已变化，请重新处理。');
+    }
     const usedNames = flow.getNodes().filter((item) => item.id !== id).flatMap((item) => [item.data.referenceName ?? '', ...(item.data.storyboardFrames ?? []).map((frame) => frame.referenceName)]);
     flow.updateNodeData(id, { media: output, motionCaptureOutputMode: 'depth', motionCaptureStatus: 'succeeded', motionCaptureError: undefined,
       generationId: crypto.randomUUID(), generatedAt: Date.now(),

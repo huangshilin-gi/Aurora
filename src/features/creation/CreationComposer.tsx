@@ -8,7 +8,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSP
 import { defaultImageNodeConfig, defaultVideoNodeConfig } from '@/components/canvas/node-palette';
 import { useElasticPopover } from '@/components/elastic-dialog-motion';
 import { GenerationOptions, type GenerationOptionGroup } from '@/components/canvas/nodes/shared/GenerationControls';
-import { PromptReferenceEditor } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
+import { PromptReferenceEditor, type PromptReferenceEditorHandle } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
 import { getImageReferences, runImageNodeGeneration } from '@/features/image-generation/workflow';
 import { maxImageCount } from '@/features/image-generation/count';
 import { getVideoReferences } from '@/features/video-generation/references';
@@ -130,7 +130,7 @@ function ComposerReferences({ kind, assets, disabled, error, onUpload, onRemove 
     <div ref={rootRef} className={styles.references} data-filled={hasAssets} data-expanded={hasAssets && expanded}>
       <input ref={inputRef} type="file" multiple accept={accept} className="hidden" aria-label={label} disabled={disabled || isUploading}
         onChange={(event) => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ''; onUpload(files); }} />
-      <div className={styles.track} role="group" aria-label="参考素材" style={{ '--asset-count': assets.length } as CSSProperties}>
+      <div className={`${styles.track} canvas-hover-scrollbar`} role="group" aria-label="参考素材" style={{ '--asset-count': assets.length } as CSSProperties}>
         {assets.map((asset, index) => {
           const media = asset.media;
           const url = getWorkflowMediaUrl(media);
@@ -202,7 +202,7 @@ function ImageCreationComposer({ flow, node }: ComposerProps) {
   const [isLoadingProvider, setIsLoadingProvider] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [notice, setNotice] = useState('');
-  const promptRef = useRef<{ openReferences: () => void }>(null);
+  const promptRef = useRef<PromptReferenceEditorHandle>(null);
   const draft = { ...defaultImageNodeConfig, ...node.data.imageConfig };
   const config: ImageNodeConfig = {
     ...draft,
@@ -300,7 +300,7 @@ function VideoCreationComposer({ flow, node }: ComposerProps) {
   const [isLoadingProvider, setIsLoadingProvider] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [notice, setNotice] = useState('');
-  const promptRef = useRef<{ openReferences: () => void }>(null);
+  const promptRef = useRef<PromptReferenceEditorHandle>(null);
   const config: VideoNodeConfig = { ...defaultVideoNodeConfig, ...node.data.videoConfig };
   const prompt = node.data.body;
   const assets = node.data.referenceAssets ?? [];

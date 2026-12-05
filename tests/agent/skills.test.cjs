@@ -99,6 +99,37 @@ test('Agent tools can use selected reference images without being declared by th
   assert.equal(imageSet.tools.some(({ id }) => id === 'web-search'), true);
 });
 
+test('storyboard and motion capture are common Agent tools, independent of skill and generation settings', async () => {
+  const load = createLoader();
+  const { createAgentResponseSchema, parseAgentResponse } = load(path.join(root, 'src/features/agent/responses.ts'));
+  const skill = { id: 'conversation', executor: 'conversation' };
+  const context = {
+    images: [{ referenceName: 'image1', fileName: 'grid.png' }],
+    videos: [{ referenceName: 'video1', fileName: 'dance.mp4', durationSeconds: 8 }],
+    generationEnabled: false,
+  };
+  const schema = createAgentResponseSchema(context, ['gpt-image-2'], 'minimax-h3', skill);
+  assert.deepEqual(schema.properties.kind.enum, [
+    'reply', 'clarification', 'storyboard_workflow', 'motion_capture_workflow',
+  ]);
+
+  const storyboard = parseAgentResponse({ kind: 'storyboard_workflow', message: null, plan: {
+    kind: 'storyboard', title: '九宫格裁切', summary: '按 3×3 网格裁切。', sourceImageName: 'image1', rows: 3, columns: 3,
+  } }, context, ['gpt-image-2'], [], 'minimax-h3', skill);
+  assert.equal(storyboard.kind, 'storyboard_workflow');
+  assert.equal(storyboard.plan.rows * storyboard.plan.columns, 9);
+
+  const motion = parseAgentResponse({ kind: 'motion_capture_workflow', message: null, plan: {
+    kind: 'motion-capture', title: '舞蹈视频深度捕捉', summary: '使用默认参数处理视频。',
+    sourceVideoName: 'video1', quality: 'medium', contrast: 1, invert: false,
+  } }, context, ['gpt-image-2'], [], 'minimax-h3', skill);
+  assert.equal(motion.kind, 'motion_capture_workflow');
+  assert.deepEqual([motion.plan.quality, motion.plan.contrast, motion.plan.invert], ['medium', 1, false]);
+
+  const clarification = parseAgentResponse({ kind: 'clarification', message: '要按几行几列裁切？', plan: null }, context, [], [], '', skill);
+  assert.equal(clarification.kind, 'clarification');
+});
+
 test('ecommerce proposals enforce the skill limit, use the selected image settings, and wait for confirmation', async () => {
   const load = createLoader();
   const { createAgentResponseSchema, parseAgentResponse } = load(path.join(root, 'src/features/agent/responses.ts'));
@@ -132,7 +163,7 @@ test('ecommerce proposals enforce the skill limit, use the selected image settin
   assert.ok(fullSetSchema.properties.kind.enum.includes('image_set_proposal'));
   assert.ok(!fullSetSchema.properties.kind.enum.includes('image_set_workflow'));
   const conversationSchema = createAgentResponseSchema(context, ['gpt-image-2'], '', { id: 'copywriting', executor: 'conversation' });
-  assert.deepEqual(conversationSchema.properties.kind.enum, ['reply', 'clarification']);
+  assert.deepEqual(conversationSchema.properties.kind.enum, ['reply', 'clarification', 'storyboard_workflow']);
   const defaultContext = { images: context.images };
   const defaultSchema = createAgentResponseSchema(defaultContext, ['gpt-image-2'], '', skill);
   const defaultProposal = defaultSchema.properties.plan.anyOf.find((entry) => entry.properties?.items);

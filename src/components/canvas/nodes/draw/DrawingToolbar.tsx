@@ -1,6 +1,6 @@
 'use client';
 
-import { Check, Circle, Crop, Eraser, LoaderCircle, Pencil, RectangleHorizontal, Type, Undo2, X } from 'lucide-react';
+import { ArrowUpRight, Check, Circle, Crop, Eraser, LoaderCircle, Pencil, RectangleHorizontal, Type, Undo2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { NodeToolbar, Position, useReactFlow, useStore } from '@xyflow/react';
 import { shallow } from 'zustand/shallow';
@@ -225,7 +225,7 @@ export function DrawingToolbar({ id, data }: { id: string; data: WorkflowNode['d
   };
 
   return (
-    <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(560px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">
+    <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(690px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">
       <div data-node-config-panel className="nodrag nowheel max-h-[calc(100vh-220px)] overflow-y-auto rounded-[22px] border border-white/[.16] bg-panel/95 p-5 shadow-[0_18px_60px_rgba(0,0,0,.42)] backdrop-blur-xl">
         <div className="mb-3">
           <div className="text-xs font-bold text-ink">图层编辑</div>
@@ -244,7 +244,7 @@ export function DrawingToolbar({ id, data }: { id: string; data: WorkflowNode['d
           <img className="hidden" src={sourceUrl} alt="" onLoad={(event) => setLoadedImage({ url: sourceUrl, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} onError={() => setNotice('图片加载失败，请重新选择素材后重试。')} />
           <div className="mb-2 flex flex-wrap items-center gap-1.5" role="group" aria-label="图层编辑工具">
             {([
-              ['brush', '画笔', Pencil], ['rectangle', '方框', RectangleHorizontal], ['circle', '圆圈', Circle],
+              ['brush', '画笔', Pencil], ['rectangle', '方框', RectangleHorizontal], ['circle', '圆圈', Circle], ['arrow', '箭头', ArrowUpRight],
               ['text', '文字', Type], ['crop', '裁剪', Crop],
             ] as const).map(([value, label, Icon]) => <button key={value} type="button" className={`nodrag flex h-8 items-center gap-1.5 rounded-[8px] border px-2.5 text-[10px] transition focus-visible:outline-2 focus-visible:outline-white/50 disabled:opacity-40 ${tool === value ? 'border-white/40 bg-white/[.14] text-white' : 'border-white/[.1] text-secondary hover:bg-white/[.08]'}`} onClick={() => chooseTool(value)} aria-pressed={tool === value} disabled={!canDraw}><Icon size={13} />{label}</button>)}
             <button type="button" className="nodrag ml-auto grid h-8 w-8 place-items-center rounded-[8px] border border-white/[.1] text-secondary transition hover:bg-white/[.08] disabled:opacity-40" onClick={() => { const next = activeMarksRef.current.slice(0, -1); updateMarks(next); void saveEdits(next, activeCrop); }} disabled={!canDraw || activeMarks.length === 0 || cropping || Boolean(textDraft)} aria-label="撤销上一处标注" title="撤销上一处标注"><Undo2 size={14} /></button>

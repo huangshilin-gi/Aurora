@@ -56,7 +56,7 @@ export type NodeReferenceAsset = {
 
 export type DrawingMark = {
   id: string;
-  tool: 'brush' | 'rectangle' | 'circle' | 'text';
+  tool: 'brush' | 'rectangle' | 'circle' | 'arrow' | 'text';
   color: string;
   width: number;
   points: Array<{ x: number; y: number }>;
@@ -98,6 +98,8 @@ export type WorkflowNodeData = {
   motionCaptureProgress?: number;
   motionCaptureStage?: string;
   motionCaptureSourceNodeId?: string;
+  motionCaptureSourceIsDirect?: boolean;
+  motionCaptureInputMedia?: WorkflowMediaAsset;
   media?: WorkflowMediaAsset;
   /** Media attached directly to a text node for multimodal analysis. */
   attachments?: WorkflowMediaAsset[];
@@ -111,6 +113,8 @@ export type WorkflowNodeData = {
   storyboardSourceIsDirect?: boolean;
   storyboardRows?: number;
   storyboardColumns?: number;
+  storyboardStatus?: 'processing' | 'succeeded' | 'failed';
+  storyboardError?: string;
   drawSourceNodeId?: string;
   drawMarks?: DrawingMark[];
   drawCrop?: DrawingCrop;
@@ -153,7 +157,26 @@ export type AgentVideoPlan = {
   sourceVideoName: string | null;
 };
 
-export type AgentPlan = AgentImagePlan | AgentVideoPlan;
+export type AgentStoryboardPlan = {
+  kind: 'storyboard';
+  title: string;
+  summary: string;
+  sourceImageName: string;
+  rows: number;
+  columns: number;
+};
+
+export type AgentMotionCapturePlan = {
+  kind: 'motion-capture';
+  title: string;
+  summary: string;
+  sourceVideoName: string;
+  quality: 'low' | 'medium' | 'high';
+  contrast: number;
+  invert: boolean;
+};
+
+export type AgentPlan = AgentImagePlan | AgentVideoPlan | AgentStoryboardPlan | AgentMotionCapturePlan;
 
 export type AgentImageSetProposalItem = {
   id: string;
@@ -239,6 +262,14 @@ export type AgentWorkflowTask = AgentWorkflowTaskBase & ({
   plan: AgentVideoPlan;
   videoNodeId: string;
   motionNodeId?: string;
+} | {
+  kind: 'storyboard';
+  plan: AgentStoryboardPlan;
+  storyboardNodeId: string;
+} | {
+  kind: 'motion-capture';
+  plan: AgentMotionCapturePlan;
+  motionNodeId: string;
 });
 
 export type AgentSkillCallout = { id: string; name: string; supportingSkills?: Array<{ id: string; name: string }>; status: 'running' | 'complete' | 'failed' | 'cancelled'; stage?: 'research' | 'vision' | 'planning'; reused?: boolean };

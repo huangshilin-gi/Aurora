@@ -1,5 +1,5 @@
 import { Validator, type Schema } from '@cfworker/json-schema';
-import type { AgentImageSetProductInfoRow, AgentImageSetProposal, AgentImagePlan, AgentPlan, AgentProductProfile, ProductEvidence } from '@/lib/workflow-types';
+import type { AgentImageSetProductInfoRow, AgentImageSetProposal, AgentImagePlan, AgentMotionCapturePlan, AgentPlan, AgentProductProfile, AgentStoryboardPlan, ProductEvidence } from '@/lib/workflow-types';
 import { parseProductEvidence, parseWebSources } from '@/lib/web-sources';
 import type { DoubaoSearchResult } from '@/lib/doubao-search';
 import { isTosPublicObjectUrl } from '@/lib/tos-storage';
@@ -8,6 +8,7 @@ import { parseVideoPlan } from './video-plans';
 import { maxImageCount } from '@/features/image-generation/count';
 import { imagePlanAspectRatios, imagePlanSizes, type AgentGenerationSelection } from './generation-settings';
 import type { ImageAspectRatio } from '@/features/image-generation/types';
+import { replaceMotionCaptureSourceAlias } from './motion-capture-label';
 
 export { imagePlanAspectRatios, imagePlanSizes } from './generation-settings';
 export const maxImageSetPlanItems = 12;
@@ -43,6 +44,7 @@ export type AgentPlanningContext = {
   audios?: Array<{ referenceName: string; fileName: string; durationSeconds?: number }>;
   previousPlan?: AgentPlan;
   generation?: AgentGenerationSelection;
+  generationEnabled?: boolean;
   imageRevisionTargets?: AgentImageRevisionTarget[];
   revisionTargetId?: string;
 };
@@ -98,6 +100,68 @@ export function parseImagePlan(value: unknown, context: AgentPlanningContext, mo
     || requiredNames.some((name) => !lowerNames.includes(name.toLocaleLowerCase()))) return null;
   return { title: title.trim(), summary: summary.trim(), prompt: normalizedPrompt.trim(), referenceNames: names, aspectRatio, size, model, count };
 }
+
+export function createAgentStoryboardPlanSchema(context: AgentPlanningContext): Schema {
+  const available = context.images.map(({ referenceName }) => referenceName);
+  return {
+    type: 'object', additionalProperties: false,
+    required: ['kind', 'title', 'summary', 'sourceImageName', 'rows', 'columns'],
+    properties: {
+      kind: { type: 'string', enum: ['storyboard'] },
+      title: { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S' },
+      summary: { type: 'string', minLength: 1, maxLength: 1000, pattern: '\\S' },
+      sourceImageName: { type: 'string', enum: available, description: '从图片素材目录选择要裁切的原图' },
+      rows: { type: 'integer', minimum: 1, maximum: 6, description: '网格行数。用户未说明网格大小或行列时先追问，不要擅自假定' },
+      columns: { type: 'integer', minimum: 1, maximum: 6, description: '网格列数。用户未说明网格大小或行列时先追问，不要擅自假定' },
+    },
+  };
+}
+
+export function parseAgentStoryboardPlan(value: unknown, context: AgentPlanningContext, requiredNames: string[] = []): AgentStoryboardPlan | null {
+  if (!new Validator(createAgentStoryboardPlanSchema(context)).validate(value).valid) return null;
+  const plan = value as AgentStoryboardPlan;
+  const source = context.images.find(({ referenceName }) => referenceName.toLocaleLowerCase() === plan.sourceImageName.toLocaleLowerCase());
+  if (!source) return null;
+  const explicitImageNames = requiredNames.filter((name) => context.images.some(({ referenceName }) => referenceName.toLocaleLowerCase() === name.toLocaleLowerCase()));
+  if (explicitImageNames.length && !explicitImageNames.some((name) => name.toLocaleLowerCase() === source.referenceName.toLocaleLowerCase())) return null;
+  return { ...plan, sourceImageName: source.referenceName, title: plan.title.trim(), summary: plan.summary.trim() };
+}
+
+export function createAgentMotionCapturePlanSchema(context: AgentPlanningContext): Schema {
+  const available = (context.videos ?? []).map(({ referenceName }) => referenceName);
+  return {
+    type: 'object', additionalProperties: false,
+    required: ['kind', 'title', 'summary', 'sourceVideoName', 'quality', 'contrast', 'invert'],
+    properties: {
+      kind: { type: 'string', enum: ['motion-capture'] },
+      title: { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S' },
+      summary: { type: 'string', minLength: 1, maxLength: 1000, pattern: '\\S', description: '简述深度处理计划，提及视频时使用素材目录中的文件名 fileName' },
+      sourceVideoName: { type: 'string', enum: available, description: '从视频素材目录选择需要进行深度捕捉或灰度深度处理的视频' },
+      quality: { type: 'string', enum: ['low', 'medium', 'high'], description: '用户未指定精度时用 medium' },
+      contrast: { type: 'number', minimum: 0.5, maximum: 2, description: '深度对比度。用户未指定时用 1' },
+      invert: { type: 'boolean', description: '用户未指定灰阶方向时为 false' },
+    },
+  };
+}
+
+export function parseAgentMotionCapturePlan(value: unknown, context: AgentPlanningContext, requiredNames: string[] = []): AgentMotionCapturePlan | null {
+  if (!new Validator(createAgentMotionCapturePlanSchema(context)).validate(value).valid) return null;
+  const plan = value as AgentMotionCapturePlan;
+  const source = (context.videos ?? []).find(({ referenceName }) => referenceName.toLocaleLowerCase() === plan.sourceVideoName.toLocaleLowerCase());
+  if (!source || (source.durationSeconds !== undefined && source.durationSeconds > 60)) return null;
+  const explicitVideoNames = requiredNames.filter((name) => context.videos?.some(({ referenceName }) => referenceName.toLocaleLowerCase() === name.toLocaleLowerCase()));
+  if (explicitVideoNames.length > 1 || explicitVideoNames.length === 1
+    && explicitVideoNames[0].toLocaleLowerCase() !== source.referenceName.toLocaleLowerCase()) return null;
+  const fileName = source.fileName.trim();
+  return {
+    ...plan, sourceVideoName: source.referenceName,
+    title: fileName ? `深度捕捉 · ${fileName}`.slice(0, 100) : plan.title.trim(),
+    summary: replaceMotionCaptureSourceAlias(plan.summary.trim(), source.referenceName, fileName).slice(0, 1000),
+  };
+}
+
+export const isAgentStoryboardPlan = (plan: AgentPlan): plan is AgentStoryboardPlan => 'kind' in plan && plan.kind === 'storyboard';
+export const isAgentMotionCapturePlan = (plan: AgentPlan): plan is AgentMotionCapturePlan => 'kind' in plan && plan.kind === 'motion-capture';
 
 export function parsePlanningContext(value: unknown, models: string[], videoModel = ''): AgentPlanningContext | null {
   if (value === undefined) return { images: [] };
@@ -200,8 +264,11 @@ export function parsePlanningContext(value: unknown, models: string[], videoMode
     context[kind] = assets;
   }
   if (value.previousPlan !== undefined) {
-    const plan = isRecord(value.previousPlan) && value.previousPlan.kind === 'video'
-      ? parseVideoPlan(value.previousPlan, context, videoModel) : parseImagePlan(value.previousPlan, context, models);
+    const previous = value.previousPlan;
+    const plan = isRecord(previous) && previous.kind === 'video' ? parseVideoPlan(previous, context, videoModel)
+      : isRecord(previous) && previous.kind === 'storyboard' ? parseAgentStoryboardPlan(previous, context)
+        : isRecord(previous) && previous.kind === 'motion-capture' ? parseAgentMotionCapturePlan(previous, context)
+          : parseImagePlan(previous, context, models);
     // An old plan can refer to a removed image; omit it instead of breaking ordinary chat.
     if (plan) context.previousPlan = plan;
   }
