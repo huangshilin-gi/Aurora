@@ -4,6 +4,7 @@ import { CircleAlert, ImageIcon, Link2, LoaderCircle, Music2, Plus, Type, Video,
 import { createPortal } from 'react-dom';
 import { useId, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { WorkflowNodeIcon } from '@/components/canvas/WorkflowNodeIcon';
+import { getImagePreviewUrl } from '@/lib/media-url';
 import type { NodeReferenceAsset } from '@/lib/workflow-types';
 import type { PromptReferenceCandidate, PromptTextNodeReference } from './PromptReferenceEditor';
 
@@ -95,11 +96,11 @@ export function ReferenceMediaPicker({ candidates, textNodes = [], uploads, acce
               <div className="group relative">
                 <div className={`relative grid size-16 place-items-center overflow-hidden rounded-xl border bg-white/[.035] ${status === 'failed' ? 'border-danger/60 text-danger' : 'border-white/[.12] text-secondary'}`}>
                   {storyboardPreview ? (
-                    candidate.url ? <img src={candidate.url} alt="" className="size-full object-cover" />
+                    candidate.url ? <img src={getImagePreviewUrl(candidate)} alt="" className="size-full object-cover" />
                       : <WorkflowNodeIcon kind="storyboard" size={24} />
                   ) : status === 'uploading' ? <LoaderCircle size={20} className="animate-spin" aria-label="正在上传" />
                     : status === 'failed' ? <CircleAlert size={20} aria-label="上传失败" />
-                      : candidate.mediaKind === 'image' && candidate.url ? <img src={candidate.url} alt={candidate.fileName} className="size-full object-cover" />
+                      : candidate.mediaKind === 'image' && candidate.url ? <img src={getImagePreviewUrl(candidate)} alt={candidate.fileName} className="size-full object-cover" />
                         : candidate.mediaKind === 'video' && candidate.url ? <video src={candidate.url} preload="metadata" muted playsInline tabIndex={-1} className="pointer-events-none size-full object-cover" />
                           : <Icon size={23} aria-hidden="true" />}
                   {storyboardPreview ? (

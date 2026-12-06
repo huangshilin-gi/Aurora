@@ -38,9 +38,19 @@ npm run db:migrate
 npm run dev
 ```
 
-`db:migrate` 按顺序应用尚未执行的 SQL 迁移。已有画布、创作记录和素材表会登记为初始迁移已完成，并只应用后续迁移。迁移工具会读取 `.env.local` 和 `.env`，每次迁移使用事务。应用和迁移工具都要求 `DATABASE_URL` 使用 `127.0.0.1:15432/aurora_sql`，数据库连接不启用 PostgreSQL SSL。
+`db:migrate` 按顺序应用尚未执行的 SQL 迁移。已有画布、创作记录和素材表会登记为初始迁移已完成，并只应用后续迁移。迁移工具会读取 `.env.local` 和 `.env`，每次迁移使用事务。
 
 打开 `http://127.0.0.1:3000`。数据库健康检查地址为 `http://127.0.0.1:3000/api/health`。成功时返回 `{"status":"ok","database":"ok"}`，隧道或数据库不可用时返回 HTTP 503。
+
+## 应用与 PostgreSQL 同机部署
+
+当 Next.js 与 PostgreSQL 运行在同一台服务器上，服务器的 `.env.local` 可以直接使用 PostgreSQL 的回环地址：
+
+```dotenv
+DATABASE_URL=postgresql://your_user:your_password@127.0.0.1:5432/aurora_sql
+```
+
+应用和迁移脚本均支持回环地址上的 `5432` 和 `15432`，数据库 URL 可省略 `sslmode`。
 
 ## 账号与数据接口
 

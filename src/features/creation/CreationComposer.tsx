@@ -18,7 +18,7 @@ import type { PublicImageProviderConfig } from '@/features/image-generation/type
 import type { PublicVideoProviderConfig } from '@/features/video-generation/types';
 import { imageReferenceAccept, videoReferenceAccept } from '@/features/node-references/uploads';
 import { useReferenceUploads } from '@/features/node-references/use-node-reference-uploads';
-import { getWorkflowMediaUrl } from '@/lib/media-url';
+import { getImagePreviewUrl, getWorkflowMediaUrl } from '@/lib/media-url';
 import { createCreationGeneration } from './creation-records';
 import styles from './CreationComposer.module.css';
 import type { CreationFlow } from './use-creation-flow';
@@ -133,7 +133,7 @@ function ComposerReferences({ kind, assets, disabled, error, onUpload, onRemove 
       <div className={`${styles.track} canvas-hover-scrollbar`} role="group" aria-label="参考素材" style={{ '--asset-count': assets.length } as CSSProperties}>
         {assets.map((asset, index) => {
           const media = asset.media;
-          const url = getWorkflowMediaUrl(media);
+          const url = media.kind === 'image' ? getImagePreviewUrl(media) : getWorkflowMediaUrl(media);
           const depth = Math.min(assets.length - index - 1, 2);
           return (
             <figure key={asset.id} className={styles.photo} title={`@${asset.referenceName} · ${media.name}`}

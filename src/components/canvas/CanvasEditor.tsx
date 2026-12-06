@@ -133,6 +133,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModels 
   const canvasMenuRef = useRef<HTMLDivElement>(null);
   const canvasMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const assetManagerTriggerRef = useRef<HTMLButtonElement>(null);
+  const canvasHeaderActionsRef = useRef<HTMLDivElement>(null);
   const canvasMetaRef = useRef<HTMLDivElement>(null);
   const canvasTitleInputRef = useRef<HTMLInputElement>(null);
   const [canvasTitleInputWidth, setCanvasTitleInputWidth] = useState(100);
@@ -224,6 +225,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModels 
       const reservedWidth = (canvasMenuTriggerRef.current?.offsetWidth ?? 32)
         + (assetManagerTriggerRef.current?.offsetWidth ?? 120)
         + (canvasMetaRef.current?.offsetWidth ?? 84)
+        + (canvasHeaderActionsRef.current?.offsetWidth ?? 180)
         + 42;
       const availableWidth = Math.max(48, (canvasMenuRef.current?.clientWidth ?? 360) - reservedWidth);
       const nextWidth = Math.min(Math.ceil(textWidth + horizontalPadding), availableWidth);
@@ -233,6 +235,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModels 
     measureTitle();
     const observer = new ResizeObserver(measureTitle);
     if (canvasMenuRef.current) observer.observe(canvasMenuRef.current);
+    if (canvasHeaderActionsRef.current) observer.observe(canvasHeaderActionsRef.current);
     return () => observer.disconnect();
   }, [assetManagerOpen, title]);
   useEffect(() => {
@@ -1442,15 +1445,15 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModels 
       <button data-canvas-navigation type="button" onClick={returnToWorkbench} disabled={leaving} aria-label="返回工作台" title="返回工作台" className="absolute left-[26px] top-[calc(var(--canvas-edge-gap)-3px)] z-20 grid size-9 place-items-center rounded-[10px] border border-line-strong bg-[#181818] text-ink transition-colors hover:bg-[#202020] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink disabled:opacity-50 max-[760px]:left-[14px] max-[760px]:top-[5px]">
         {leaving ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <ArrowLeft size={14} aria-hidden="true" />}
       </button>
-      <header data-canvas-overlay="top"
-        className={`absolute top-[calc(var(--canvas-edge-gap)-10px)] left-[90px] z-[35] flex h-[var(--canvas-header-height)] items-center justify-between pl-5 transition-[right] duration-220 ease-out motion-reduce:transition-none max-[760px]:top-0 max-[760px]:left-[72px] max-[760px]:pl-2 ${sideAgentOpen ? 'right-[calc(var(--canvas-agent-width)_+_var(--canvas-edge-gap)_+_16px)] max-[600px]:invisible max-[600px]:right-[var(--canvas-edge-gap)]' : 'right-[var(--canvas-edge-gap)]'}`}>
+      <div data-canvas-overlay="top"
+        className={`pointer-events-none absolute top-[calc(var(--canvas-edge-gap)-10px)] left-[90px] z-[35] flex h-[var(--canvas-header-height)] items-center justify-between pl-5 transition-[right] duration-220 ease-out motion-reduce:transition-none max-[760px]:top-0 max-[760px]:left-[72px] max-[760px]:pl-2 ${sideAgentOpen ? 'right-[calc(var(--canvas-agent-width)_+_var(--canvas-edge-gap)_+_16px)] max-[600px]:invisible max-[600px]:right-[var(--canvas-edge-gap)]' : 'right-[var(--canvas-edge-gap)]'}`}>
         <div ref={canvasMenuRef} onKeyDown={(event) => {
           if (event.key !== 'Escape' || !canvasMenuOpen) return;
           event.stopPropagation();
           setCanvasMenuOpen(false);
           canvasMenuTriggerRef.current?.focus();
         }} className="relative flex min-w-0 flex-1 -translate-y-1 items-center gap-2 pr-3">
-          <div className="inline-flex h-9 w-fit max-w-full items-center rounded-[10px] bg-[#181818] transition-colors hover:bg-[#202020] focus-within:bg-[#202020]">
+          <div className="pointer-events-auto inline-flex h-9 w-fit max-w-full items-center rounded-[10px] bg-[#181818] transition-colors hover:bg-[#202020] focus-within:bg-[#202020]">
             <input ref={canvasTitleInputRef} aria-label="画布名称" value={title} maxLength={80} disabled={canvasSwitching}
               onChange={(event) => setTitle(event.target.value)}
               onBlur={() => setTitle((value) => value.trim() || defaultCanvasTitle)}
@@ -1464,7 +1467,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModels 
             </button>
           </div>
           {canvasMenuOpen ? (
-            <div id="canvas-selector-popover" role="region" aria-label="画布列表" className="absolute left-0 top-[calc(100%+8px)] z-50 w-[320px] max-w-[calc(100vw-96px)] overflow-hidden rounded-[14px] border border-white/[.12] bg-[#242424] p-2 shadow-[0_18px_50px_rgba(0,0,0,.55)]">
+            <div id="canvas-selector-popover" role="region" aria-label="画布列表" className="pointer-events-auto absolute left-0 top-[calc(100%+8px)] z-50 w-[320px] max-w-[calc(100vw-96px)] overflow-hidden rounded-[14px] border border-white/[.12] bg-[#242424] p-2 shadow-[0_18px_50px_rgba(0,0,0,.55)]">
               <p className="px-2 pb-2 pt-1 text-xs font-normal text-muted">画布</p>
               <div className="canvas-hover-scrollbar grid max-h-[min(52vh,360px)] gap-1 overflow-y-auto pr-0.5">
                 {canvasListStatus === 'loading' ? <p role="status" className="px-3 py-3 text-xs text-secondary">正在加载画布…</p> : null}
@@ -1496,23 +1499,23 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModels 
             aria-label={assetManagerOpen ? '收起资产管理' : '打开资产管理'}
             title={assetManagerOpen ? '收起资产管理' : '资产管理'}
             onClick={() => setAssetManagerOpen((value) => !value)}
-            className={`flex shrink-0 items-center justify-center rounded-[10px] bg-[#181818] text-white transition-colors hover:bg-[#202020] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${assetManagerOpen ? 'size-9' : 'h-9 gap-2 px-2.5 text-xs font-normal'}`}>
+            className={`pointer-events-auto flex shrink-0 items-center justify-center rounded-[10px] bg-[#181818] text-white transition-colors hover:bg-[#202020] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${assetManagerOpen ? 'size-9' : 'h-9 gap-2 px-2.5 text-xs font-normal'}`}>
             <Iconfont name="icon-guanlizhongxin-shezhi-04" size={14} />
             {!assetManagerOpen ? <span>资产管理</span> : null}
           </button>
-          <div ref={canvasMetaRef} className="flex shrink-0 items-center gap-3 whitespace-nowrap text-[0.625rem] font-normal text-[#a2a2a2] max-[760px]:hidden" aria-live="polite">
+          <div ref={canvasMetaRef} className="pointer-events-none flex shrink-0 items-center gap-3 whitespace-nowrap text-[0.625rem] font-normal text-[#a2a2a2] max-[760px]:hidden" aria-live="polite">
             <span>{nodeCountLabel}</span>
             <span className="h-3 w-px bg-white/[.14]" aria-hidden="true" />
             <span>{saveStatusLabel}</span>
           </div>
         </div>
-        <div className="flex -translate-y-1 items-center gap-2 max-[760px]:gap-1">
+        <div ref={canvasHeaderActionsRef} className="pointer-events-auto absolute right-0 top-0 flex h-full -translate-y-1 items-center gap-2 max-[760px]:gap-1">
           <GenerationHistory entries={generationHistory} nodes={nodes} onLocate={locateHistoryResult} onRestore={restoreHistoryResult} />
           <button className="grid h-8 w-8 place-items-center rounded-[9px] border border-line bg-[#181818] text-ink transition-colors hover:border-line-strong hover:bg-[#202020] disabled:opacity-35 max-[760px]:h-8 max-[760px]:w-8" onClick={undo} disabled={!history.length} aria-label="撤销" title="撤销"><Undo2 size={12} /></button>
           <button className="grid h-8 w-8 place-items-center rounded-[9px] border border-line bg-[#181818] text-ink transition-colors hover:border-line-strong hover:bg-[#202020] disabled:opacity-35 max-[760px]:h-8 max-[760px]:w-8" onClick={redo} disabled={!future.length} aria-label="重做" title="重做"><Redo2 size={12} /></button>
           <AccountControls account={account} onSignOut={() => void signOut()} />
         </div>
-      </header>
+      </div>
       {autosave.error || navigationError ? (
         <div role="alert" className="absolute left-32 top-24 z-30 max-w-[calc(100vw-160px)] rounded-xl border border-line-strong bg-panel px-4 py-3 text-sm text-ink max-[760px]:left-24 max-[760px]:max-w-[calc(100vw-112px)]">
           <p>{autosave.error || (navigationError === 'signOut' ? '退出登录失败，请重试。' : navigationError === 'canvas' ? '切换画布失败，请重试。' : '返回工作台失败，请重试。')}</p>

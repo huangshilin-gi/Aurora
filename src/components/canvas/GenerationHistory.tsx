@@ -7,7 +7,7 @@ import { useElasticPopover } from '@/components/elastic-dialog-motion';
 import { findHistoryNode, historyMedia } from '@/features/generation-history/history';
 import type { GenerationHistoryEntry } from '@/features/generation-history/types';
 import type { WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
-import { getWorkflowMediaUrl } from '@/lib/media-url';
+import { getImagePreviewUrl } from '@/lib/media-url';
 import styles from './GenerationHistory.module.css';
 
 type Props = {
@@ -26,7 +26,7 @@ const durationLabel = (seconds?: number) => seconds && Number.isFinite(seconds)
 
 function HistoryThumbnail({ media, duration }: { media: WorkflowMediaAsset; duration?: number }) {
   const [loadedDuration, setLoadedDuration] = useState<number>();
-  return media.kind === 'image' ? <img src={getWorkflowMediaUrl(media)} alt="" loading="lazy" draggable={false} /> : <>
+  return media.kind === 'image' ? <img src={getImagePreviewUrl(media)} alt="" loading="lazy" draggable={false} /> : <>
     <video src={media.storageUrl || media.url} muted playsInline preload="metadata" onLoadedMetadata={(event) => {
       if (Number.isFinite(event.currentTarget.duration) && event.currentTarget.duration > 0) setLoadedDuration(event.currentTarget.duration);
     }} />
@@ -121,7 +121,7 @@ export function GenerationHistory({ entries, nodes, onLocate, onRestore }: Props
       </button>
       <button type="button" className={styles.close} onClick={() => setActive(null)} aria-label="关闭结果预览"><X size={15} aria-hidden="true" /></button>
     </div>
-    {currentMedia.kind === 'image' ? <img src={getWorkflowMediaUrl(currentMedia)} alt={currentMedia.name} draggable={false} className={styles.previewMedia} />
+    {currentMedia.kind === 'image' ? <img src={getImagePreviewUrl(currentMedia)} alt={currentMedia.name} draggable={false} className={styles.previewMedia} />
       : <video key={currentMedia.storageUrl || currentMedia.url} src={currentMedia.storageUrl || currentMedia.url} controls playsInline preload="metadata" className={styles.previewMedia} aria-label="历史生成视频" />}
   </section> : null;
 

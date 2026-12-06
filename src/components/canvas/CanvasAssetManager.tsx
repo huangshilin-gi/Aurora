@@ -2,13 +2,14 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type DragEvent as ReactDragEvent, type RefObject, type SetStateAction } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, FileText, Filter, Folder, FolderSearch, Grid2X2, MessageSquarePlus, MoreHorizontal, Pencil, Search, Trash2, Type, X } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, Download, FileText, Filter, Folder, FolderSearch, Grid2X2, LoaderCircle, MessageSquarePlus, MoreHorizontal, Pencil, Search, Trash2, Type, X } from 'lucide-react';
 import { CanvasPreview } from '@/components/workspace/CanvasPreview';
 import { WorkflowNodeIcon } from '@/components/canvas/WorkflowNodeIcon';
 import { CanvasMediaSession, listCanvases, loadCanvas } from '@/features/workspaces/canvas-repository';
 import type { CanvasSummary } from '@/features/workspaces/types';
 import { getWorkflowGroups } from '@/lib/workflow-groups';
-import { getWorkflowMediaUrl } from '@/lib/media-url';
+import { getImagePreviewUrl, getWorkflowMediaUrl } from '@/lib/media-url';
+import { getPromptNodeText } from '@/lib/workflow-prompts';
 import { clearCanvasAssetDrag, registerCanvasAssetDrag } from '@/lib/canvas-asset-drag';
 import { canvasAssetDragType, isCanvasAssetDraggable } from '@/lib/workflow-operations';
 import { getCanvasAssetMedia, getConnectedWorkflowNodeIds, syncWorkflowReferenceAssets } from '@/lib/workflow-reference-assets';
@@ -81,7 +82,7 @@ function AssetThumbnail({ node, media }: { node: WorkflowNode; media?: WorkflowM
     return <span className="grid size-full place-items-center text-[#62666a]"><Type size={39} aria-hidden="true" /></span>;
   }
   if (media?.kind === 'image') {
-    return <img src={getWorkflowMediaUrl(media)} alt="" loading="lazy" draggable={false} className="size-full object-cover" />;
+    return <img src={getImagePreviewUrl(media)} alt="" loading="lazy" draggable={false} className="size-full object-cover" />;
   }
   if (media?.kind === 'video') {
     return (
@@ -504,15 +505,6 @@ export function CanvasAssetManager({ nodes, edges, currentCanvasId, open, onLoca
           onRename(actionNode.id, name, assetNameField(actionNode));
           closeAssetAction(true);
         }}
-        onSearch={() => {
-          closeAssetAction();
-          setReferenceNodeId(null);
-          setSelectedCategories([]);
-          setCollapsedGroups({});
-          setQuery(nodeLabel(actionNode));
-          searchInputRef.current?.focus({ preventScroll: true });
-          searchInputRef.current?.select();
-        }}
         onDelete={() => {
           closeAssetAction();
           if (referenceNodeId === actionNode.id) setReferenceNodeId(null);
@@ -762,7 +754,7 @@ function AssetCard({ node, onLocate, onCreate, actions }: {
   );
 }
 
-function AssetActionPopup({ action, node, canAddToConversation, onClose, onDuplicate, onAddToConversation, onViewReferences, onStartRename, onRename, onSearch, onDelete }: {
+function AssetActionPopup({ action, node, canAddToConversation, onClose, onDuplicate, onAddToConversation, onViewReferences, onStartRename, onRename, onDelete }: {
   action: AssetAction;
   node: WorkflowNode;
   canAddToConversation: boolean;
@@ -772,14 +764,57 @@ function AssetActionPopup({ action, node, canAddToConversation, onClose, onDupli
   onViewReferences: () => void;
   onStartRename: () => void;
   onRename: (name: string) => void;
-  onSearch: () => void;
   onDelete: () => void;
 }) {
   const popupRef = useRef<HTMLDivElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState(() => nodeLabel(node));
   const [error, setError] = useState('');
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
+  const downloadOperation = useRef<AbortController | null>(null);
   const rename = action.view === 'rename';
+  const media = getCanvasAssetMedia(node);
+  const text = node.data.kind === 'prompt' ? getPromptNodeText(node) : '';
+  const canDownload = Boolean(media?.url || text);
+
+  useEffect(() => () => downloadOperation.current?.abort(), []);
+
+  const download = async () => {
+    if (!canDownload || downloadOperation.current) return;
+    const operation = new AbortController();
+    downloadOperation.current = operation;
+    setDownloading(true);
+    setDownloadError('');
+    try {
+      const { prepareImageDownload, saveImageDownload } = await import('@/features/image-generation/download');
+      operation.signal.throwIfAborted();
+      const name = nodeLabel(node);
+      if (text) {
+        saveImageDownload({ blob: new Blob([text], { type: 'text/plain;charset=utf-8' }), fileName: `${name}.txt` });
+      } else if (media?.kind === 'image') {
+        const { generatedImages, storyboardFrames } = node.data;
+        const images = generatedImages?.length ? generatedImages
+          : storyboardFrames?.length ? storyboardFrames.map(({ media }) => media) : [media];
+        const result = await prepareImageDownload(images, name, operation.signal);
+        operation.signal.throwIfAborted();
+        saveImageDownload(result);
+      } else if (media) {
+        const response = await fetch(getWorkflowMediaUrl(media), { signal: operation.signal });
+        if (!response.ok) throw new Error('读取素材失败，请重试。');
+        const blob = await response.blob();
+        operation.signal.throwIfAborted();
+        if (!blob.size) throw new Error('素材文件为空，请重试。');
+        saveImageDownload({ blob, fileName: media.name || name });
+      }
+      onClose(true);
+    } catch (cause) {
+      if (!operation.signal.aborted) setDownloadError(cause instanceof Error ? cause.message : '下载失败，请重试。');
+    } finally {
+      downloadOperation.current = null;
+      if (!operation.signal.aborted) setDownloading(false);
+    }
+  };
 
   useLayoutEffect(() => {
     const popup = popupRef.current;
@@ -828,7 +863,8 @@ function AssetActionPopup({ action, node, canAddToConversation, onClose, onDupli
     { label: '添加到对话', Icon: MessageSquarePlus, run: onAddToConversation, disabled: !canAddToConversation },
     { label: '查看引用', Icon: FolderSearch, run: onViewReferences },
     { label: '重命名', Icon: Pencil, run: onStartRename },
-    { label: '搜索', Icon: Search, run: onSearch },
+    { label: '下载', Icon: downloading ? LoaderCircle : Download, run: () => { void download(); },
+      disabled: !canDownload, pending: downloading },
     { label: '删除', Icon: Trash2, run: onDelete, danger: true, disabled: node.deletable === false },
   ];
 
@@ -869,14 +905,15 @@ function AssetActionPopup({ action, node, canAddToConversation, onClose, onDupli
             <button type="submit" className="rounded-md bg-white px-2.5 py-1.5 text-xs text-black hover:bg-white/85 focus-visible:outline-2 focus-visible:outline-white">保存</button>
           </div>
         </form>
-      ) : items.map(({ label, Icon, run, disabled, danger }) => (
+      ) : items.map(({ label, Icon, run, disabled, danger, pending }) => (
         <div key={label} role="none" className={danger ? 'mt-1 border-t border-white/[.08] pt-1' : undefined}>
-          <button type="button" role="menuitem" tabIndex={-1} disabled={disabled} onClick={run}
+          <button type="button" role="menuitem" tabIndex={-1} disabled={disabled} aria-disabled={pending || undefined} onClick={run}
             className={'flex min-h-9 w-full items-center gap-2.5 rounded-[8px] px-2.5 text-left text-[13px] focus-visible:bg-white/10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white/60 enabled:hover:bg-white/10 disabled:opacity-40 '
               + (danger ? 'text-danger' : 'text-white')}>
-            <Icon size={16} className="shrink-0" aria-hidden="true" />
-            {label}
+            <Icon size={16} className={pending ? 'shrink-0 animate-spin motion-reduce:animate-none' : 'shrink-0'} aria-hidden="true" />
+            {pending ? '下载中…' : label}
           </button>
+          {label === '下载' && downloadError ? <p role="alert" className="px-2.5 py-1 text-xs text-danger">{downloadError}</p> : null}
         </div>
       ))}
     </div>, document.body,

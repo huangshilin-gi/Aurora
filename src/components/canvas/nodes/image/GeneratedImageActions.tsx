@@ -3,7 +3,7 @@
 import { Download, Expand, LoaderCircle, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { captureDialogTrigger, ElasticDialog, type DialogTrigger } from '@/components/ElasticDialog';
-import { getWorkflowMediaUrl } from '@/lib/media-url';
+import { getImagePreviewUrl } from '@/lib/media-url';
 import type { WorkflowMediaAsset } from '@/lib/workflow-types';
 
 export function GeneratedImageActions({ id, media, images, title = '生成图片', selected, showPreview = true }: {
@@ -106,7 +106,7 @@ export function GeneratedImageActions({ id, media, images, title = '生成图片
           </div>
           {downloadError ? <p role="alert" className="px-4 py-2 text-xs text-danger">{downloadError}</p> : null}
           <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-black/50 p-4">
-            <img className="max-h-full max-w-full object-contain" src={getWorkflowMediaUrl(media)} alt={media.name} />
+            <img className="max-h-full max-w-full object-contain" src={getImagePreviewUrl(media)} alt={media.name} />
           </div>
         </div>
       </ElasticDialog> : null}

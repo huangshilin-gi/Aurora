@@ -6,7 +6,7 @@ import { useContext, useEffect, useRef, useState, type MouseEvent, type PointerE
 import { DrawingPreview } from '@/components/canvas/nodes/draw/DrawingPreview';
 import { drawingFontFamily, getDrawingMarkBounds, getDrawingTextBounds, getDrawingTextSize } from '@/features/layer-editing/drawing';
 import { createImageAnnotationMaterial } from '@/features/layer-editing/image-crop-workflow';
-import { getWorkflowMediaUrl } from '@/lib/media-url';
+import { useImageEditPreview } from '@/features/layer-editing/use-image-edit-preview';
 import type { DrawingMark, WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
 import { WorkflowNodeActionContext } from '../shared/WorkflowNodeActions';
 
@@ -51,14 +51,14 @@ export function ImageAnnotationEditor({ id, media, onClose }: { id: string; medi
   const redoStack = useRef<DrawingMark[][]>([]);
   const inFlight = useRef<AbortController | null>(null);
   const [originalViewport] = useState(() => flow.getViewport());
-  const [dimensions, setDimensions] = useState<{ width: number; height: number }>();
+  const { previewUrl, dimensions, originalDimensions, onPreviewLoad, loadOriginal } = useImageEditPreview(media);
   const [marks, setMarks] = useState<DrawingMark[]>([]);
   const [selectedMarkId, setSelectedMarkId] = useState<string | undefined>();
   const [activeTool, setActiveTool] = useState<AnnotationTool>('rectangle');
   const [brushColor, setBrushColor] = useState(colors[0].value);
   const [textColor, setTextColor] = useState(colors[0].value);
   const [strokeWidth, setStrokeWidth] = useState(0.008);
-  const [fontSize, setFontSize] = useState('32');
+  const [fontSize, setFontSize] = useState('100');
   const [textDraft, setTextDraft] = useState<TextDraft>();
   const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
   const [busy, setBusy] = useState(false);
@@ -66,7 +66,6 @@ export function ImageAnnotationEditor({ id, media, onClose }: { id: string; medi
   const keyboardActions = useRef({ cancel: () => {}, removeSelected: () => {}, undo: () => {}, redo: () => {} });
   const textDraftRef = useRef(textDraft);
   const commitTextRef = useRef<() => void>(() => {});
-  const url = getWorkflowMediaUrl(media);
   const currentColor = activeTool === 'text' ? textColor : brushColor;
 
   useEffect(() => () => inFlight.current?.abort(), []);
@@ -187,7 +186,7 @@ export function ImageAnnotationEditor({ id, media, onClose }: { id: string; medi
         points: mark.tool === 'brush' ? [...(marksRef.current.find((item) => item.id === active.markId)?.points ?? []), point] : [active.start, point],
       }));
       active.changed = true;
-    } else if (active.mode === 'resize-text' && active.anchor && active.startDistance && active.startFontSize && dimensions) {
+    } else if (active.mode === 'resize-text' && active.anchor && active.startDistance && active.startFontSize && dimensions && originalDimensions) {
       const distance = Math.hypot((point.x - active.anchor.x) * dimensions.width, (point.y - active.anchor.y) * dimensions.height);
       const mark = active.before.find((item) => item.id === active.markId);
       if (!mark) return;
@@ -195,11 +194,12 @@ export function ImageAnnotationEditor({ id, media, onClose }: { id: string; medi
       const unitBounds = getDrawingTextBounds(mark.text ?? '', 1);
       const maxWidth = (handleIndex === 0 || handleIndex === 3 ? active.anchor.x : 1 - active.anchor.x) * dimensions.width;
       const maxHeight = (handleIndex === 0 || handleIndex === 1 ? active.anchor.y : 1 - active.anchor.y) * dimensions.height;
-      const maxFontSize = Math.min(400, maxWidth / unitBounds.width, maxHeight / unitBounds.height);
-      const minimumFontSize = Math.min(8, maxFontSize);
+      const previewToOriginal = Math.min(originalDimensions.width, originalDimensions.height) / Math.min(dimensions.width, dimensions.height);
+      const maxFontSize = Math.min(400 * previewToOriginal, maxWidth / unitBounds.width, maxHeight / unitBounds.height);
+      const minimumFontSize = Math.min(8 * previewToOriginal, maxFontSize);
       const fontSize = Math.max(minimumFontSize, Math.min(maxFontSize, active.startFontSize * distance / active.startDistance));
       if (Math.abs(fontSize - active.startFontSize) > 0.5) active.changed = true;
-      setFontSize(String(Math.round(fontSize)));
+      setFontSize(String(Math.round(fontSize * previewToOriginal)));
       const textBounds = getDrawingTextBounds(mark.text ?? '', fontSize);
       const origin = {
         x: handleIndex === 0 || handleIndex === 3 ? active.anchor.x - textBounds.width / dimensions.width : active.anchor.x,
@@ -232,7 +232,7 @@ export function ImageAnnotationEditor({ id, media, onClose }: { id: string; medi
     if (textHandle) {
       const mark = marksRef.current.find((item) => item.id === textHandle.dataset.textMarkId && item.tool === 'text');
       const anchor = mark ? getTextAnchor(mark, Number(textHandle.dataset.textResize)) : undefined;
-      if (!mark || !anchor || !dimensions) return;
+      if (!mark || !anchor || !dimensions || !originalDimensions) return;
       const start = getPoint(event);
       const handleIndex = Number(textHandle.dataset.textResize);
       const bounds = getDrawingMarkBounds(mark, dimensions);
@@ -278,11 +278,14 @@ export function ImageAnnotationEditor({ id, media, onClose }: { id: string; medi
 
     const point = getPoint(event);
     if (activeTool === 'text') {
+      if (!originalDimensions) return;
       event.preventDefault();
       event.stopPropagation();
       setSelectedMarkId(undefined);
       const parsedFontSize = Number(fontSize);
-      const nextFontSize = Math.max(8, Math.min(400, Number.isFinite(parsedFontSize) && parsedFontSize > 0 ? parsedFontSize : 32));
+      const sourceFontSize = Math.max(8, Math.min(400, Number.isFinite(parsedFontSize) && parsedFontSize > 0 ? parsedFontSize : 100));
+      const nextFontSize = sourceFontSize * Math.min(dimensions.width, dimensions.height)
+        / Math.min(originalDimensions.width, originalDimensions.height);
       const editorBounds = getDrawingTextBounds(' ', nextFontSize);
       setTextDraft({ point: { x: Math.min(point.x, Math.max(0, 1 - Math.max(nextFontSize * 1.5, editorBounds.width + 4) / dimensions.width)),
         y: Math.min(point.y, Math.max(0, 1 - Math.max(nextFontSize * 1.35, editorBounds.height + 2) / dimensions.height)) },
@@ -312,7 +315,7 @@ export function ImageAnnotationEditor({ id, media, onClose }: { id: string; medi
     const draft = textDraft;
     const text = draft?.value.trim();
     if (!draft) return;
-    if (!text || !dimensions) {
+    if (!text || !dimensions || !originalDimensions) {
       setTextDraft(undefined);
       if (draft.markId) setSelectedMarkId(draft.markId);
       return;
@@ -330,13 +333,14 @@ export function ImageAnnotationEditor({ id, media, onClose }: { id: string; medi
   };
 
   const beginTextEdit = (mark: DrawingMark) => {
-    if (!dimensions || mark.tool !== 'text') return;
+    if (!dimensions || !originalDimensions || mark.tool !== 'text') return;
     setActiveTool('text');
     setSelectedMarkId(mark.id);
     const size = getDrawingTextSize(mark, dimensions);
     const point = clampTextPoint(mark.points[0], mark.text ?? '', size);
     setTextColor(mark.color);
-    setFontSize(String(Math.round(size)));
+    setFontSize(String(Math.round(size * Math.min(originalDimensions.width, originalDimensions.height)
+      / Math.min(dimensions.width, dimensions.height))));
     setTextDraft({ point, value: mark.text ?? '', markId: mark.id, color: mark.color, fontSize: size });
   };
 
@@ -357,13 +361,13 @@ export function ImageAnnotationEditor({ id, media, onClose }: { id: string; medi
   };
 
   const confirm = async () => {
-    const image = imageRef.current;
-    if (!image || !dimensions || !marksRef.current.length || inFlight.current || gesture.current || textDraft) return;
+    if (!imageRef.current || !dimensions || !marksRef.current.length || inFlight.current || gesture.current || textDraft) return;
     const controller = new AbortController();
     inFlight.current = controller;
     setError('');
     setBusy(true);
     try {
+      const image = await loadOriginal();
       const result = await createImageAnnotationMaterial({ id, source: media, image, marks: marksRef.current, flow,
         signal: controller.signal, beforeCreate: actions.beforeCreate });
       const parent = flow.getNode(id);
@@ -384,6 +388,12 @@ export function ImageAnnotationEditor({ id, media, onClose }: { id: string; medi
   const selectedColor = activeTool === 'text' ? textColor : brushColor;
   const setSelectedColor = activeTool === 'text' ? setTextColor : setBrushColor;
   const selectTool = (tool: AnnotationTool) => {
+    if (tool === 'text' && !originalDimensions) {
+      void loadOriginal().then(() => setActiveTool(tool)).catch((cause: unknown) => {
+        if (!(cause instanceof DOMException && cause.name === 'AbortError')) setError('读取原图失败，请重试后添加文字。');
+      });
+      return;
+    }
     if (tool === 'eraser' && selectedMarkId) removeMark(selectedMarkId);
     setActiveTool(tool);
   };
@@ -468,11 +478,11 @@ export function ImageAnnotationEditor({ id, media, onClose }: { id: string; medi
     <div ref={previewRef} data-image-tool-preview tabIndex={0} role="group" aria-label="图片标注区域"
       className="nodrag nopan nowheel relative overflow-visible outline-none focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-white/60"
       onClick={(event) => event.stopPropagation()}>
-      <img ref={imageRef} src={url} alt="" draggable={false} crossOrigin={/^https?:/i.test(url) ? 'anonymous' : undefined}
+      <img ref={imageRef} src={previewUrl} alt="" draggable={false}
         className="pointer-events-none absolute h-px w-px opacity-0"
-        onLoad={({ currentTarget }) => setDimensions({ width: currentTarget.naturalWidth, height: currentTarget.naturalHeight })}
-        onError={() => { setDimensions(undefined); setError('无法读取原图，请重新打开标注工具。'); }} />
-      {dimensions ? <DrawingPreview url={url} sourceName={media.name} dimensions={dimensions} marks={marks} crop={undefined}
+        onLoad={({ currentTarget }) => onPreviewLoad(currentTarget)}
+        onError={() => setError('无法加载预览图，请重新打开标注工具。')} />
+      {dimensions ? <DrawingPreview url={previewUrl} previewImage={imageRef.current ?? undefined} sourceName={media.name} dimensions={dimensions} marks={marks} crop={undefined}
         cropping={false} selectedMarkId={textDraft?.markId ? undefined : selectedMarkId} editingMarkId={textDraft?.markId}
         svgChildren={textEditor} onDoubleClick={handleDoubleClick} onPointerDown={handlePointerDown}
         onPointerMove={(event) => updateGesture(event)} onPointerUp={(event) => updateGesture(event, true)}

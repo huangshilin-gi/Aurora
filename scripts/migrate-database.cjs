@@ -17,11 +17,11 @@ function getLocalDatabaseUrl() {
   const url = new URL(connectionString);
   const databaseName = decodeURIComponent(url.pathname.slice(1));
   if (url.protocol !== 'postgresql:' && url.protocol !== 'postgres:') throw new Error('DATABASE_URL must use PostgreSQL.');
-  if (url.hostname !== '127.0.0.1' || url.port !== '15432' || databaseName !== 'aurora_sql') {
-    throw new Error('DATABASE_URL must use the local SSH tunnel at 127.0.0.1:15432/aurora_sql.');
+  if (url.hostname !== '127.0.0.1' || (url.port !== '5432' && url.port !== '15432') || databaseName !== 'aurora_sql') {
+    throw new Error('DATABASE_URL must use 127.0.0.1:5432/aurora_sql or 127.0.0.1:15432/aurora_sql.');
   }
   if (url.searchParams.has('sslmode') && url.searchParams.get('sslmode') !== 'disable') {
-    throw new Error('Remove sslmode from DATABASE_URL. The local SSH tunnel uses plain PostgreSQL on loopback.');
+    throw new Error('Remove sslmode from DATABASE_URL. The loopback connection does not use PostgreSQL SSL.');
   }
 
   return connectionString;
@@ -93,7 +93,7 @@ async function migrate() {
     } else if (code === '28000' && (details.includes('role') || details.includes('user'))) {
       authorizationMessage = 'PostgreSQL rejected the configured login role (SQLSTATE 28000).';
     }
-    const message = authorizationMessage ?? messages[code] ?? `Database migration failed${code ? ` (${code})` : ''}. Check DATABASE_URL and the SSH tunnel.`;
+    const message = authorizationMessage ?? messages[code] ?? `Database migration failed${code ? ` (${code})` : ''}. Check DATABASE_URL and the local database port.`;
     process.stderr.write(`${message}\n`);
     process.exitCode = 1;
   } finally {

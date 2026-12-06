@@ -10,7 +10,7 @@ import { createNodeData, defaultImageNodeConfig } from '@/components/canvas/node
 import { Iconfont } from '@/components/Iconfont';
 import { cropImageNodeToMaterials } from '@/features/storyboard/workflow';
 import { getFixedImagePresetAspectRatio, imagePresets, withImagePresetTag, type ImagePresetId } from '@/features/image-generation/presets';
-import { getWorkflowMediaUrl } from '@/lib/media-url';
+import { getImagePreviewUrl, getWorkflowMediaUrl } from '@/lib/media-url';
 import { prepareImageDownload, saveImageDownload } from '@/features/image-generation/download';
 import { getEditableImageSource } from '@/features/layer-editing/image-crop-workflow';
 import type { WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
@@ -352,7 +352,7 @@ export function WorkflowNodeActions({ id, data, onReplace, onSelectImageTool }: 
             onClick={() => setPreviewTrigger(null)} aria-label="关闭预览"><X size={17} aria-hidden="true" /></button>
         </header>
         <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-black/50 p-4">
-          {media.kind === 'image' ? <img className="max-h-full max-w-full object-contain" src={getWorkflowMediaUrl(media)} alt={media.name} />
+          {media.kind === 'image' ? <img className="max-h-full max-w-full object-contain" src={getImagePreviewUrl(media)} alt={media.name} />
             : media.kind === 'video' ? <video className="max-h-full max-w-full" src={getWorkflowMediaUrl(media)} controls playsInline preload="metadata" aria-label={media.name} />
               : media.kind === 'audio' ? <audio className="w-full max-w-2xl" src={getWorkflowMediaUrl(media)} controls preload="metadata" aria-label={media.name} />
                 : <div className="max-w-md text-center text-sm leading-6 text-secondary">暂不支持预览此文件格式。可以下载后查看。</div>}

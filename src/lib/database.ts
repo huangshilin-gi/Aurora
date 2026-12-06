@@ -23,11 +23,11 @@ function getLocalDatabaseUrl() {
 
   const databaseName = decodeURIComponent(url.pathname.slice(1));
   if ((url.protocol !== 'postgresql:' && url.protocol !== 'postgres:') || url.hostname !== '127.0.0.1'
-    || url.port !== '15432' || databaseName !== 'aurora_sql') {
-    throw new DatabaseConfigurationError('DATABASE_URL must use 127.0.0.1:15432/aurora_sql through the local SSH tunnel.');
+    || (url.port !== '5432' && url.port !== '15432') || databaseName !== 'aurora_sql') {
+    throw new DatabaseConfigurationError('DATABASE_URL must use 127.0.0.1:5432/aurora_sql or 127.0.0.1:15432/aurora_sql.');
   }
   if (url.searchParams.has('sslmode') && url.searchParams.get('sslmode') !== 'disable') {
-    throw new DatabaseConfigurationError('Remove sslmode from DATABASE_URL. The local SSH tunnel does not use PostgreSQL SSL.');
+    throw new DatabaseConfigurationError('Remove sslmode from DATABASE_URL. The loopback connection does not use PostgreSQL SSL.');
   }
 
   return connectionString;
@@ -67,5 +67,5 @@ export function databaseErrorResponse(error: unknown) {
   }
   if (code === '28000') return Response.json({ error: 'PostgreSQL rejected the configured login role or connection rule.' }, { status: 503 });
   if (code === '28P01') return Response.json({ error: 'PostgreSQL rejected the configured password.' }, { status: 503 });
-  return Response.json({ error: 'PostgreSQL is unavailable. Check the local SSH tunnel and DATABASE_URL.' }, { status: 503 });
+  return Response.json({ error: 'PostgreSQL is unavailable. Check DATABASE_URL and the local database port.' }, { status: 503 });
 }

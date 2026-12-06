@@ -27,7 +27,7 @@ import { captureDialogTrigger } from '@/components/ElasticDialog';
 import { GenerationPanelDialog } from '@/components/canvas/nodes/shared/GenerationPanelDialog';
 import styles from '@/components/canvas/nodes/shared/GenerationControls.module.css';
 import { GenerationLoading } from '@/components/workspace/GenerationLoading';
-import { getWorkflowMediaUrl } from '@/lib/media-url';
+import { getImagePreviewUrl, getWorkflowMediaUrl } from '@/lib/media-url';
 import { prepareMaterialFiles, uploadMaterials } from '@/components/canvas/nodes/material/material-import';
 import { storageUploadAccept } from '@/lib/storage-upload-files';
 import { useVideoTask } from '@/features/video-generation/use-video-task';
@@ -180,7 +180,7 @@ function TextNodeToolbar({ id, data }: { id: string; data: WorkflowNode['data'] 
             const Icon = attachment.kind === 'audio' ? Music2 : attachment.kind === 'video' ? Video : attachment.kind === 'file' ? FileText : ImageIcon;
             return <div key={`${attachment.url}-${index}`} className="group relative w-16 shrink-0" title={attachment.name}>
               <div className="relative grid size-16 place-items-center overflow-hidden rounded-xl border border-white/[.12] bg-white/[.035] text-secondary">
-                {attachment.kind === 'image' ? <img src={getWorkflowMediaUrl(attachment)} alt={attachment.name} className="size-full object-cover" />
+                {attachment.kind === 'image' ? <img src={getImagePreviewUrl(attachment)} alt={attachment.name} className="size-full object-cover" />
                   : <Icon size={23} aria-hidden="true" />}
               </div>
               <span className="mt-1 block truncate text-[10px] text-secondary">{attachment.name}</span>
@@ -374,7 +374,7 @@ export function WorkflowNodeCard({ id, data, selected, width, height }: NodeProp
               data.media ? (
                 <div className="relative">
                   {data.media.kind === 'image' ? (
-                    <img className="nowheel block h-auto w-full object-contain" src={data.media.url} alt={data.media.name} draggable={false} />
+                    <img className="nowheel block h-auto w-full object-contain" src={getImagePreviewUrl(data.media)} alt={data.media.name} draggable={false} />
                   ) : data.media.kind === 'video' ? (
                     <NodeVideoPreview key={data.media.url} src={data.media.url} label={data.media.name} onLoadedMetadata={saveMediaDuration} />
                   ) : data.media.kind === 'audio' ? (
@@ -399,7 +399,7 @@ export function WorkflowNodeCard({ id, data, selected, width, height }: NodeProp
             ) : data.kind === 'panorama' ? (
               <div className="relative">
                 {data.media?.kind === 'image' ? (
-                  <PanoramaViewer src={getWorkflowMediaUrl(data.media)} name={data.media.name} interactive={!generatingPanorama} />
+                  <PanoramaViewer src={getImagePreviewUrl(data.media)} name={data.media.name} interactive={!generatingPanorama} />
                 ) : (
                   <div aria-hidden={generatingPanorama || undefined} className="flex aspect-video flex-col items-center justify-center gap-2 text-[#a7a7a7]"><Orbit size={23} strokeWidth={1.5} /><span className="text-[10px]">生成后可拖动环视</span></div>
                 )}
@@ -430,7 +430,7 @@ export function WorkflowNodeCard({ id, data, selected, width, height }: NodeProp
                     {storyboardFrames.map((frame, index) => (
                       <div key={frame.id} className="min-w-0 overflow-hidden" style={{ gridRow: frame.row, gridColumn: frame.column }}>
                         <div className="group/frame relative grid w-full place-items-center overflow-hidden" style={{ aspectRatio: `${frame.width} / ${frame.height}` }}>
-                          <img className="absolute inset-0 h-full w-full object-contain" src={getWorkflowMediaUrl(frame.media)} alt={frame.referenceName} />
+                          <img className="absolute inset-0 h-full w-full object-contain" src={getImagePreviewUrl(frame.media)} alt={frame.referenceName} />
                           <span className="absolute left-1.5 top-1.5 rounded bg-black/75 px-1.5 py-1 text-[9px] font-medium text-white">{String(index + 1).padStart(2, '0')}</span>
                           <StoryboardFrameActions storyboardNodeId={id} frame={frame} />
                         </div>
@@ -448,7 +448,7 @@ export function WorkflowNodeCard({ id, data, selected, width, height }: NodeProp
             ) : data.kind === 'draw' ? (
               data.media?.kind === 'image' ? (
                 <div className="relative">
-                  <img className="block h-auto w-full" src={data.media.url} alt={data.media.name} />
+                  <img className="block h-auto w-full" src={getImagePreviewUrl(data.media)} alt={data.media.name} />
                 </div>
               ) : (
                 <div className="flex min-h-[180px] flex-col items-center justify-center gap-2 px-3 text-center text-[11px] text-secondary">

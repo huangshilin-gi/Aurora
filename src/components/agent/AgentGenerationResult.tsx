@@ -1,6 +1,6 @@
 import { Film, ImageIcon } from 'lucide-react';
 import { Iconfont } from '@/components/Iconfont';
-import { getWorkflowMediaUrl } from '@/lib/media-url';
+import { getImagePreviewUrl } from '@/lib/media-url';
 import type { AgentGeneratedOutput, AgentMessage, AgentWorkflowTask, WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
 import { getAgentOutputNodeId } from '@/features/agent/workflows';
 import { getImagePointsCost, getVideoPointsCost } from '@/features/points/pricing';
@@ -11,7 +11,7 @@ export function AgentOutputThumbnail({ media }: { media?: WorkflowMediaAsset }) 
     return <Icon size={15} className="shrink-0 text-muted" aria-hidden="true" />;
   }
   // eslint-disable-next-line @next/next/no-img-element
-  return <img src={getWorkflowMediaUrl(media)} alt="" className="size-[18px] shrink-0 rounded-[4px] object-cover" loading="lazy" />;
+  return <img src={getImagePreviewUrl(media)} alt="" className="size-[18px] shrink-0 rounded-[4px] object-cover" loading="lazy" />;
 }
 
 export function getAgentTaskOutputs(task: AgentWorkflowTask, node: WorkflowNode | undefined, nodes: Map<string, WorkflowNode>): AgentGeneratedOutput[] {

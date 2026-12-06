@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { AudioLines, ChevronRight, File as FileIcon, Image as ImageIcon, Type, Video } from 'lucide-react';
 import type { IconfontName } from '@/components/Iconfont';
 import type { StoryboardReferenceGridPreview } from '@/features/image-generation/references';
+import { getImagePreviewUrl, getWorkflowMediaUrl } from '@/lib/media-url';
 import type { WorkflowMediaAsset } from '@/lib/workflow-types';
 
 export type PromptReferenceCandidate = {
@@ -108,7 +109,7 @@ function ReferenceMediaMenuItem({ candidate, id, group, active, onHighlight, onC
         + (active ? 'bg-white/[.1]' : 'hover:bg-white/[.08]')}
       onMouseEnter={onHighlight} onClick={onChoose}>
       {candidate.mediaKind === 'image' && candidate.url ? (
-        <img className="size-8 shrink-0 rounded-[9px] object-cover" src={candidate.url} alt="" />
+        <img className="size-8 shrink-0 rounded-[9px] object-cover" src={getImagePreviewUrl(candidate)} alt="" />
       ) : candidate.mediaKind === 'video' && candidate.url ? (
         <ReferenceVideoThumbnail url={candidate.url} className="size-8 rounded-[9px]" />
       ) : (
@@ -171,7 +172,7 @@ function createReferenceChip(candidate: PromptReferenceCandidate, largeText = fa
   }
   if (candidate.mediaKind === 'image') {
     const image = document.createElement('img');
-    image.src = candidate.url;
+    image.src = getImagePreviewUrl(candidate);
     image.alt = '';
     image.draggable = false;
     image.className = `${chipThumbnailClassName} object-cover`;
@@ -298,7 +299,7 @@ export function PromptReferenceText({ value, candidates, largeText = false }: {
         return (
           <span key={index} className={largeText ? largeReferenceChipClassName : referenceChipClassName}
             aria-label={`引用${mediaKindLabels[candidate.mediaKind]}素材 ${label}`} title={candidate.displayName ?? candidate.fileName}>
-            {candidate.mediaKind === 'image' ? <img src={candidate.url} alt="" className={`${chipThumbnailClassName} object-cover`} />
+            {candidate.mediaKind === 'image' ? <img src={getImagePreviewUrl(candidate)} alt="" className={`${chipThumbnailClassName} object-cover`} />
               : candidate.mediaKind === 'video' && candidate.url ? <ReferenceVideoThumbnail url={candidate.url} className={chipThumbnailClassName} />
               : <span className="shrink-0 rounded-[3px] bg-white/[.12] px-1 py-0.5 text-[8px]">{mediaKindLabels[candidate.mediaKind]}</span>}
             <span className="max-w-[140px] truncate">{label}</span>
@@ -1024,7 +1025,7 @@ export function PromptReferenceEditor({
               onClick={() => insertReference(candidate)}
             >
               {candidate.mediaKind === 'image' ? (
-                <img className="h-8 w-8 shrink-0 rounded-[6px] border border-white/[.12] object-cover" src={candidate.url} alt="" />
+                <img className="h-8 w-8 shrink-0 rounded-[6px] border border-white/[.12] object-cover" src={getImagePreviewUrl(candidate)} alt="" />
               ) : candidate.mediaKind === 'video' && candidate.url ? (
                 <ReferenceVideoThumbnail url={candidate.url} className="size-8 rounded-[6px] border border-white/[.12]" />
               ) : (

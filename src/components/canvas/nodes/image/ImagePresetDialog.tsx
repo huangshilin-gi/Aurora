@@ -4,6 +4,7 @@ import { X } from 'lucide-react';
 import { useId, useLayoutEffect, useState } from 'react';
 import { ElasticDialog, type DialogTrigger } from '@/components/ElasticDialog';
 import { imagePresets, type ImagePresetId } from '@/features/image-generation/presets';
+import { getImagePreviewUrl } from '@/lib/media-url';
 import styles from './ImagePresetDialog.module.css';
 
 type Props = {
@@ -39,7 +40,7 @@ export function ImagePresetDialog({ trigger, selectedId, disabled, onConfirm, on
                   className={styles.srOnly} aria-label={preset.label} disabled={disabled}
                   data-preset-focus={preset.id === selectedId || (!selectedId && index === 0) ? '' : undefined} />
                 <span className={styles.preview} aria-hidden="true">
-                  {'previewImage' in preset ? <img className={styles.previewImage} src={preset.previewImage} alt="" draggable={false} /> : null}
+                  {'previewImage' in preset ? <img className={styles.previewImage} src={getImagePreviewUrl(preset.previewImage)} alt="" draggable={false} /> : null}
                 </span>
                 <span className={styles.name}>{preset.label}</span>
               </label>;

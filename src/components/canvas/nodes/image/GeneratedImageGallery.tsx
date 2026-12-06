@@ -5,7 +5,7 @@ import { useReactFlow } from '@xyflow/react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { WorkflowNodeIcon } from '@/components/canvas/WorkflowNodeIcon';
 import { GenerationLoading } from '@/components/workspace/GenerationLoading';
-import { getWorkflowMediaUrl } from '@/lib/media-url';
+import { getImagePreviewUrl } from '@/lib/media-url';
 import { prepareMissingImageNodes } from '@/features/image-generation/workflow';
 import type { WorkflowNode } from '@/lib/workflow-types';
 
@@ -60,7 +60,7 @@ export function GeneratedImageGallery({ id, data }: { id: string; data: Workflow
             {images.map((image, index) => (
               <div key={`${image.storageUrl ?? image.url}-${index}`} className="w-full min-w-full shrink-0" role="group" aria-roledescription="幻灯片"
                 aria-label={`第 ${index + 1} 张，共 ${images.length} 张`} aria-hidden={index !== selectedIndex}>
-                <img className={`block w-full object-contain ${multiple ? 'h-full' : 'h-auto'}`} src={getWorkflowMediaUrl(image)} alt={image.name} draggable={false} loading={index === selectedIndex ? 'eager' : 'lazy'} />
+                <img className={`block w-full object-contain ${multiple ? 'h-full' : 'h-auto'}`} src={getImagePreviewUrl(image)} alt={image.name} draggable={false} loading={index === selectedIndex ? 'eager' : 'lazy'} />
               </div>
             ))}
           </div>

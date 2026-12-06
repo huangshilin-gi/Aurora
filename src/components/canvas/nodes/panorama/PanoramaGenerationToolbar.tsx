@@ -15,6 +15,7 @@ import { panoramaBasePrompt } from '@/features/image-generation/panorama-prompt'
 import { createUniqueReferenceName, extractMentionedReferenceNames, getSupportedImageMimeType, referenceNamePattern } from '@/features/image-generation/references';
 import type { PublicImageProviderConfig } from '@/features/image-generation/types';
 import type { ImageNodeConfig, WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
+import { getImagePreviewUrl, getWorkflowMediaUrl } from '@/lib/media-url';
 
 const maxReferenceCount = 16;
 const maxReferenceImageBytes = 20 * 1024 * 1024;
@@ -234,7 +235,7 @@ export function PanoramaGenerationToolbar({ id, data }: { id: string; data: Work
           {referenceCandidates.length ? (
             <div className="flex flex-wrap gap-2">
               {referenceCandidates.map((candidate) => <div key={candidate.nodeId} className="inline-flex max-w-full items-center gap-1.5 rounded-[8px] border border-white/[.15] bg-black/25 px-1.5 py-1" title={candidate.fileName}>
-                <img className="h-7 w-7 shrink-0 rounded-[5px] object-cover" src={candidate.url} alt="" />
+                <img className="h-7 w-7 shrink-0 rounded-[5px] object-cover" src={getImagePreviewUrl(candidate)} alt="" />
                 <span className="max-w-[150px] truncate text-[11px] text-[#e7e7e7]">@{candidate.referenceName}</span>
               </div>)}
             </div>

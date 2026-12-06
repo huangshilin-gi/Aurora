@@ -6,7 +6,7 @@ import { useContext, useEffect, useRef, useState, type KeyboardEvent, type Point
 import { getDrawingViewport } from '@/features/layer-editing/drawing';
 import { drawImageCrop, fullImageCrop, getCenteredImageCrop, moveImageCrop, resizeImageCrop, type CropHandle } from '@/features/layer-editing/image-crop';
 import { createImageCropMaterial } from '@/features/layer-editing/image-crop-workflow';
-import { getWorkflowMediaUrl } from '@/lib/media-url';
+import { useImageEditPreview } from '@/features/layer-editing/use-image-edit-preview';
 import type { DrawingCrop, WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
 import { WorkflowNodeActionContext } from '../shared/WorkflowNodeActions';
 
@@ -24,21 +24,33 @@ const buttonClass = 'inline-flex min-h-9 items-center justify-center gap-1.5 whi
 export function ImageCropEditor({ id, media, onClose }: { id: string; media: WorkflowMediaAsset; onClose: () => void }) {
   const flow = useReactFlow<WorkflowNode>();
   const actions = useContext(WorkflowNodeActionContext);
-  const imageRef = useRef<HTMLImageElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const gesture = useRef<CropGesture | null>(null);
   const inFlight = useRef<AbortController | null>(null);
   const [originalViewport] = useState(() => flow.getViewport());
-  const [dimensions, setDimensions] = useState<{ width: number; height: number }>();
+  const { previewUrl, dimensions, originalDimensions, onPreviewLoad, loadOriginal } = useImageEditPreview(media);
   const [selection, setSelection] = useState(fullImageCrop);
   const [aspectRatio, setAspectRatio] = useState<number>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const url = getWorkflowMediaUrl(media);
   const ratio = aspectRatio && dimensions ? aspectRatio * dimensions.height / dimensions.width : undefined;
   const valid = Boolean(dimensions && selection.width * dimensions.width >= 1 && selection.height * dimensions.height >= 1);
-  const pixels = valid && dimensions ? getDrawingViewport(dimensions, selection) : undefined;
+  const pixels = valid && originalDimensions ? getDrawingViewport(originalDimensions, selection) : undefined;
+
+  const handlePreviewLoad = (image: HTMLImageElement) => {
+    const canvas = canvasRef.current;
+    const context = canvas?.getContext('2d');
+    if (!canvas || !context) {
+      setError('无法初始化画布，请刷新页面后重试。');
+      return;
+    }
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    context.drawImage(image, 0, 0);
+    onPreviewLoad(image);
+  };
 
   useEffect(() => () => inFlight.current?.abort(), []);
   useEffect(() => {
@@ -144,13 +156,13 @@ export function ImageCropEditor({ id, media, onClose }: { id: string; media: Wor
   };
 
   const confirm = async () => {
-    const image = imageRef.current;
-    if (!image || !valid || inFlight.current || gesture.current) return;
+    if (!dimensions || !valid || inFlight.current || gesture.current) return;
     const controller = new AbortController();
     inFlight.current = controller;
     setError('');
     setBusy(true);
     try {
+      const image = await loadOriginal();
       const result = await createImageCropMaterial({ id, source: media, image, crop: selection, flow,
         signal: controller.signal, beforeCreate: actions.beforeCreate });
       const parent = flow.getNode(id);
@@ -173,10 +185,10 @@ export function ImageCropEditor({ id, media, onClose }: { id: string; media: Wor
       className="nodrag nopan nowheel relative cursor-crosshair touch-none select-none overflow-hidden outline-none focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-white/60"
       onPointerDown={startCropGesture} onPointerMove={(event) => updateCropGesture(event)} onPointerUp={(event) => updateCropGesture(event, true)}
       onPointerCancel={cancelCropGesture} onLostPointerCapture={cancelCropGesture} onKeyDown={handleKeyDown} onClick={(event) => event.stopPropagation()}>
-      <img ref={imageRef} src={url} alt={media.name} draggable={false} crossOrigin={/^https?:/i.test(url) ? 'anonymous' : undefined}
-        className="pointer-events-none block h-auto w-full"
-        onLoad={({ currentTarget }) => setDimensions({ width: currentTarget.naturalWidth, height: currentTarget.naturalHeight })}
-        onError={() => { setDimensions(undefined); setError('无法读取原图，请重新打开裁剪工具。'); }} />
+      <canvas ref={canvasRef} className="pointer-events-none block h-auto w-full" aria-hidden="true" />
+      <img src={previewUrl} alt="" draggable={false}
+        className="hidden" onLoad={({ currentTarget }) => handlePreviewLoad(currentTarget)}
+        onError={() => setError('无法加载预览图，请重新打开裁剪工具。')} />
       {dimensions ? <div data-crop-selection className={`absolute border border-[rgb(255_255_255)] shadow-[0_0_0_9999px_rgb(0_0_0/.58)] ${selection.width < 1 || selection.height < 1 ? 'cursor-move' : 'cursor-crosshair'}`}
         style={{ left: `${selection.x * 100}%`, top: `${selection.y * 100}%`, width: `${selection.width * 100}%`, height: `${selection.height * 100}%` }}>
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3">

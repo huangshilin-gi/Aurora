@@ -10,7 +10,7 @@ import {
   type CreationGenerationRecord,
 } from './creation-records';
 import type { WorkflowMediaAsset } from '@/lib/workflow-types';
-import { getWorkflowMediaUrl } from '@/lib/media-url';
+import { getImagePreviewUrl, getWorkflowMediaUrl } from '@/lib/media-url';
 import { GenerationLoading } from '@/components/workspace/GenerationLoading';
 import { captureDialogTrigger, ElasticDialog, type DialogTrigger } from '@/components/ElasticDialog';
 import { Iconfont } from '@/components/Iconfont';
@@ -138,7 +138,7 @@ function CreationResultCard({ record, onDelete }: { record: CreationGenerationRe
       ) : isImage && images.length ? (
         <div className={`grid gap-1 bg-[#111111] ${images.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
           {images.map((image) => {
-            const src = image.storageUrl ?? image.url;
+            const src = getImagePreviewUrl(image);
             return <img key={src} className="aspect-square w-full max-h-[520px] object-contain" src={src} alt={image.name} loading="lazy"
               onMouseEnter={(event) => showImagePreview(event.currentTarget, src, image.name)} onMouseLeave={hideImagePreview} />;
           })}

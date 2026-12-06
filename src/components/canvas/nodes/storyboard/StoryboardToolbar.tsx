@@ -7,7 +7,7 @@ import { shallow } from 'zustand/shallow';
 import { getSupportedImageMimeType } from '@/features/image-generation/references';
 import { getStoryboardSourceNodes, getStoryboardSourceOptions, getSelectedStoryboardSource, directStoryboardSourceValue } from '@/features/storyboard/source';
 import { StoryboardGridPreview } from './StoryboardGridPreview';
-import { getWorkflowMediaUrl } from '@/lib/media-url';
+import { getImagePreviewUrl, getWorkflowMediaUrl } from '@/lib/media-url';
 import type { WorkflowNode } from '@/lib/workflow-types';
 import { prepareMaterialFiles, uploadMaterials } from '@/components/canvas/nodes/material/material-import';
 import { runStoryboardNode } from '@/features/storyboard/workflow';
@@ -153,7 +153,7 @@ export function StoryboardToolbar({ id, data }: { id: string; data: WorkflowNode
         {sourceMedia?.url ? (
           <div className="mb-3 rounded-[12px] border border-white/[.1] bg-black/15 p-2">
             <span className="mb-2 block truncate text-[10px] text-muted" title={sourceMedia.name}>原图预览 · {sourceMedia.name}</span>
-            <StoryboardGridPreview src={getWorkflowMediaUrl(sourceMedia)} alt={sourceMedia.name} rows={rows} columns={columns} maxHeight={230} />
+            <StoryboardGridPreview src={getImagePreviewUrl(sourceMedia)} alt={sourceMedia.name} rows={rows} columns={columns} maxHeight={230} />
           </div>
         ) : null}
         {uploadError ? <p role="alert" className="mb-3 text-[10px] leading-5 text-red-200">{uploadError}</p> : null}

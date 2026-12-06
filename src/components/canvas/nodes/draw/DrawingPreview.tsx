@@ -1,4 +1,4 @@
-import type { MouseEventHandler, PointerEventHandler, ReactNode } from 'react';
+import { useEffect, useRef, type MouseEventHandler, type PointerEventHandler, type ReactNode } from 'react';
 import { drawingFontFamily, getDrawingMarkBounds, getDrawingTextBounds, getDrawingTextSize, getDrawingViewport } from '@/features/layer-editing/drawing';
 import type { DrawingCrop, DrawingMark } from '@/lib/workflow-types';
 
@@ -55,6 +55,7 @@ function renderMark(mark: DrawingMark, width: number, height: number, onDoubleCl
 
 type Props = {
   url: string;
+  previewImage?: HTMLImageElement;
   sourceName: string;
   dimensions: { width: number; height: number };
   marks: DrawingMark[];
@@ -72,14 +73,25 @@ type Props = {
   onPointerCancel: PointerEventHandler<SVGSVGElement>;
 };
 
-export function DrawingPreview({ url, sourceName, dimensions, marks, crop, cropping, selection, selectedMarkId, editingMarkId, children, svgChildren, onDoubleClick, ...events }: Props) {
+export function DrawingPreview({ url, previewImage, sourceName, dimensions, marks, crop, cropping, selection, selectedMarkId, editingMarkId, children, svgChildren, onDoubleClick, ...events }: Props) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const viewport = getDrawingViewport(dimensions, cropping ? undefined : crop);
   const selected = selection ? getDrawingViewport(dimensions, selection) : undefined;
   const selectedMark = selectedMarkId ? marks.find((mark) => mark.id === selectedMarkId) : undefined;
   const selectedBounds = selectedMark ? getDrawingMarkBounds(selectedMark, dimensions) : undefined;
+  useEffect(() => {
+    if (!previewImage) return;
+    const canvas = canvasRef.current;
+    const context = canvas?.getContext('2d');
+    if (!canvas || !context) return;
+    canvas.width = dimensions.width;
+    canvas.height = dimensions.height;
+    context.drawImage(previewImage, 0, 0, dimensions.width, dimensions.height);
+  }, [dimensions.height, dimensions.width, previewImage]);
   return <div className="relative w-full touch-none select-none bg-black/30" style={{ aspectRatio: `${viewport.width} / ${viewport.height}` }}>
+    {previewImage ? <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true" /> : null}
     <svg {...events} className="absolute inset-0 h-full w-full touch-none cursor-crosshair" viewBox={`${viewport.x} ${viewport.y} ${viewport.width} ${viewport.height}`} aria-label={`图层编辑区域：${sourceName}`} role="img">
-      <image href={url} width={dimensions.width} height={dimensions.height} />
+      {!previewImage ? <image href={url} width={dimensions.width} height={dimensions.height} /> : null}
       {marks.filter((mark) => mark.id !== editingMarkId).map((mark) => renderMark(mark, dimensions.width, dimensions.height, mark.tool === 'text' ? onDoubleClick : undefined))}
       {selectedMark && selectedBounds ? <rect x={selectedBounds.x} y={selectedBounds.y} width={Math.max(4, selectedBounds.width)} height={Math.max(4, selectedBounds.height)} fill="none" stroke="white" strokeWidth={1} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" pointerEvents="none" /> : null}
       {selectedMark?.tool === 'text' && selectedBounds ? [[selectedBounds.x, selectedBounds.y], [selectedBounds.x + selectedBounds.width, selectedBounds.y],

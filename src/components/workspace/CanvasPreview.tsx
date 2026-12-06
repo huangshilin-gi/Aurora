@@ -5,7 +5,7 @@ import { Iconfont } from '@/components/Iconfont';
 import type { WorkflowMediaAsset } from '@/lib/workflow-types';
 import { CanvasMediaSession } from '@/features/workspaces/canvas-repository';
 import type { CanvasPreviewMedia, CanvasSummary } from '@/features/workspaces/types';
-import { getWorkflowMediaUrl } from '@/lib/media-url';
+import { getImagePreviewUrl, getWorkflowMediaUrl } from '@/lib/media-url';
 
 type ResolvedPreview = { key: string; media: WorkflowMediaAsset | null };
 
@@ -65,7 +65,7 @@ export function CanvasPreview({ preview, previewMedia }: {
   const media = resolvedPreview?.key === mediaKey ? resolvedPreview.media : undefined;
   if (mediaKey && media === undefined) return <div className="h-full w-full bg-[#16161a]" aria-hidden="true" />;
   if (media?.kind === 'image') return (
-    <img src={getWorkflowMediaUrl(media)} alt="" className="block h-full w-full object-cover" loading="lazy" decoding="async" draggable={false} />
+    <img src={getImagePreviewUrl(media)} alt="" className="block h-full w-full object-cover" loading="lazy" decoding="async" draggable={false} />
   );
   if (media?.kind === 'video') return (
     <video
