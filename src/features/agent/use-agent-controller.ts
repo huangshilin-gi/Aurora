@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { ReactFlowInstance } from '@xyflow/react';
 import type { AgentAttachment, AgentExecutionStep, AgentImageSetProposal, AgentPlan, AgentMessage, AgentProductProfile, AgentResultSummary, AgentWorkflowTask, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
+import type { AgentChatModelId } from '@/lib/agent-models';
 import { extractMentionedReferenceNames } from '@/features/image-generation/references';
 import { getImageNodeConfig, imageWorkflowSignature } from '@/features/image-generation/workflow';
 import { buildAgentImageRevision, buildAgentImageSetWorkflows, buildAgentImageWorkflow, buildAgentMotionCaptureWorkflow, buildAgentStoryboardWorkflow, buildAgentVideoWorkflow, getAgentOutputNodeId, getAgentTaskStatus } from './workflows';
@@ -46,7 +47,7 @@ function isCancelledReply(message: AgentMessage | undefined) {
 }
 
 export function useAgentController({ sessionId, flow, messages, setMessages, prompt, setPrompt, images, attachments, isUploading,
-  clearAttachments, saveHistory, onBeforeBuild, flush, focusNodes, generation, generationReady,
+  clearAttachments, saveHistory, onBeforeBuild, flush, focusNodes, generation, generationReady, chatModel,
 }: {
   sessionId: string;
   flow: ReactFlowInstance<WorkflowNode, WorkflowEdge>;
@@ -59,6 +60,7 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
   isUploading: boolean;
   generation: AgentGenerationSelection;
   generationReady: boolean;
+  chatModel?: AgentChatModelId;
   clearAttachments: () => void;
   saveHistory: () => void;
   onBeforeBuild: () => void;
@@ -160,7 +162,7 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
     }
     try {
       const response = await fetch('/api/agent/results', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jobs, skillId, revision: Boolean(tasks[0]?.revision) }),
+        body: JSON.stringify({ jobs, skillId, chatModel, revision: Boolean(tasks[0]?.revision) }),
         signal });
       if (!response.ok) throw new Error('结果汇总失败。');
       const { summary } = await response.json() as { summary?: AgentResultSummary };
@@ -337,7 +339,7 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
       if (pendingProposal) canvas.pendingProposal = pendingProposal;
       const response = await fetch('/api/agent/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ messages: history.map(({ role, text: content, attachments }) => ({ role, content, attachments })), canvas,
-          generationReady, ...(generationReady ? { generation } : {}) }), signal: controller.signal });
+          chatModel, generationReady, ...(generationReady ? { generation } : {}) }), signal: controller.signal });
       if (!response.ok) {
         const payload = await response.json().catch(() => null) as { error?: string } | null;
         throw new Error(payload?.error || '对话请求失败，请稍后重试。');

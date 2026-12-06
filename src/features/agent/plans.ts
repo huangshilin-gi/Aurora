@@ -9,6 +9,7 @@ import { maxImageCount } from '@/features/image-generation/count';
 import { imagePlanAspectRatios, imagePlanSizes, type AgentGenerationSelection } from './generation-settings';
 import type { ImageAspectRatio } from '@/features/image-generation/types';
 import { replaceMotionCaptureSourceAlias } from './motion-capture-label';
+import { agentToolPrompts } from './prompt';
 
 export { imagePlanAspectRatios, imagePlanSizes } from './generation-settings';
 export const maxImageSetPlanItems = 12;
@@ -32,6 +33,8 @@ export type AgentPlanningContext = {
   visualAssets?: Array<{ referenceName: string; fileName: string; mimeType: string; url: string; storageUrl?: string; selected?: boolean }>;
   visualAnalysis?: string;
   visualAnalysisFailed?: true;
+  webSearchResults?: DoubaoSearchResult[];
+  webSearchStatus?: 'unavailable' | 'no-results';
   productSearchResults?: Array<DoubaoSearchResult & { referenceNames?: string[] }>;
   productSearchArchive?: ProductEvidence[];
   previousProductProfiles?: AgentProductProfile[];
@@ -72,14 +75,14 @@ export const imagePlanSchema = {
   type: 'object', additionalProperties: false,
   required: ['title', 'summary', 'prompt', 'referenceNames', 'aspectRatio', 'size', 'model', 'count'],
   properties: {
-    title: { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S', description: '简短的方案名称' },
-    summary: { type: 'string', minLength: 1, maxLength: 2000, pattern: '\\S', description: '用中文简要说明画面、参考图用途和生成设置。参考图由生图节点直接引用。生成前不要声称已经完成' },
-    prompt: { type: 'string', minLength: 1, maxLength: 12_000, pattern: '\\S', description: '生图节点的完整提示词。保留用户的主体、背景、动作与构图要求；修改需合并上一版提示词。@引用必须使用给定素材名' },
-    referenceNames: { type: 'array', items: { type: 'string', pattern: referenceNamePattern.source }, maxItems: 16, description: '提示词中所有唯一@引用，按首次出现顺序排列；保留用户本轮全部显式引用' },
+    title: { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S', description: agentToolPrompts.imagePlan.title },
+    summary: { type: 'string', minLength: 1, maxLength: 2000, pattern: '\\S', description: agentToolPrompts.imagePlan.summary },
+    prompt: { type: 'string', minLength: 1, maxLength: 12_000, pattern: '\\S', description: agentToolPrompts.imagePlan.prompt },
+    referenceNames: { type: 'array', items: { type: 'string', pattern: referenceNamePattern.source }, maxItems: 16, description: agentToolPrompts.imagePlan.referenceNames },
     aspectRatio: { type: 'string', enum: imagePlanAspectRatios },
     size: { type: 'string', enum: imagePlanSizes },
-    model: { type: 'string', minLength: 1, description: '系统提供的可用生图模型名称' },
-    count: { type: 'integer', minimum: 1, maximum: maxImageCount, description: '按当前技能和用户需求规划的生成张数。通过同一个生图节点一次请求生成' },
+    model: { type: 'string', minLength: 1, description: agentToolPrompts.imagePlan.model },
+    count: { type: 'integer', minimum: 1, maximum: maxImageCount, description: agentToolPrompts.imagePlan.count },
   },
 } satisfies Schema;
 
@@ -110,9 +113,9 @@ export function createAgentStoryboardPlanSchema(context: AgentPlanningContext): 
       kind: { type: 'string', enum: ['storyboard'] },
       title: { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S' },
       summary: { type: 'string', minLength: 1, maxLength: 1000, pattern: '\\S' },
-      sourceImageName: { type: 'string', enum: available, description: '从图片素材目录选择要裁切的原图' },
-      rows: { type: 'integer', minimum: 1, maximum: 6, description: '网格行数。用户未说明网格大小或行列时先追问，不要擅自假定' },
-      columns: { type: 'integer', minimum: 1, maximum: 6, description: '网格列数。用户未说明网格大小或行列时先追问，不要擅自假定' },
+      sourceImageName: { type: 'string', enum: available, description: agentToolPrompts.storyboardPlan.sourceImageName },
+      rows: { type: 'integer', minimum: 1, maximum: 6, description: agentToolPrompts.storyboardPlan.rows },
+      columns: { type: 'integer', minimum: 1, maximum: 6, description: agentToolPrompts.storyboardPlan.columns },
     },
   };
 }
@@ -135,11 +138,11 @@ export function createAgentMotionCapturePlanSchema(context: AgentPlanningContext
     properties: {
       kind: { type: 'string', enum: ['motion-capture'] },
       title: { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S' },
-      summary: { type: 'string', minLength: 1, maxLength: 1000, pattern: '\\S', description: '简述深度处理计划，提及视频时使用素材目录中的文件名 fileName' },
-      sourceVideoName: { type: 'string', enum: available, description: '从视频素材目录选择需要进行深度捕捉或灰度深度处理的视频' },
-      quality: { type: 'string', enum: ['low', 'medium', 'high'], description: '用户未指定精度时用 medium' },
-      contrast: { type: 'number', minimum: 0.5, maximum: 2, description: '深度对比度。用户未指定时用 1' },
-      invert: { type: 'boolean', description: '用户未指定灰阶方向时为 false' },
+      summary: { type: 'string', minLength: 1, maxLength: 1000, pattern: '\\S', description: agentToolPrompts.motionCapturePlan.summary },
+      sourceVideoName: { type: 'string', enum: available, description: agentToolPrompts.motionCapturePlan.sourceVideoName },
+      quality: { type: 'string', enum: ['low', 'medium', 'high'], description: agentToolPrompts.motionCapturePlan.quality },
+      contrast: { type: 'number', minimum: 0.5, maximum: 2, description: agentToolPrompts.motionCapturePlan.contrast },
+      invert: { type: 'boolean', description: agentToolPrompts.motionCapturePlan.invert },
     },
   };
 }

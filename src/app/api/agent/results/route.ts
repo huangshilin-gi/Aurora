@@ -1,4 +1,5 @@
 import { getAgentResultSummary } from '@/lib/agent';
+import { resolveAgentChatModel } from '@/lib/agent-models';
 import { requirePointsUser } from '@/lib/points';
 import { loadAgentSkills } from '@/features/agent/skill-registry';
 import { isAgentProviderTimeout } from '@/features/agent/errors';
@@ -13,6 +14,10 @@ export async function POST(request: Request) {
   const body: unknown = await request.json().catch(() => null);
   if (!isRecord(body) || !Array.isArray(body.jobs) || body.jobs.length < 1 || body.jobs.length > 12) {
     return Response.json({ error: '生成结果格式无效。' }, { status: 400 });
+  }
+  const chatModel = resolveAgentChatModel(body.chatModel);
+  if (body.chatModel !== undefined && !chatModel) {
+    return Response.json({ error: '所选对话模型不可用，请刷新页面后重新选择。' }, { status: 400 });
   }
   const jobs = [];
   for (const job of body.jobs) {
@@ -32,7 +37,7 @@ export async function POST(request: Request) {
     const skill = typeof body.skillId === 'string' ? (await loadAgentSkills()).find(({ id }) => id === body.skillId) : undefined;
     const skillRules = skill?.body.match(/^## 生成结果总结\r?\n([\s\S]*?)(?=\r?\n## |$)/m)?.[1]?.trim();
     request.signal.throwIfAborted();
-    const summary = await getAgentResultSummary({ jobs, revision: body.revision === true }, skillRules, request.signal);
+    const summary = await getAgentResultSummary({ jobs, revision: body.revision === true }, skillRules, request.signal, chatModel);
     return Response.json({ summary });
   } catch (error) {
     if (request.signal.aborted) return new Response(null, { status: 499 });

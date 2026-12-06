@@ -22,7 +22,7 @@ const { runVideoNodeGeneration, videoWorkflowSignature } = feature('video-genera
 const { getVideoReferences } = feature('video-generation/references');
 const { duplicateWorkflowSelection, isCanvasAssetDraggable, canvasAssetDragType } = load(path.join(root, 'src/lib/workflow-operations.ts'));
 const { clearCanvasAssetDrag, readCanvasAssetDrag, registerCanvasAssetDrag } = load(path.join(root, 'src/lib/canvas-asset-drag.ts'));
-const { syncWorkflowReferenceAssets } = load(path.join(root, 'src/lib/workflow-reference-assets.ts'));
+const { getConnectedWorkflowNodeIds, syncWorkflowReferenceAssets } = load(path.join(root, 'src/lib/workflow-reference-assets.ts'));
 const { getNextTextNodeTitle, renameWorkflowNode, replaceReferenceName } = load(path.join(root, 'src/lib/workflow-node-names.ts'));
 const { createStoryboardFrameName, referenceNamePattern } = feature('image-generation/references');
 const { getPresetReferencePrompt, multiAngleGridPresetId, multiAngleGridPresetLabel, characterThreeViewPresetId,
@@ -38,6 +38,25 @@ function flowFor(nodes, edges = []) {
   return { getNodes: () => nodes, getEdges: () => edges,
     updateNodeData: (id, data) => { nodes = nodes.map((entry) => entry.id === id ? { ...entry, data: { ...entry.data, ...data } } : entry); } };
 }
+
+test('asset reference filtering follows both ends of a workflow and stops at disconnected or missing nodes', () => {
+  const nodes = [
+    { id: 'source', data: {} },
+    { id: 'middle', data: {} },
+    { id: 'output', data: {} },
+    { id: 'sibling', data: { drawSourceNodeId: 'source' } },
+    { id: 'isolated', data: { storyboardSourceNodeId: 'missing' } },
+  ];
+  const edges = [
+    { source: 'source', target: 'middle' },
+    { source: 'middle', target: 'output', data: { imageReferences: [] } },
+    { source: 'output', target: 'source' },
+    { source: 'middle', target: 'missing' },
+  ];
+  assert.deepEqual(getConnectedWorkflowNodeIds(nodes, edges, 'middle'), new Set(['source', 'middle', 'output', 'sibling']));
+  assert.deepEqual(getConnectedWorkflowNodeIds(nodes, edges, 'isolated'), new Set(['isolated']));
+  assert.deepEqual(getConnectedWorkflowNodeIds(nodes, edges, 'missing'), new Set());
+});
 
 test('storyboard names use the custom material alias and one-based row-column coordinates', () => {
   const source = { kind: 'material', title: '旧节点名', referenceName: '主角定稿' };

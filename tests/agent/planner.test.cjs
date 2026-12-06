@@ -26,15 +26,94 @@ function configureModel(t, provider = 'openai', strict = 'true', baseUrl = 'http
   t.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
 }
 
-function skillRouteResponse(body, skillId = 'general') {
-  if (body.tool_choice?.function?.name !== 'select_agent_skill') return null;
-  const args = { skillId, toolIds: [], confidence: 1, reason: '测试路由结果' };
+function modelToolResponse(name, args) {
   const event = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: 'fixture-skill-route', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
-  return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'route-call', type: 'function', function: { name: 'select_agent_skill', arguments: JSON.stringify(args) } }] })
+  return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'route-call', type: 'function', function: { name, arguments: JSON.stringify(args) } }] })
     + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
 }
 
+function skillRouteResponse(body, skillId = 'general') {
+  if (body.tool_choice?.function?.name !== 'select_agent_skill') return null;
+  return modelToolResponse('select_agent_skill', { skillId, toolIds: [], confidence: 1, reason: '测试路由结果' });
+}
+
 const generalSkillRouteResponse = (body) => skillRouteResponse(body);
+
+test('selected Ark chat models use the Responses API for routing, planning, and results', async (t) => {
+  configureModel(t, 'openai', 'false', 'https://api.deepseek.com');
+  process.env.CHAT_MODEL = 'deepseek-v4-pro';
+  const previous = { ARK_API_KEY: process.env.ARK_API_KEY, ARK_BASE_URL: process.env.ARK_BASE_URL };
+  Object.assign(process.env, { ARK_API_KEY: 'fixture-ark-key', ARK_BASE_URL: 'https://ark.fixture.invalid/api/v3' });
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const load = createLoader();
+  const { getAgentChatModels, resolveAgentChatModel } = load(path.join(root, 'src/lib/agent-models.ts'));
+  const { POST: chat } = load(path.join(root, 'src/app/api/agent/chat/route.ts'));
+  const { POST: summarize } = load(path.join(root, 'src/app/api/agent/results/route.ts'));
+  assert.deepEqual(getAgentChatModels().map(({ label }) => label), [
+    'doubao-seed-evolving', '（官）deepseek-v4-pro', '（Dou）deepseek-v4-pro', 'doubao-seed-2-1-lite',
+  ]);
+  const responses = {
+    select_agent_skill: { skillId: 'general', toolIds: [], confidence: 1, reason: '普通对话' },
+    submit_agent_response: { kind: 'reply', message: '你好。' },
+    submit_generation_summary: { text: '已生成 1 张图片。', table: null },
+  };
+  const calls = [];
+  let incomplete = false;
+  t.mock.method(global, 'fetch', async (input, options) => {
+    const request = new Request(input, options);
+    assert.equal(request.url, 'https://ark.fixture.invalid/api/v3/responses');
+    assert.equal(request.headers.get('authorization'), 'Bearer fixture-ark-key');
+    const { model, input: messages, tools, tool_choice: choice, stream, store } = await request.json();
+    assert.ok(messages.every(({ content }) => typeof content === 'string'));
+    assert.equal(messages[0].role, 'system');
+    assert.deepEqual(choice, { type: 'function', name: tools[0].name });
+    assert.ok(tools[0].parameters && tools[0].strict === false && !tools[0].function);
+    assert.equal(stream, false);
+    assert.equal(store, false);
+    calls.push([model, choice.name]);
+    return Response.json({
+      status: incomplete && choice.name === 'submit_agent_response' ? 'incomplete' : 'completed',
+      output: [{ type: 'function_call', call_id: 'fixture-call', name: choice.name, arguments: JSON.stringify(responses[choice.name]) }],
+    });
+  });
+  const chatRequest = (chatModel) => new Request('http://localhost/api/agent/chat', {
+    method: 'POST', body: JSON.stringify({ chatModel, messages: [{ role: 'user', content: '你好' }] }),
+  });
+  const resultRequest = (chatModel) => new Request('http://localhost/api/agent/results', {
+    method: 'POST', body: JSON.stringify({ chatModel, jobs: [{ title: '草地', direction: '水彩', kind: 'image', outputs: [{ title: '草地' }] }] }),
+  });
+  for (const [id, model] of [[undefined, 'doubao-seed-evolving'], ['ark-deepseek-v4-pro', 'deepseek-v4-pro-ga-260813'],
+    ['doubao-seed-2-1-lite', 'doubao-seed-2-1-lite-260915'], ['doubao-seed-evolving', 'doubao-seed-evolving']]) {
+    const result = await chat(chatRequest(id));
+    assert.match(await result.text(), /"type":"token","token":"你好。"/u);
+    const summary = await summarize(resultRequest(id));
+    assert.deepEqual(await summary.json(), { summary: { text: '已生成 1 张图片。' } });
+    assert.deepEqual(calls.slice(-3), Object.keys(responses).map((name) => [model, name]));
+  }
+  const plan = { title: '草地', summary: '生成水彩草地插画。', prompt: '阳光下的草地，水彩插画。',
+    referenceNames: [], aspectRatio: '4:3', size: '2K', model: 'doubao-seedream-4-0-20260415', count: 1 };
+  responses.submit_agent_response = { kind: 'image_workflow', plan };
+  assert.match(await (await chat(chatRequest('doubao-seed-2-1-lite'))).text(), /"type":"workflow"/u);
+  responses.submit_agent_response = { kind: 'image_workflow', plan: { ...plan, referenceNames: ['unknown'] } };
+  const invalid = await (await chat(chatRequest('doubao-seed-2-1-lite'))).text();
+  assert.match(invalid, /"type":"error"/u);
+  assert.doesNotMatch(invalid, /"type":"workflow"/u);
+  incomplete = true;
+  const failed = await (await chat(chatRequest('doubao-seed-evolving'))).text();
+  assert.match(failed, /"type":"error"/u);
+  assert.doesNotMatch(failed, /"type":"(?:token|workflow|done)"/u);
+  const before = calls.length;
+  assert.equal((await chat(chatRequest('unknown-model'))).status, 400);
+  delete process.env.ARK_API_KEY;
+  assert.equal(resolveAgentChatModel(undefined), 'configured');
+  assert.equal((await summarize(resultRequest('doubao-seed-evolving'))).status, 400);
+  assert.equal(calls.length, before);
+});
 
 test('result summaries use one text model request and keep the skill’s table rules', async (t) => {
   configureModel(t);
@@ -173,7 +252,7 @@ test('the Agent can send a general canvas-tool request while generation settings
   let messages = [];
   const agent = useAgentController({
     sessionId: 'canvas-tools', prompt: '帮我把这张图做宫格裁剪', messages, images: [], attachments: [],
-    isUploading: false, generationReady: false,
+    isUploading: false, generationReady: false, chatModel: 'doubao-seed-evolving',
     generation: { kind: 'image', model: '', aspectRatio: '16:9', size: '2K', modelMode: 'auto', aspectRatioMode: 'auto', sizeMode: 'auto' },
     flow: { getNodes: () => [], getEdges: () => [] },
     setMessages(update) { messages = update(messages); }, setPrompt() {}, clearAttachments() {},
@@ -181,6 +260,7 @@ test('the Agent can send a general canvas-tool request while generation settings
   });
 
   await agent.send();
+  assert.equal(requestBody.chatModel, 'doubao-seed-evolving');
   assert.equal(requestBody.generationReady, false);
   assert.equal(Object.hasOwn(requestBody, 'generation'), false);
   assert.equal(messages.at(-1).text, '你想按几行几列裁切？');
@@ -349,9 +429,9 @@ test('a full ecommerce image set requires confirmation before generation', async
   assert.equal(frames[2].proposal.items.length, 2);
   assert.equal(requests.length, 2);
   assert.equal(requests[0].tool_choice.function.name, 'select_agent_skill');
-  assert.deepEqual(requests[0].tools[0].function.parameters.required, ['skillId', 'toolIds', 'confidence', 'reason', 'supportingSkillIds']);
+  assert.deepEqual(requests[0].tools[0].function.parameters.required, ['skillId', 'toolIds', 'searchQuery', 'confidence', 'reason', 'supportingSkillIds']);
   assert.deepEqual(requests[0].tools[0].function.parameters.properties.toolIds.items.enum, ['visual-analysis', 'web-search']);
-  assert.ok(requests[0].messages[0].content.includes('本轮要求展示的品牌、型号、性能、材质、尺寸等关键事实缺失'));
+  assert.ok(requests[0].messages.some(({ content }) => content.includes('本轮要求展示的品牌、型号、性能、材质、尺寸等关键事实缺失')));
   assert.ok(requests[1].tools[0].function.parameters.properties.kind.enum.includes('image_set_proposal'));
   assert.ok(!requests[1].tools[0].function.parameters.properties.kind.enum.includes('image_set_workflow'));
   assert.ok(requests[1].messages.some((message) => message.role === 'system' && message.content.includes('电商素材设计')));
@@ -495,7 +575,7 @@ test('image follow-ups reuse the target skill and only expose that node for edit
   };
   const firstEdit = '@生成图-5 这张摄影图变形了，换成自然风景背景';
   const secondEdit = '不对呀，背面摄像头跑到屏幕前了，屏幕应该显示背景里的风景';
-  const newTask = '再做一张全新的音乐节海报，用旧图的颜色作为参考';
+  const newTask = '再做一张水彩插画，用旧图的颜色作为参考';
   let latestRequest;
   const provider = t.mock.method(global, 'fetch', async (input, options) => {
     const body = JSON.parse(options?.body ?? await input.text());
@@ -511,7 +591,7 @@ test('image follow-ups reuse the target skill and only expose that node for edit
       assert.ok(parameters.properties.kind.enum.includes('image_workflow'));
       assert.ok(!parameters.properties.kind.enum.includes('image_revision'));
       assert.deepEqual(body.messages.filter(({ role }) => role === 'user').map(({ content }) => content), [newTask]);
-      args = { kind: 'image_workflow', message: null, plan: { ...plan, title: '音乐节海报' } };
+      args = { kind: 'image_workflow', message: null, plan: { ...plan, title: '水彩插画' } };
     } else {
       assert.ok(body.messages.some(({ content }) => content.includes('电商素材设计')));
       assert.deepEqual(parameters.properties.kind.enum, ['reply', 'clarification', 'image_revision']);
@@ -567,7 +647,7 @@ test('one marketplace detail image uses the ecommerce skill and starts directly 
     if (toolName === 'select_agent_skill') {
       const { enum: skillIds } = body.tools[0].function.parameters.properties.skillId;
       assert.ok(!skillIds.includes('ecommerce-single-image'));
-      assert.match(body.messages[0].content, /商品营销主图、详情图、卖点图和电商套图/u);
+      assert.match(body.messages[0].content, /有与本轮相关的商品参考图时.*白底主图、详情图.*电商套图/u);
     } else {
       assert.ok(body.tools[0].function.parameters.properties.kind.enum.includes('image_set_workflow'));
     }
@@ -593,15 +673,22 @@ test('one marketplace detail image uses the ecommerce skill and starts directly 
   assert.equal(frames[2].proposal.items[0].plan.count, 1);
 });
 
-test('a mixed ecommerce image request injects and reports creative design for its poster slot', async (t) => {
+test('a mixed ecommerce image request injects and reports the supporting skills selected by the router', async (t) => {
   configureModel(t);
   const load = createLoader();
   const agent = load(path.join(root, 'src/lib/agent.ts'));
   const storage = load(path.join(root, 'src/lib/tos-storage.ts'));
   t.mock.method(storage, 'isTosPublicObjectUrl', () => true);
-  t.mock.method(agent, 'routeAgentSkill', async (_text, _canvas, skills) => ({
-    skill: skills.find(({ id }) => id === 'ecommerce-image-set'), tools: [], supportingSkills: [],
-  }));
+  let supportingSkillIds;
+  t.mock.method(global, 'fetch', async (input, options) => {
+    const body = JSON.parse(options?.body ?? await input.text());
+    const tool = body.tools[0].function;
+    assert.equal(tool.name, 'select_agent_skill');
+    assert.ok(tool.parameters.properties.supportingSkillIds.items.enum.includes('creative-design'));
+    return modelToolResponse(tool.name, {
+      skillId: 'ecommerce-image-set', toolIds: [], confidence: 1, reason: '交付商品图片组', supportingSkillIds,
+    });
+  });
   const imageItem = (slot, title, prompt) => ({ slot, direction: title, title, prompt: `以 @image1 为商品参考，${prompt}`,
     referenceNames: ['image1'], model: 'gpt-image-2', aspectRatio: '1:1', size: '2K' });
   const proposal = { title: 'MacBook 商品图', summary: '包含场景图、规格图和简约高端海报。', globalStyle: '统一的高级商业视觉',
@@ -621,15 +708,18 @@ test('a mixed ecommerce image request injects and reports creative design for it
     } };
   });
   const { POST } = load(path.join(root, 'src/app/api/agent/chat/route.ts'));
-  const response = await POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({
-    messages: [{ role: 'user', content: '@image1 再生成一张场景图和一张规格图，还有一张海报图：海报图希望要简约高端有MacBook的那种奢侈风格' }],
-    canvas: { images: [{ referenceName: 'image1', fileName: 'macbook.png' }] },
-  }) }));
-  assert.equal(response.status, 200);
-  const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
-  assert.deepEqual(injectedSkills, ['creative-design']);
-  assert.deepEqual(frames[0].supportingSkills, [{ id: 'creative-design', name: '创意设计' }]);
-  assert.equal(frames.find(({ type }) => type === 'image_set_workflow').proposal.items.length, 3);
+  for (const selection of [['creative-design'], []]) {
+    supportingSkillIds = selection;
+    const response = await POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({
+      messages: [{ role: 'user', content: '@image1 再生成一张场景图和一张规格图，还有一张海报图：海报图希望要简约高端有MacBook的那种奢侈风格' }],
+      canvas: { images: [{ referenceName: 'image1', fileName: 'macbook.png' }] },
+    }) }));
+    assert.equal(response.status, 200);
+    const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
+    assert.deepEqual(injectedSkills, selection);
+    assert.deepEqual(frames[0].supportingSkills, selection.map((id) => ({ id, name: '创意设计' })));
+    assert.equal(frames.find(({ type }) => type === 'image_set_workflow').proposal.items.length, 3);
+  }
 });
 
 test('creative design routes to an image workflow and passes reference analysis to the planner when selected', async (t) => {
@@ -637,7 +727,7 @@ test('creative design routes to an image workflow and passes reference analysis 
   const load = createLoader();
   const visual = load(path.join(root, 'src/lib/doubao-vision.ts'));
   const storage = load(path.join(root, 'src/lib/tos-storage.ts'));
-  const reference = { referenceName: 'image1', fileName: 'poster.png', mimeType: 'image/png', url: 'https://storage.fixture.invalid/images/poster.png' };
+  const reference = { referenceName: 'image1', fileName: 'landscape.png', mimeType: 'image/png', url: 'https://storage.fixture.invalid/images/landscape.png' };
   t.mock.method(storage, 'isTosPublicObjectUrl', (url, kind) => url === reference.url && kind === 'image');
   const analysis = '参考图采用高对比蓝橙配色，主体位于中间。';
   let visionFails = false;
@@ -655,16 +745,16 @@ test('creative design routes to an image workflow and passes reference analysis 
     let args;
     if (tool.name === 'select_agent_skill') {
       assert.ok(tool.parameters.properties.skillId.enum.includes('creative-design'));
-      assert.match(body.messages[0].content, /creative-design[^\n]*\n技能工具补充：visual-analysis（视觉素材分析）/u);
-      assert.match(body.messages[0].content, /产品三视图、正交视图、工业设计参考稿.*creative-design/u);
-      assert.match(body.messages[0].content, /Web 搜索和视觉素材分析是所有技能与 general 共用/u);
-      args = { skillId: 'creative-design', toolIds: hasReference ? ['visual-analysis'] : [], confidence: 0.99, reason: '创意海报' };
+      assert.match(body.messages[0].content, /"id":"creative-design","name":"创意设计","description":"[^"]*产品三视图/u);
+      const toolRules = body.messages.find(({ content }) => content.includes('Web 搜索和视觉素材分析是所有技能与 general 共用'));
+      assert.match(toolRules.content, /creative-design：visual-analysis（视觉素材分析）/u);
+      args = { skillId: 'creative-design', toolIds: hasReference ? ['visual-analysis'] : [], confidence: 0.99, reason: '水彩插画' };
     } else {
       assert.ok(tool.parameters.properties.kind.enum.includes('image_workflow'));
       assert.equal(body.messages.some((message) => message.role === 'system' && message.content.includes(analysis)), hasReference && !visionFails);
       assert.equal(body.messages.some((message) => message.role === 'system' && message.content.includes('"visualAnalysisFailed":true')), visionFails);
-      args = { kind: 'image_workflow', message: null, plan: { title: '音乐节海报', summary: '生成音乐节海报。',
-        prompt: hasReference ? '按 @image1的构图和蓝橙配色设计音乐节海报。' : '设计音乐节海报。',
+      args = { kind: 'image_workflow', message: null, plan: { title: '水彩风景插画', summary: '生成水彩风景插画。',
+        prompt: hasReference ? '按 @image1的构图和蓝橙配色绘制水彩风景插画。' : '绘制水彩风景插画。',
         referenceNames: hasReference ? ['image1'] : [], model: 'gpt-image-2', aspectRatio: '3:4', size: '2K', count: 1 } };
     }
     const event = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: 'fixture-creative', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
@@ -672,7 +762,7 @@ test('creative design routes to an image workflow and passes reference analysis 
       + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
   });
   const { POST } = load(path.join(root, 'src/app/api/agent/chat/route.ts'));
-  for (const [content, shouldFail] of [['用 @image1 的构图和配色做张音乐节海报', false], ['做张音乐节海报', false], ['用 @image1 做张音乐节海报', true]]) {
+  for (const [content, shouldFail] of [['用 @image1 的构图和配色画张水彩插画', false], ['画张水彩风景插画', false], ['把 @image1 改成水彩插画', true]]) {
     visionFails = shouldFail;
     const response = await POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({
       messages: [{ role: 'user', content }],
@@ -687,9 +777,105 @@ test('creative design routes to an image workflow and passes reference analysis 
     assert.equal(Boolean(frames.find(({ type }) => type === 'progress')?.visionFailed), shouldFail);
     const { plan } = frames.find(({ type }) => type === 'workflow');
     assert.deepEqual(plan.referenceNames, hasReference ? ['image1'] : []);
-    assert.equal(plan.prompt, hasReference ? '按 @image1 的构图和蓝橙配色设计音乐节海报。' : '设计音乐节海报。');
+    assert.equal(plan.prompt, hasReference ? '按 @image1 的构图和蓝橙配色绘制水彩风景插画。' : '绘制水彩风景插画。');
   }
   assert.equal(vision.mock.callCount(), 2);
+});
+
+test('a text-only product request produces a workflow without borrowing canvas images', async (t) => {
+  configureModel(t);
+  const load = createLoader();
+  const storage = load(path.join(root, 'src/lib/tos-storage.ts'));
+  t.mock.method(storage, 'isTosPublicObjectUrl', () => true);
+  const vision = load(path.join(root, 'src/lib/doubao-vision.ts'));
+  const analyze = t.mock.method(vision, 'analyzeWithDoubaoVision', async () => 'fixture-unrelated-vision-result');
+  const content = '帮我生成一个 MacBook Pro 的充电器白底图';
+  const assets = ['watch', 'earphones'].map((referenceName) => ({ referenceName, fileName: `${referenceName}.png`,
+    mimeType: 'image/png', url: `https://storage.fixture.invalid/images/${referenceName}.png` }));
+  const plan = { title: 'MacBook Pro 充电器白底图', summary: '纯白背景展示充电器。', prompt: '在纯白背景上居中展示 MacBook Pro 充电器。',
+    referenceNames: [], model: 'gpt-image-2', aspectRatio: '1:1', size: '2K', count: 1 };
+  let choice;
+  const fetch = t.mock.method(global, 'fetch', async (input, options) => {
+    const request = new Request(input, options);
+    assert.equal(request.url, 'https://fixture.invalid/v1/chat/completions');
+    const body = await request.json();
+    const { name, parameters } = body.tools[0].function;
+    if (name === 'select_agent_skill') {
+      assert.deepEqual(JSON.parse(body.messages.at(-1).content).canvasSummary.currentImageReferences, []);
+      assert.ok(!parameters.properties.skillId.enum.includes('ecommerce-image-set'));
+      assert.ok(parameters.properties.skillId.enum.includes('creative-design'));
+      return modelToolResponse(name, { skillId: choice, toolIds: ['visual-analysis'], confidence: 1, reason: '商品白底图' });
+    }
+    assert.ok(parameters.properties.kind.enum.includes('image_workflow'));
+    assert.ok(!parameters.properties.kind.enum.includes('image_set_workflow'));
+    assert.ok(!body.messages.some(({ content }) => /本轮必须使用的素材|fixture-unrelated-vision-result/u.test(content)));
+    return modelToolResponse(name, { kind: 'image_workflow', message: null, plan });
+  });
+  const { POST } = load(path.join(root, 'src/app/api/agent/chat/route.ts'));
+  for (const [images, skillId] of [[[], 'creative-design'], [assets, 'creative-design'], [assets.slice(0, 1), 'ecommerce-image-set']]) {
+    choice = skillId;
+    const response = await POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({
+      messages: [{ role: 'user', content }], canvas: { images: images.map(({ referenceName, fileName }) => ({ referenceName, fileName })), visualAssets: images },
+    }) }));
+    assert.equal(response.status, 200);
+    const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
+    assert.deepEqual(frames.find(({ type }) => type === 'workflow')?.plan.referenceNames, []);
+    assert.equal(frames.find(({ type }) => type === 'skill')?.id, choice === 'creative-design' ? choice : undefined);
+  }
+  assert.equal(fetch.mock.callCount(), 6);
+  assert.equal(analyze.mock.callCount(), 0);
+});
+
+test('keyword search works for creative and general routes without an image reference', async (t) => {
+  configureModel(t);
+  const previousSearchKey = process.env.DOUBAO_SEARCH_API_KEY;
+  process.env.DOUBAO_SEARCH_API_KEY = 'fixture-search-key';
+  t.after(() => {
+    if (previousSearchKey === undefined) delete process.env.DOUBAO_SEARCH_API_KEY;
+    else process.env.DOUBAO_SEARCH_API_KEY = previousSearchKey;
+  });
+  t.mock.method(console, 'warn', () => {});
+  const source = { Title: 'Apple USB-C 电源适配器', Url: 'https://www.apple.test/accessories/charger',
+    Snippet: [{ Type: 'text', Text: '白色外壳和 USB-C 接口' }] };
+  const query = 'Apple 2026 MacBook Pro USB-C 充电器外观';
+  const content = '帮我生成一个macbook pro。2026款的充电器白底图';
+  let confidence;
+  let searchFails;
+  let searches = 0;
+  t.mock.method(global, 'fetch', async (input, options) => {
+    const request = new Request(input, options);
+    const body = await request.json();
+    if (request.url === 'https://open.feedcoopapi.com/search_api/global_search') {
+      searches += 1;
+      assert.deepEqual(body, { Query: query, DocCount: 8, MaxSnippetLength: 3000 });
+      return searchFails ? new Response(null, { status: 503 }) : Response.json({ Result: { ErrorCode: 0, Documents: [source] } });
+    }
+    assert.equal(request.url, 'https://fixture.invalid/v1/chat/completions');
+    const name = body.tool_choice.function.name;
+    if (name === 'select_agent_skill') {
+      assert.equal(JSON.parse(body.messages.at(-1).content).userText, content);
+      assert.match(body.messages.map(({ content }) => content).join('\n'), /主动选择 web-search，即使用户没有说「搜索」/u);
+      return modelToolResponse(name, { skillId: 'creative-design', toolIds: ['web-search'], searchQuery: query, confidence, reason: '按文字核对产品外观' });
+    }
+    assert.equal(body.messages.some(({ content }) => content.includes(source.Url) && content.includes(source.Snippet[0].Text)), !searchFails);
+    assert.equal(body.messages.some(({ content }) => content.includes('"webSearchStatus":"unavailable"')), searchFails);
+    return modelToolResponse(name, { kind: 'image_workflow', message: null, plan: {
+      title: '充电器白底图', summary: '在白底中展示充电器。', prompt: 'MacBook Pro USB-C 充电器，纯白背景，居中。',
+      referenceNames: [], model: 'gpt-image-2', aspectRatio: '1:1', size: '2K', count: 1,
+    } });
+  });
+  const { POST } = createLoader()(path.join(root, 'src/app/api/agent/chat/route.ts'));
+  for ([confidence, searchFails] of [[1, false], [0.5, false], [1, true]]) {
+    const response = await POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({
+      messages: [{ role: 'user', content }],
+    }) }));
+    const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
+    assert.equal(frames[0].stage, 'research');
+    assert.equal(frames[0].type, confidence === 1 ? 'skill' : 'progress');
+    assert.equal(Boolean(frames.find(({ stage }) => stage === 'planning')?.researchFailed), searchFails);
+    assert.deepEqual(frames.find(({ type }) => type === 'workflow')?.plan.referenceNames, []);
+  }
+  assert.equal(searches, 3);
 });
 
 test('skill routing failure falls through to the Agent general image planner', async (t) => {
@@ -907,6 +1093,7 @@ test('ecommerce research uses the configured search service and preserves only u
     assert.equal(Boolean(process.env.DOUBAO_SEARCH_API_KEY), mode !== 'global-no-key', `search key setup for ${mode}`);
     prompts = [];
     const response = await POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({
+      chatModel: 'configured',
       messages: [{ role: 'user', content: '用 @image1 做电商套图' }],
       canvas: { images: [{ referenceName: 'image1', fileName: reference.fileName }], visualAssets: [reference] },
     }) }));

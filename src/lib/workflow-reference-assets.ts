@@ -2,6 +2,41 @@ import type { NodeReferenceAsset, WorkflowEdge, WorkflowImageSource, WorkflowMed
 
 const referenceMediaKinds = new Set<WorkflowMediaAsset['kind']>(['image', 'video', 'audio']);
 
+export function getCanvasAssetMedia(node: WorkflowNode): WorkflowMediaAsset | undefined {
+  const { media, generatedImages, storyboardFrames } = node.data;
+  if (media?.kind === 'image' || media?.kind === 'video') return media;
+  return generatedImages?.[0] ?? storyboardFrames?.[0]?.media ?? media;
+}
+
+function nodeSourceIds({ data }: WorkflowNode) {
+  return [data.drawSourceNodeId, data.storyboardSourceNodeId, data.motionCaptureSourceNodeId];
+}
+
+/** Follow both directions through the canvas, including directly assigned sources. */
+export function getConnectedWorkflowNodeIds(nodes: WorkflowNode[], edges: WorkflowEdge[], nodeId: string): Set<string> {
+  const neighbors = new Map(nodes.map((node) => [node.id, new Set<string>()]));
+  if (!neighbors.has(nodeId)) return new Set();
+  const connect = (sourceId: string, targetId: string) => {
+    const source = neighbors.get(sourceId);
+    const target = neighbors.get(targetId);
+    if (!source || !target) return;
+    source.add(targetId);
+    target.add(sourceId);
+  };
+  for (const { source, target } of edges) connect(source, target);
+  for (const node of nodes) {
+    for (const sourceId of nodeSourceIds(node)) {
+      if (sourceId) connect(sourceId, node.id);
+    }
+  }
+
+  const connected = new Set([nodeId]);
+  for (const id of connected) {
+    for (const neighbor of neighbors.get(id)!) connected.add(neighbor);
+  }
+  return connected;
+}
+
 export function getWorkflowImageSource(node: WorkflowNode | undefined, source: WorkflowImageSource): WorkflowMediaAsset | undefined {
   if (!node) return;
   const { media, storyboardFrames, generatedImages } = node.data;
@@ -31,7 +66,7 @@ function createIncomingNodeIds(nodes: WorkflowNode[], edges: WorkflowEdge[]): Ma
     if (!edge.data?.imageReferences) addIncoming(edge.target, edge.source);
   }
   for (const node of nodes) {
-    for (const sourceId of [node.data.drawSourceNodeId, node.data.storyboardSourceNodeId, node.data.motionCaptureSourceNodeId]) {
+    for (const sourceId of nodeSourceIds(node)) {
       if (sourceId) addIncoming(node.id, sourceId);
     }
   }

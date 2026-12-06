@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type DragEvent as ReactDragEvent, type RefObject, type SetStateAction } from 'react';
-import { ArrowLeft, Check, ChevronDown, ChevronRight, FileText, Filter, Folder, Grid2X2, Search, Type, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Copy, FileText, Filter, Folder, FolderSearch, Grid2X2, MessageSquarePlus, MoreHorizontal, Pencil, Search, Trash2, Type, X } from 'lucide-react';
 import { CanvasPreview } from '@/components/workspace/CanvasPreview';
 import { WorkflowNodeIcon } from '@/components/canvas/WorkflowNodeIcon';
 import { CanvasMediaSession, listCanvases, loadCanvas } from '@/features/workspaces/canvas-repository';
@@ -10,7 +11,7 @@ import { getWorkflowGroups } from '@/lib/workflow-groups';
 import { getWorkflowMediaUrl } from '@/lib/media-url';
 import { clearCanvasAssetDrag, registerCanvasAssetDrag } from '@/lib/canvas-asset-drag';
 import { canvasAssetDragType, isCanvasAssetDraggable } from '@/lib/workflow-operations';
-import { syncWorkflowReferenceAssets } from '@/lib/workflow-reference-assets';
+import { getCanvasAssetMedia, getConnectedWorkflowNodeIds, syncWorkflowReferenceAssets } from '@/lib/workflow-reference-assets';
 import type { WorkflowEdge, WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
 import styles from '@/components/canvas/CanvasAssetManager.module.css';
 
@@ -18,6 +19,11 @@ type AssetCategory = 'image' | 'video' | 'audio' | 'text' | 'director' | 'other'
 type NodeAssetCategory = Exclude<AssetCategory, 'group'>;
 type AssetTab = 'canvas' | 'all';
 type DateFilter = 'all' | 'week' | 'month' | 'quarter';
+type AssetAction = { nodeId: string; trigger: HTMLButtonElement; view: 'menu' | 'rename' };
+type AssetCardActions = {
+  openNodeId?: string;
+  open: (node: WorkflowNode, trigger: HTMLButtonElement) => void;
+};
 
 type Props = {
   nodes: WorkflowNode[];
@@ -26,6 +32,10 @@ type Props = {
   open: boolean;
   onLocate: (node: WorkflowNode) => void;
   onCreate: (node: WorkflowNode) => void;
+  canAddToConversation: (node: WorkflowNode) => boolean;
+  onAddToConversation: (node: WorkflowNode) => void;
+  onRename: (id: string, name: string, field?: 'title' | 'referenceName') => void;
+  onDelete: (node: WorkflowNode) => void;
   onClose: () => void;
   triggerRef: RefObject<HTMLButtonElement | null>;
 };
@@ -51,16 +61,12 @@ function isMarkdownMedia(media?: WorkflowMediaAsset): boolean {
   return media?.kind === 'file' && (media.mimeType === 'text/markdown' || /\.md$/iu.test(media.name));
 }
 
-function nodeLabel(node: WorkflowNode): string {
-  return node.data.referenceName?.trim() || node.data.title || node.data.media?.name || '未命名节点';
+function assetNameField(node: WorkflowNode): 'title' | 'referenceName' {
+  return node.data.kind === 'material' || node.data.kind === 'draw' ? 'referenceName' : 'title';
 }
 
-function nodeMedia(node: WorkflowNode): WorkflowMediaAsset | undefined {
-  if (node.data.media?.kind === 'image' || node.data.media?.kind === 'video') return node.data.media;
-  const generatedImage = node.data.generatedImages?.[0];
-  if (generatedImage) return generatedImage;
-  const storyboardImage = node.data.storyboardFrames?.[0]?.media;
-  return storyboardImage?.kind === 'image' ? storyboardImage : undefined;
+function nodeLabel(node: WorkflowNode): string {
+  return node.data[assetNameField(node)]?.trim() || node.data.title || node.data.media?.name || '未命名节点';
 }
 
 function durationLabel(seconds?: number): string {
@@ -107,7 +113,8 @@ function AssetThumbnail({ node, media }: { node: WorkflowNode; media?: WorkflowM
   );
 }
 
-export function CanvasAssetManager({ nodes, edges, currentCanvasId, open, onLocate, onCreate, onClose, triggerRef }: Props) {
+export function CanvasAssetManager({ nodes, edges, currentCanvasId, open, onLocate, onCreate,
+  canAddToConversation, onAddToConversation, onRename, onDelete, onClose, triggerRef }: Props) {
   const [present, setPresent] = useState(open);
   const panelRef = useRef<HTMLElement>(null);
   const lastOpenWidth = useRef<number | undefined>(undefined);
@@ -130,6 +137,8 @@ export function CanvasAssetManager({ nodes, edges, currentCanvasId, open, onLoca
   const [dateFilter, setDateFilter] = useState<DateFilter>('all');
   const [selectedCategories, setSelectedCategories] = useState<AssetCategory[]>([]);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [assetAction, setAssetAction] = useState<AssetAction | null>(null);
+  const [referenceNodeId, setReferenceNodeId] = useState<string | null>(null);
 
   useLayoutEffect(() => {
     if (open && panelRef.current) lastOpenWidth.current = panelRef.current.getBoundingClientRect().width;
@@ -149,19 +158,26 @@ export function CanvasAssetManager({ nodes, edges, currentCanvasId, open, onLoca
   const sourceNodes = isProjectView ? selectedCanvasNodes : nodes;
   const assetEdges = isProjectView ? selectedCanvasEdges : edges;
   const assetNodes = useMemo(() => syncWorkflowReferenceAssets(sourceNodes, assetEdges), [sourceNodes, assetEdges]);
+  const referenceNode = referenceNodeId ? nodes.find((node) => node.id === referenceNodeId) : undefined;
+  const referenceNodeIds = useMemo(() => activeTab === 'canvas' && referenceNode
+    ? getConnectedWorkflowNodeIds(nodes, edges, referenceNode.id) : null, [activeTab, edges, nodes, referenceNode]);
+  const actionNode = open && activeTab === 'canvas' && assetAction ? nodes.find((node) => node.id === assetAction.nodeId) : undefined;
   const groups = useMemo(() => getWorkflowGroups(assetNodes), [assetNodes]);
   const categoryCounts = useMemo(() => {
     const counts = new Map<AssetCategory, number>(categoryOptions.map(({ id }) => [id, 0]));
     for (const node of assetNodes) {
+      if (referenceNodeIds && !referenceNodeIds.has(node.id)) continue;
       const category = nodeCategory(node);
       counts.set(category, (counts.get(category) ?? 0) + 1);
     }
-    counts.set('group', groups.length);
+    counts.set('group', referenceNodeIds ? new Set(assetNodes.flatMap((node) =>
+      node.data.group && referenceNodeIds.has(node.id) ? [node.data.group.id] : [])).size : groups.length);
     return counts;
-  }, [assetNodes, groups]);
+  }, [assetNodes, groups, referenceNodeIds]);
   const visibleNodes = useMemo(() => {
     const normalizedQuery = query.trim().toLocaleLowerCase();
     return assetNodes.filter((node) => {
+      if (referenceNodeIds && !referenceNodeIds.has(node.id)) return false;
       const matchesQuery = !normalizedQuery || [
         nodeLabel(node),
         node.data.title,
@@ -173,7 +189,7 @@ export function CanvasAssetManager({ nodes, edges, currentCanvasId, open, onLoca
         || (selectedCategories.includes('group') && Boolean(node.data.group));
       return matchesQuery && matchesCategory;
     });
-  }, [assetNodes, query, selectedCategories]);
+  }, [assetNodes, query, referenceNodeIds, selectedCategories]);
 
   const ungroupedNodes = visibleNodes.filter((node) => !node.data.group);
   const groupedNodes = groups.flatMap((group) => {
@@ -200,6 +216,14 @@ export function CanvasAssetManager({ nodes, edges, currentCanvasId, open, onLoca
     setQuery('');
     setSearchExpanded(false);
   }, []);
+  const closeAssetAction = useCallback((restoreFocus = false) => {
+    if (restoreFocus) assetAction?.trigger.focus({ preventScroll: true });
+    setAssetAction(null);
+  }, [assetAction]);
+
+  useEffect(() => {
+    if (!actionNode) setAssetAction(null);
+  }, [actionNode]);
 
   const returnToFolders = useCallback(() => {
     setSelectedCanvas(null);
@@ -257,6 +281,10 @@ export function CanvasAssetManager({ nodes, edges, currentCanvasId, open, onLoca
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       event.preventDefault();
       event.stopPropagation();
+      if (actionNode) {
+        closeAssetAction(true);
+        return;
+      }
       if (filterOpen || dateFilterOpen) {
         setFilterOpen(false);
         setDateFilterOpen(false);
@@ -271,12 +299,16 @@ export function CanvasAssetManager({ nodes, edges, currentCanvasId, open, onLoca
         returnToFolders();
         return;
       }
+      if (referenceNode) {
+        setReferenceNodeId(null);
+        return;
+      }
       onClose();
       requestAnimationFrame(() => triggerRef.current?.focus({ preventScroll: true }));
     };
     document.addEventListener('keydown', closeOnEscape, true);
     return () => document.removeEventListener('keydown', closeOnEscape, true);
-  }, [dateFilterOpen, filterOpen, isProjectView, onClose, open, resetSearch, returnToFolders, searchExpanded, triggerRef]);
+  }, [actionNode, closeAssetAction, dateFilterOpen, filterOpen, isProjectView, onClose, open, referenceNode, resetSearch, returnToFolders, searchExpanded, triggerRef]);
 
   useEffect(() => {
     if (!filterOpen && !dateFilterOpen) return;
@@ -318,6 +350,8 @@ export function CanvasAssetManager({ nodes, edges, currentCanvasId, open, onLoca
     resetSearch();
     setFilterOpen(false);
     setDateFilterOpen(false);
+    setReferenceNodeId(null);
+    closeAssetAction();
   };
 
   const openCanvasFolder = (canvas: CanvasSummary) => {
@@ -398,8 +432,10 @@ export function CanvasAssetManager({ nodes, edges, currentCanvasId, open, onLoca
         <div className="mt-4 flex shrink-0 items-center gap-3 px-2">
           <label className="flex h-[44px] min-w-0 flex-1 items-center gap-3 rounded-[13px] border border-white/[.12] px-4 text-[#a9a9a9] focus-within:border-white/[.28]">
             <Search size={19} className="shrink-0" aria-hidden="true" />
-            <input value={query} onChange={(event) => setQuery(event.currentTarget.value)} placeholder="搜索节点…"
+            <input ref={searchInputRef} value={query} onChange={(event) => setQuery(event.currentTarget.value)} placeholder="搜索节点…"
               aria-label="搜索节点" className="min-w-0 flex-1 bg-transparent text-[12px] text-white outline-none placeholder:text-[#676767]" />
+            {query ? <button type="button" aria-label="清除搜索" onClick={() => { setQuery(''); searchInputRef.current?.focus(); }}
+              className="grid size-6 shrink-0 place-items-center rounded text-secondary hover:text-white focus-visible:outline-2 focus-visible:outline-white"><X size={15} aria-hidden="true" /></button> : null}
           </label>
           <TypeFilterMenu open={filterOpen} setOpen={setFilterOpen} selectedCategories={selectedCategories}
             toggleCategory={toggleCategory} clearCategories={() => setSelectedCategories([])} categoryCounts={categoryCounts}
@@ -408,7 +444,15 @@ export function CanvasAssetManager({ nodes, edges, currentCanvasId, open, onLoca
         </div>
       )}
 
-      <div className="canvas-hover-scrollbar min-h-0 flex-1 overflow-y-scroll overscroll-contain px-2 pb-8 pt-5">
+      {activeTab === 'canvas' && referenceNode ? (
+        <div className="mx-2 mt-3 flex shrink-0 items-center gap-2 rounded-lg bg-white/[.08] py-1 pl-2.5 pr-1 text-xs text-ink">
+          <FolderSearch size={15} className="shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate" title={nodeLabel(referenceNode)}>查看引用 · {nodeLabel(referenceNode)}</span>
+          <button type="button" aria-label="清除引用筛选" onClick={() => { setReferenceNodeId(null); searchInputRef.current?.focus(); }}
+            className="grid size-7 shrink-0 place-items-center rounded-md text-secondary hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-white"><X size={15} aria-hidden="true" /></button>
+        </div>
+      ) : null}
+      <div className="canvas-hover-scrollbar min-h-0 flex-1 overflow-y-scroll overscroll-contain px-2 pb-8 pt-5" onScroll={() => closeAssetAction()}>
         {activeTab === 'all' && !selectedCanvas ? (
           <FolderBrowser
             canvases={visibleCanvases}
@@ -434,9 +478,47 @@ export function CanvasAssetManager({ nodes, edges, currentCanvasId, open, onLoca
           )
         ) : (
           <NodeAssetList ungroupedNodes={ungroupedNodes} groupedNodes={groupedNodes}
-            hasResults={hasResults} collapsedGroups={collapsedGroups} setCollapsedGroups={setCollapsedGroups} onLocate={onLocate} />
+            hasResults={hasResults} collapsedGroups={collapsedGroups} setCollapsedGroups={setCollapsedGroups} onLocate={onLocate} onCreate={onCreate}
+            actions={{
+              openNodeId: actionNode?.id,
+              open: (node, trigger) => {
+                setFilterOpen(false);
+                setAssetAction((current) => current?.nodeId === node.id ? null : { nodeId: node.id, trigger, view: 'menu' });
+              },
+            }} />
         )}
       </div>
+      {assetAction && actionNode ? <AssetActionPopup key={actionNode.id} action={assetAction} node={actionNode}
+        canAddToConversation={canAddToConversation(actionNode)} onClose={closeAssetAction}
+        onDuplicate={() => { closeAssetAction(true); onCreate(actionNode); }}
+        onAddToConversation={() => { closeAssetAction(); onAddToConversation(actionNode); }}
+        onViewReferences={() => {
+          closeAssetAction(true);
+          setQuery('');
+          setSelectedCategories([]);
+          setCollapsedGroups({});
+          setReferenceNodeId(actionNode.id);
+        }}
+        onStartRename={() => setAssetAction({ ...assetAction, view: 'rename' })}
+        onRename={(name) => {
+          onRename(actionNode.id, name, assetNameField(actionNode));
+          closeAssetAction(true);
+        }}
+        onSearch={() => {
+          closeAssetAction();
+          setReferenceNodeId(null);
+          setSelectedCategories([]);
+          setCollapsedGroups({});
+          setQuery(nodeLabel(actionNode));
+          searchInputRef.current?.focus({ preventScroll: true });
+          searchInputRef.current?.select();
+        }}
+        onDelete={() => {
+          closeAssetAction();
+          if (referenceNodeId === actionNode.id) setReferenceNodeId(null);
+          onDelete(actionNode);
+          searchInputRef.current?.focus({ preventScroll: true });
+        }} /> : null}
     </aside>
   );
 }
@@ -580,7 +662,7 @@ function CanvasFolderCard({ canvas, onClick }: { canvas: CanvasSummary; onClick:
   );
 }
 
-function NodeAssetList({ ungroupedNodes, groupedNodes, hasResults, collapsedGroups, setCollapsedGroups, onLocate, onCreate }: {
+function NodeAssetList({ ungroupedNodes, groupedNodes, hasResults, collapsedGroups, setCollapsedGroups, onLocate, onCreate, actions }: {
   ungroupedNodes: WorkflowNode[];
   groupedNodes: Array<{ group: ReturnType<typeof getWorkflowGroups>[number]; nodes: WorkflowNode[] }>;
   hasResults: boolean;
@@ -588,12 +670,13 @@ function NodeAssetList({ ungroupedNodes, groupedNodes, hasResults, collapsedGrou
   setCollapsedGroups: (update: (current: Record<string, boolean>) => Record<string, boolean>) => void;
   onLocate?: (node: WorkflowNode) => void;
   onCreate?: (node: WorkflowNode) => void;
+  actions?: AssetCardActions;
 }) {
   return (
     <>
       {ungroupedNodes.length ? (
         <div className="grid grid-cols-4 gap-x-4 gap-y-5">
-          {ungroupedNodes.map((node) => <AssetCard key={node.id} node={node} onLocate={onLocate} onCreate={onCreate} />)}
+          {ungroupedNodes.map((node) => <AssetCard key={node.id} node={node} onLocate={onLocate} onCreate={onCreate} actions={actions} />)}
         </div>
       ) : null}
       {groupedNodes.map(({ group, nodes: members }) => {
@@ -608,7 +691,7 @@ function NodeAssetList({ ungroupedNodes, groupedNodes, hasResults, collapsedGrou
               <span className="min-w-0 flex-1 truncate text-[14px] font-medium">{group.name}</span>
             </button>
             <div id={'asset-group-' + group.id} hidden={collapsed} className="mt-3 grid grid-cols-4 gap-x-4 gap-y-5">
-              {members.map((node) => <AssetCard key={node.id} node={node} onLocate={onLocate} onCreate={onCreate} />)}
+              {members.map((node) => <AssetCard key={node.id} node={node} onLocate={onLocate} onCreate={onCreate} actions={actions} />)}
             </div>
           </section>
         );
@@ -618,15 +701,17 @@ function NodeAssetList({ ungroupedNodes, groupedNodes, hasResults, collapsedGrou
   );
 }
 
-function AssetCard({ node, onLocate, onCreate }: {
+function AssetCard({ node, onLocate, onCreate, actions }: {
   node: WorkflowNode;
   onLocate?: (node: WorkflowNode) => void;
   onCreate?: (node: WorkflowNode) => void;
+  actions?: AssetCardActions;
 }) {
   const dragTokenRef = useRef<string | null>(null);
-  const media = nodeMedia(node) ?? node.data.media;
+  const media = getCanvasAssetMedia(node);
   const label = nodeLabel(node);
   const draggable = isCanvasAssetDraggable(node);
+  const duplicate = onCreate && (actions || draggable) ? () => onCreate(node) : undefined;
   const startDrag = (event: ReactDragEvent<HTMLElement>) => {
     if (!draggable) {
       event.preventDefault();
@@ -651,17 +736,149 @@ function AssetCard({ node, onLocate, onCreate }: {
       </span>
     </>
   );
+  const menuOpen = actions?.openNodeId === node.id;
   return onLocate ? (
-    <button type="button" draggable={draggable} onDragStart={startDrag} onDragEnd={endDrag}
-      data-canvas-asset-node={node.id} title={label} aria-label={'定位到节点 ' + label}
-      onClick={() => onLocate(node)} className="group min-w-0 rounded-[12px] text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
-      {content}
-    </button>
+    <div className="group relative min-w-0">
+      <button type="button" draggable={draggable} onDragStart={startDrag} onDragEnd={endDrag}
+        data-canvas-asset-node={node.id} title={label} aria-label={'定位到节点 ' + label}
+        onClick={(event) => { if (event.detail < 2) onLocate(node); }} onDoubleClick={duplicate}
+        className="block w-full min-w-0 rounded-[12px] text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white">
+        {content}
+      </button>
+      {actions ? <button type="button" aria-label={label + ' 的操作'} aria-haspopup="menu" aria-expanded={menuOpen}
+        aria-controls={menuOpen ? 'canvas-asset-action-menu' : undefined}
+        className={'absolute right-1 top-1 grid size-6 place-items-center rounded-[7px] border border-white/15 bg-black/55 text-white transition-opacity hover:bg-black/80 focus-visible:outline-2 focus-visible:outline-white motion-reduce:transition-none [@media(hover:none)]:opacity-100 '
+          + (menuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100')}
+        onClick={(event) => actions.open(node, event.currentTarget)}>
+        <MoreHorizontal size={15} strokeWidth={2.2} aria-hidden="true" />
+      </button> : null}
+    </div>
   ) : (
     <div draggable={draggable} onDragStart={startDrag} onDragEnd={endDrag}
-      onDoubleClick={draggable && onCreate ? () => onCreate(node) : undefined}
+      onDoubleClick={duplicate}
       className={'group min-w-0 rounded-[12px] text-left ' + (draggable ? 'cursor-grab active:cursor-grabbing' : '')}>
       {content}
     </div>
+  );
+}
+
+function AssetActionPopup({ action, node, canAddToConversation, onClose, onDuplicate, onAddToConversation, onViewReferences, onStartRename, onRename, onSearch, onDelete }: {
+  action: AssetAction;
+  node: WorkflowNode;
+  canAddToConversation: boolean;
+  onClose: (restoreFocus?: boolean) => void;
+  onDuplicate: () => void;
+  onAddToConversation: () => void;
+  onViewReferences: () => void;
+  onStartRename: () => void;
+  onRename: (name: string) => void;
+  onSearch: () => void;
+  onDelete: () => void;
+}) {
+  const popupRef = useRef<HTMLDivElement>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useState(() => nodeLabel(node));
+  const [error, setError] = useState('');
+  const rename = action.view === 'rename';
+
+  useLayoutEffect(() => {
+    const popup = popupRef.current;
+    if (!popup) return;
+    const position = () => {
+      const anchor = action.trigger.getBoundingClientRect();
+      const width = popup.offsetWidth;
+      const height = popup.offsetHeight;
+      const left = Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8));
+      const below = anchor.bottom + 5;
+      const top = below + height <= window.innerHeight - 8 ? below
+        : Math.max(8, Math.min(anchor.top - height - 5, window.innerHeight - height - 8));
+      popup.style.left = `${left}px`;
+      popup.style.top = `${top}px`;
+    };
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(popup);
+    window.addEventListener('resize', position);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', position);
+    };
+  }, [action.trigger, rename]);
+
+  useLayoutEffect(() => {
+    if (rename) {
+      nameInput.current?.focus({ preventScroll: true });
+      nameInput.current?.select();
+    } else {
+      popupRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+    }
+  }, [rename]);
+
+  useEffect(() => {
+    const dismiss = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && !popupRef.current?.contains(target) && !action.trigger.contains(target)) onClose();
+    };
+    document.addEventListener('pointerdown', dismiss, true);
+    return () => document.removeEventListener('pointerdown', dismiss, true);
+  }, [action.trigger, onClose]);
+
+  const items = [
+    { label: '复制副本', Icon: Copy, run: onDuplicate },
+    { label: '添加到对话', Icon: MessageSquarePlus, run: onAddToConversation, disabled: !canAddToConversation },
+    { label: '查看引用', Icon: FolderSearch, run: onViewReferences },
+    { label: '重命名', Icon: Pencil, run: onStartRename },
+    { label: '搜索', Icon: Search, run: onSearch },
+    { label: '删除', Icon: Trash2, run: onDelete, danger: true, disabled: node.deletable === false },
+  ];
+
+  return createPortal(
+    <div ref={popupRef} id={rename ? undefined : 'canvas-asset-action-menu'} role={rename ? 'group' : 'menu'}
+      aria-label={rename ? '重命名素材' : nodeLabel(node) + ' 的操作'}
+      className={'canvas-hover-scrollbar fixed z-[140] max-h-[calc(100dvh-16px)] max-w-[calc(100vw-16px)] overflow-y-auto rounded-[13px] border border-white/[.1] bg-[#252525] shadow-[0_12px_36px_rgba(0,0,0,.5)] '
+        + (rename ? 'w-60 p-2.5' : 'w-[190px] p-1')}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (rename) return;
+        if (event.key === 'Tab') {
+          onClose(true);
+          return;
+        }
+        if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        const options = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'));
+        const index = options.indexOf(document.activeElement as HTMLButtonElement);
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+          : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+        options[next]?.focus();
+      }}>
+      {rename ? (
+        <form onSubmit={(event) => {
+          event.preventDefault();
+          try { onRename(draft); }
+          catch (cause) { setError(cause instanceof Error ? cause.message : '修改名称失败，请重试。'); }
+        }}>
+          <label className="block text-xs text-ink">
+            素材名称
+            <input ref={nameInput} value={draft} aria-invalid={Boolean(error)} onChange={(event) => { setDraft(event.currentTarget.value); setError(''); }}
+              className="mt-1.5 h-9 w-full rounded-md border border-white/15 bg-black/25 px-2 text-sm text-ink outline-none focus:border-white/50" />
+          </label>
+          {error ? <p role="alert" className="mt-1.5 text-xs text-danger">{error}</p> : null}
+          <div className="mt-2 flex justify-end gap-1">
+            <button type="button" onClick={() => onClose(true)} className="rounded-md px-2.5 py-1.5 text-xs text-ink hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-white">取消</button>
+            <button type="submit" className="rounded-md bg-white px-2.5 py-1.5 text-xs text-black hover:bg-white/85 focus-visible:outline-2 focus-visible:outline-white">保存</button>
+          </div>
+        </form>
+      ) : items.map(({ label, Icon, run, disabled, danger }) => (
+        <div key={label} role="none" className={danger ? 'mt-1 border-t border-white/[.08] pt-1' : undefined}>
+          <button type="button" role="menuitem" tabIndex={-1} disabled={disabled} onClick={run}
+            className={'flex min-h-9 w-full items-center gap-2.5 rounded-[8px] px-2.5 text-left text-[13px] focus-visible:bg-white/10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white/60 enabled:hover:bg-white/10 disabled:opacity-40 '
+              + (danger ? 'text-danger' : 'text-white')}>
+            <Icon size={16} className="shrink-0" aria-hidden="true" />
+            {label}
+          </button>
+        </div>
+      ))}
+    </div>, document.body,
   );
 }

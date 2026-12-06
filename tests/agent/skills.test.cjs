@@ -20,7 +20,7 @@ function createLoader() {
   };
 }
 
-test('the Agent registry loads creative and ecommerce skills from Markdown frontmatter', async () => {
+test('the Agent registry loads design skills from Markdown frontmatter', async () => {
   const { loadAgentSkills } = createLoader()(path.join(root, 'src/features/agent/skill-registry.ts'));
   const skills = await loadAgentSkills();
   const creative = skills.find((skill) => skill.id === 'creative-design');
@@ -44,6 +44,16 @@ test('the Agent registry loads creative and ecommerce skills from Markdown front
   assert.deepEqual(imageSet.reusableProductFields, ['商品名称', '类目', '卖点池', '服务人群', '使用场景', '使用风格']);
   assert.ok(!skills.some(({ id }) => id === 'ecommerce-single-image'));
 
+  for (const [id, name, maxItems] of [['image-poster', '海报设计', 10], ['image-brand-design', '品牌设计', 12]]) {
+    const skill = skills.find((entry) => entry.id === id);
+    assert.equal(skill?.name, name);
+    assert.equal(skill.executor, 'image-set-workflow');
+    assert.equal(skill.maxImageSetItems, maxItems);
+    assert.equal(skill.supportsImageRevision, true);
+    assert.deepEqual(skill.requires, []);
+    assert.deepEqual(skill.tools.map((tool) => tool.id), ['visual-analysis']);
+  }
+
   for (const skill of skills) {
     const source = readFileSync(path.join(root, `src/features/agent/skills/${skill.id}.md`), 'utf8');
     const frontmatter = source.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/)[1];
@@ -54,6 +64,52 @@ test('the Agent registry loads creative and ecommerce skills from Markdown front
     assert.ok(source.includes('## 执行阶段'));
     assert.ok(source.includes('| 字段 | 必填 | 缺失时处理 |'));
   }
+});
+
+test('routing accepts a new skill through its metadata and reserves the body for planning', () => {
+  const { agentRoutingPrompts, agentSkillPrompt } = createLoader()(path.join(root, 'src/features/agent/prompt.ts'));
+  const metadata = { id: 'map-illustration', name: '地图插画', description: '根据位置与地标绘制手绘导览图。' };
+  const skill = { ...metadata, executor: 'image-workflow', requires: [], tools: [], body: '# 地图插画\n按用户行程自西向东排列地标。' };
+  const prompts = agentRoutingPrompts([skill], true);
+  const [rules, index] = prompts[0].split('\n候选技能（JSON）：\n');
+  assert.match(rules, /主要交付物/u);
+  assert.deepEqual(JSON.parse(index), [metadata]);
+  assert.doesNotMatch(prompts.join('\n'), /自西向东|creative-design|image-poster|image-brand-design|ecommerce-image-set/u);
+  assert.ok(agentSkillPrompt(skill).includes(skill.body));
+});
+
+test('editing a poster proposal updates the design brief along with the image prompt', async () => {
+  const load = createLoader();
+  const { loadAgentSkills } = load(path.join(root, 'src/features/agent/skill-registry.ts'));
+  const { parseAgentResponse } = load(path.join(root, 'src/features/agent/responses.ts'));
+  const skill = (await loadAgentSkills()).find(({ id }) => id === 'image-poster');
+  const model = 'gpt-image-2';
+  const response = { kind: 'image_set_proposal', message: null, plan: {
+    title: '陶艺工作坊海报', summary: '请确认海报方案。', globalStyle: '纸张肌理、暖色调。',
+    productInfo: [{ label: '主标题', values: ['周末陶艺课'] }, { label: '渠道', values: ['小红书'] }],
+    items: [{ slot: '招生海报', direction: '突出课程主标题', title: '陶艺工作坊招生海报',
+      prompt: '标题为「周末陶艺课」', referenceNames: [], aspectRatio: '3:4', size: '2K', model }],
+  } };
+  const context = { images: [] };
+  const pendingProposal = parseAgentResponse(response, context, [model], [], '', skill).plan;
+  const amended = structuredClone(response);
+  amended.plan.productInfo = [{ label: '主标题', values: ['手作陶艺课'] }];
+  amended.plan.items[0].prompt = '标题为「手作陶艺课」';
+  const result = parseAgentResponse(amended, { ...context, pendingProposal }, [model], [], '', skill);
+  assert.deepEqual(result.plan.productInfo, [amended.plan.productInfo[0], response.plan.productInfo[1]]);
+  assert.equal(result.plan.items[0].plan.prompt, amended.plan.items[0].prompt);
+});
+
+test('a draft with a mismatched title does not disable the valid skills', async (t) => {
+  const fs = require('node:fs/promises');
+  const readFile = fs.readFile;
+  t.mock.method(fs, 'readdir', async () => ['creative-design.md', 'invalid-draft.md']);
+  t.mock.method(fs, 'readFile', async (filename, encoding) => filename.endsWith('/invalid-draft.md')
+    ? '---\nname: 草稿\ndescription: 待完成\n---\n# 旧标题\n\n草稿正文' : readFile(filename, encoding));
+  const warning = t.mock.method(console, 'warn', () => {});
+  const { loadAgentSkills } = createLoader()(path.join(root, 'src/features/agent/skill-registry.ts'));
+  assert.deepEqual((await loadAgentSkills()).map(({ id }) => id), ['creative-design']);
+  assert.deepEqual(warning.mock.calls[0].arguments, ['[agent] 技能文件加载失败', 'invalid-draft.md']);
 });
 
 test('a skill can revise a single known image using its original options, independently of composer settings', async () => {

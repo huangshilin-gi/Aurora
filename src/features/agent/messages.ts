@@ -1,6 +1,7 @@
 import type { AgentAttachment } from '@/lib/workflow-types';
 import { isTosPublicObjectUrl } from '@/lib/tos-storage';
 import { maxAgentAttachments } from './materials';
+import { agentAttachmentsPrompt } from './prompt';
 
 export const maxAgentHistory = 40;
 const maxMessageLength = 12_000;
@@ -37,5 +38,5 @@ export function parseAgentMessages(value: unknown): ClientAgentMessage[] | null 
 export function formatAgentContent(message: ClientAgentMessage): string {
   if (!message.attachments?.length) return message.content;
   // This text-only graph receives metadata, not the image pixels or audio/video bytes.
-  return `${message.content}\n\n附件资料（仅文件信息与链接，未读取素材内容）：\n${JSON.stringify(message.attachments)}`;
+  return agentAttachmentsPrompt(message.content, message.attachments);
 }

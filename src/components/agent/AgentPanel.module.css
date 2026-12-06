@@ -60,6 +60,116 @@
   height: 1px;
 }
 
+.chatModelPicker {
+  position: relative;
+  min-width: 0;
+}
+
+.chatModelTrigger {
+  display: flex;
+  max-width: 100%;
+  min-height: 36px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 7px 0 9px;
+  border-radius: 9px;
+  color: var(--color-secondary);
+  font-size: 14px;
+  line-height: 20px;
+  cursor: pointer;
+  transition: background-color 140ms ease-out, color 140ms ease-out;
+}
+
+.chatModelTrigger > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chatModelTrigger > svg {
+  flex: none;
+  transition: transform 140ms ease-out;
+}
+
+.chatModelTrigger:not(:disabled):hover,
+.chatModelTrigger[aria-expanded='true'] {
+  background: rgb(255 255 255 / 8%);
+  color: var(--color-ink);
+}
+
+.chatModelTrigger[aria-expanded='true'] > svg {
+  transform: rotate(180deg);
+}
+
+.chatModelTrigger:disabled {
+  cursor: default;
+  opacity: .5;
+}
+
+.chatModelMenu {
+  position: absolute;
+  z-index: 45;
+  inset-inline-end: 0;
+  inset-block-end: calc(100% + 8px);
+  inline-size: max-content;
+  min-inline-size: min(248px, calc(100vw - 96px));
+  max-inline-size: min(300px, calc(100vw - 96px));
+  max-block-size: min(250px, 48dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  gap: 2px;
+  padding: 5px;
+  border-radius: 12px;
+  background: #262626;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 54%);
+}
+
+.chatModelOption {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 12px;
+  min-height: 38px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  color: var(--color-secondary);
+  font-size: 14px;
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease-out, color 140ms ease-out;
+}
+
+.chatModelOption > span {
+  overflow-wrap: anywhere;
+}
+
+.chatModelOption[aria-selected='true'] {
+  background: rgb(255 255 255 / 8%);
+  color: var(--color-ink);
+}
+
+.chatModelOption:hover,
+.chatModelOption:focus-visible {
+  background: rgb(255 255 255 / 12%);
+  color: var(--color-ink);
+}
+
+.chatModelTrigger:focus-visible,
+.chatModelOption:focus-visible {
+  outline: 1px solid rgb(241 242 243 / 64%);
+  outline-offset: -1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chatModelTrigger,
+  .chatModelTrigger > svg,
+  .chatModelOption {
+    transition: none;
+  }
+}
+
 @media (max-width: 760px) {
   .canvasLayout {
     --canvas-header-height: 54px;

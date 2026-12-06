@@ -8,8 +8,9 @@ import { CanvasEditor } from '@/components/canvas/CanvasEditor';
 import { CanvasMediaSession, describeStorageError, loadCanvas } from '@/features/workspaces/canvas-repository';
 import { getLoginHref, useAuthenticatedAccount } from '@/features/auth/auth-store';
 import type { CanvasDocument } from '@/features/workspaces/types';
+import type { AgentChatModelOption } from '@/lib/agent-models';
 
-export function CanvasWorkspace({ canvasId, chatModel }: { canvasId: string; chatModel?: string }) {
+export function CanvasWorkspace({ canvasId, chatModels }: { canvasId: string; chatModels: AgentChatModelOption[] }) {
   const router = useRouter();
   const account = useAuthenticatedAccount();
   const [loaded, setLoaded] = useState<{ canvas: CanvasDocument; mediaSession: CanvasMediaSession } | null>(null);
@@ -34,7 +35,7 @@ export function CanvasWorkspace({ canvasId, chatModel }: { canvasId: string; cha
     return () => { active = false; mediaSession.dispose(); };
   }, [account, canvasId, attempt, router]);
 
-  if (account && loaded) return <CanvasEditor key={canvasId} account={account} initialCanvas={loaded.canvas} mediaSession={loaded.mediaSession} chatModel={chatModel} />;
+  if (account && loaded) return <CanvasEditor key={canvasId} account={account} initialCanvas={loaded.canvas} mediaSession={loaded.mediaSession} chatModels={chatModels} />;
   return (
     <main className="workbench flex min-h-dvh flex-col items-center justify-center gap-5 bg-canvas px-6 text-center text-ink">
       {error ? <>

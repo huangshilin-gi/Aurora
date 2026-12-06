@@ -3,6 +3,7 @@ import type { AgentVideoPlan } from '@/lib/workflow-types';
 import { extractMentionedReferenceNames, referenceNamePattern, separatePromptReferenceAliases } from '@/features/image-generation/references';
 import { getVideoModelProfile } from '@/features/video-generation/models';
 import type { AgentPlanningContext } from './plans';
+import { agentToolPrompts } from './prompt';
 
 export function createVideoPlanSchema(context: AgentPlanningContext, model: string): Schema {
   const profile = getVideoModelProfile(model);
@@ -15,21 +16,21 @@ export function createVideoPlanSchema(context: AgentPlanningContext, model: stri
     properties: {
       kind: { type: 'string', enum: ['video'] },
       title: { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S' },
-      summary: { type: 'string', minLength: 1, maxLength: 2000, pattern: '\\S', description: '中文简要说明素材连线、深度处理和视频参数，并说明提交方案后会自动执行。不要声称生成已完成' },
-      prompt: { type: 'string', minLength: 1, maxLength: 12_000, pattern: '\\S', description: '完整视频提示词。人物、背景可以仅用文字描述。引用原素材名称；深度替换由程序执行' },
+      summary: { type: 'string', minLength: 1, maxLength: 2000, pattern: '\\S', description: agentToolPrompts.videoPlan.summary },
+      prompt: { type: 'string', minLength: 1, maxLength: 12_000, pattern: '\\S', description: agentToolPrompts.videoPlan.prompt },
       referenceNames: { type: 'array', maxItems: Math.min(names.length, profile.maxReferences), uniqueItems: true,
         items: { type: 'string', pattern: referenceNamePattern.source, ...(names.length ? { enum: names } : {}) } },
       aspectRatio: { type: 'string', enum: profile.aspectRatios },
       resolution: { type: 'string', enum: profile.resolutions },
-      duration: { type: 'integer', minimum: profile.minDuration, maximum: profile.maxDuration, description: '视频输出时长（秒）。按当前技能和用户需求在模型支持范围内规划。' },
+      duration: { type: 'integer', minimum: profile.minDuration, maximum: profile.maxDuration, description: agentToolPrompts.videoPlan.duration },
       model: { type: 'string', enum: model ? [model] : [] },
       ...(selection ? {
         aspectRatio: { type: 'string', enum: [selection.aspectRatio] },
         resolution: { type: 'string', enum: [selection.resolution] },
         model: { type: 'string', enum: [selection.model] },
       } : {}),
-      useDepth: { type: 'boolean', description: '意图为深度捕捉、深度视频、视频复刻、保留人物动作等复刻参考视频时为 true；明确不要深度时为 false' },
-      sourceVideoName: videos.length ? { type: ['string', 'null'], enum: [...videos, null], description: '主要参考视频；无视频时 null。多个视频用途不明先追问' } : { type: 'null' },
+      useDepth: { type: 'boolean', description: agentToolPrompts.videoPlan.useDepth },
+      sourceVideoName: videos.length ? { type: ['string', 'null'], enum: [...videos, null], description: agentToolPrompts.videoPlan.sourceVideoName } : { type: 'null' },
     },
   };
 }

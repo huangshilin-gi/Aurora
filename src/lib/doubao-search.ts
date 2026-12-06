@@ -6,11 +6,20 @@ const endpoint = 'https://open.feedcoopapi.com/search_api/global_search';
 export type DoubaoSearchResult = ProductEvidence;
 export type DoubaoImageSearchCandidate = DoubaoSearchResult & { imageUrl?: string };
 
-export async function searchImageWithDoubao(imageUrl: string, apiKey: string, signal: AbortSignal): Promise<DoubaoImageSearchCandidate[]> {
+export function searchImageWithDoubao(imageUrl: string, apiKey: string, signal: AbortSignal): Promise<DoubaoImageSearchCandidate[]> {
+  return searchDoubao({ SearchType: 'visual', ImageQuery: { Url: imageUrl }, DocCount: 8, MaxSnippetLength: 3000 }, apiKey, signal);
+}
+
+export async function searchWebWithDoubao(query: string, apiKey: string, signal: AbortSignal): Promise<DoubaoSearchResult[]> {
+  const results = await searchDoubao({ Query: query, DocCount: 8, MaxSnippetLength: 3000 }, apiKey, AbortSignal.any([signal, AbortSignal.timeout(12_000)]));
+  return results.filter(({ excerpt }) => excerpt).map(({ title, url, excerpt }) => ({ title, url, excerpt }));
+}
+
+async function searchDoubao(payload: Record<string, unknown>, apiKey: string, signal: AbortSignal): Promise<DoubaoImageSearchCandidate[]> {
   const response = await fetch(endpoint, {
     method: 'POST',
     headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ SearchType: 'visual', ImageQuery: { Url: imageUrl }, DocCount: 8, MaxSnippetLength: 3000 }),
+    body: JSON.stringify(payload),
     cache: 'no-store',
     redirect: 'error',
     signal,

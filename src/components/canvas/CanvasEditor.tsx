@@ -10,7 +10,7 @@ import {
 import {
   ArrowLeft, Check, ChevronDown, ChevronRight, Copy, Eye, EyeOff, Grid3X3, LoaderCircle, Minus, Plus, Redo2, Scan, Undo2,
 } from 'lucide-react';
-import { AgentPanel } from '@/components/agent/AgentPanel';
+import { AgentPanel, type AgentComposerReference } from '@/components/agent/AgentPanel';
 import agentPanelStyles from '@/components/agent/AgentPanel.module.css';
 import { CanvasAssetManager } from '@/components/canvas/CanvasAssetManager';
 import { Iconfont } from '@/components/Iconfont';
@@ -36,10 +36,12 @@ import { useGenerationHistory } from '@/features/generation-history/use-generati
 import type { GenerationHistoryEntry } from '@/features/generation-history/types';
 import { arrangeWorkflowNodes, canvasAssetDragType, duplicateWorkflowSelection, getWorkflowBounds, isCanvasAssetDraggable } from '@/lib/workflow-operations';
 import { readCanvasAssetDrag } from '@/lib/canvas-asset-drag';
-import { syncWorkflowReferenceAssets } from '@/lib/workflow-reference-assets';
+import { getCanvasAssetMedia, syncWorkflowReferenceAssets } from '@/lib/workflow-reference-assets';
+import { getPromptNodeText } from '@/lib/workflow-prompts';
 import { createWorkflowGroup, getWorkflowGroups, moveWorkflowGroup, renameWorkflowGroup, resizeWorkflowGroup, syncWorkflowGroupMembership, ungroupWorkflow } from '@/lib/workflow-groups';
 import { storageUploadAccept } from '@/lib/storage-upload-files';
 import type { AgentMessage, AgentSession, WorkflowEdge, WorkflowGroupBounds, WorkflowMediaAsset, WorkflowNode, WorkflowNodeKind, WorkflowSnapshot } from '@/lib/workflow-types';
+import type { AgentChatModelId, AgentChatModelOption } from '@/lib/agent-models';
 import type { CanvasDocument, CanvasSummary } from '@/features/workspaces/types';
 import { createAgentSession, defaultCanvasTitle } from '@/features/workspaces/types';
 import { CanvasMediaSession, listCanvases, createCanvas } from '@/features/workspaces/canvas-repository';
@@ -98,7 +100,7 @@ type MaterialPickerTarget = {
   connection?: CanvasContextMenu['pendingConnection'];
 };
 
-type CanvasEditorProps = { account: string; initialCanvas: CanvasDocument; mediaSession: CanvasMediaSession; chatModel?: string };
+type CanvasEditorProps = { account: string; initialCanvas: CanvasDocument; mediaSession: CanvasMediaSession; chatModels: AgentChatModelOption[] };
 
 const normalizeCanvasNodes = (items: WorkflowNode[]) => items.map((node) => node.data.kind === 'prompt'
   ? { ...node, dragHandle: undefined, data: node.data.title === '提示词' ? { ...node.data, title: '文本' } : node.data }
@@ -108,9 +110,11 @@ function getFirstAgentWorkflowTask(messages: AgentMessage[]) {
   return messages.flatMap((message) => message.workflow ? [message.workflow] : message.workflows ?? [])[0];
 }
 
-function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }: CanvasEditorProps) {
+function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModels }: CanvasEditorProps) {
   const router = useRouter();
   const flow = useReactFlow<WorkflowNode>();
+  const [selectedChatModel, setSelectedChatModel] = useState<AgentChatModelId>();
+  const chatModel = chatModels.find(({ id }) => id === selectedChatModel) ?? chatModels[0];
   const [viewport, setViewport] = useState<Viewport>(initialCanvas.viewport);
   const [nodes, setNodes, onNodesChange] = useNodesState<WorkflowNode>(normalizeCanvasNodes(initialCanvas.nodes));
   const { entries: generationHistory, capture: captureGenerationHistory } = useGenerationHistory(nodes, initialCanvas.generationHistory);
@@ -152,6 +156,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
   });
   const [activeAgentSessionId, setActiveAgentSessionId] = useState(initialAgentSession.id);
   const [agentOpen, setAgentOpen] = useState(initialCanvas.agentOpen);
+  const [composerReferences, setComposerReferences] = useState<{ sessionId: string; items: AgentComposerReference[] } | null>(null);
   const [agentDockedBottom, setAgentDockedBottom] = useState(false);
   const sideAgentOpen = agentOpen && !agentDockedBottom;
   const [prompt, setPrompt] = useState(initialAgentSession.agentPrompt);
@@ -160,6 +165,28 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
   const agentMaterials = useAgentMaterials(initialAgentSession.agentAttachments);
   const [agentImageAliases, setAgentImageAliases] = useState<Record<string, string>>(initialAgentSession.agentImageAliases ?? {});
   const agentImages = useMemo(() => collectAgentAssets(nodes, messages, agentMaterials.attachments, agentImageAliases), [nodes, messages, agentMaterials.attachments, agentImageAliases]);
+  const agentReferencesByMedia = useMemo(() => new Map(agentImages.filter((image) => image.canReference)
+    .map((image) => [imageAssetKey(image.media), image])), [agentImages]);
+  const getCanvasAssetReference = (node: WorkflowNode): AgentComposerReference | undefined => {
+    if (node.data.kind === 'prompt') {
+      const content = getPromptNodeText(node);
+      return content ? { kind: 'text', reference: { nodeId: node.id, title: node.data.title || '文本', content } } : undefined;
+    }
+    const media = getCanvasAssetMedia(node) ?? node.data.motionCaptureInputMedia;
+    if (!media || media.uploadStatus) return;
+    const candidate = agentReferencesByMedia.get(imageAssetKey(media));
+    if (candidate) return { kind: 'media', candidate };
+  };
+  const addCanvasAssetToConversation = (node: WorkflowNode) => {
+    const reference = getCanvasAssetReference(node);
+    if (!reference) return;
+    setComposerReferences((current) => ({ sessionId: activeAgentSessionId,
+      items: [...(current?.sessionId === activeAgentSessionId ? current.items : []), reference] }));
+    setAgentOpen(true);
+  };
+  const clearComposerReferences = useCallback((batch: NonNullable<typeof composerReferences>) => {
+    setComposerReferences((current) => current === batch ? null : current);
+  }, []);
   useEffect(() => {
     const added = agentImages.filter((image) => agentImageAliases[imageAssetKey(image.media)] !== image.referenceName);
     if (added.length) {
@@ -839,7 +866,6 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
   }, [importMaterialFiles]);
 
   const addCanvasAssetCopy = useCallback((draggedNode: WorkflowNode, position: { x: number; y: number }) => {
-    if (!isCanvasAssetDraggable(draggedNode)) return;
     const currentNodes = flow.getNodes();
     const currentNode = currentNodes.find((node) => node.id === draggedNode.id);
     const sourceNode = currentNode ?? {
@@ -866,6 +892,16 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
     addCanvasAssetCopy(node, visibleCanvasArea().center);
   }, [addCanvasAssetCopy, visibleCanvasArea]);
 
+  const deleteCanvasAsset = useCallback((node: WorkflowNode) => {
+    const currentNode = flow.getNode(node.id);
+    if (!currentNode || currentNode.deletable === false) return;
+    saveHistory();
+    newNodeCentersRef.current.delete(node.id);
+    setSelectedNodeId((current) => current === node.id ? null : current);
+    setNodes((current) => current.filter((item) => item.id !== node.id));
+    setEdges((current) => current.filter(({ source, target }) => source !== node.id && target !== node.id));
+  }, [flow, saveHistory, setEdges, setNodes]);
+
   const handleFileDragOver = useCallback((event: ReactDragEvent<HTMLElement>) => {
     const isFileDrop = event.dataTransfer.types.includes('Files');
     const isAssetDrop = event.dataTransfer.types.includes(canvasAssetDragType);
@@ -883,7 +919,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
     if (event.target instanceof Element && event.target.closest('[data-canvas-overlay], [data-canvas-controls], .react-flow__panel')) return;
     if (isAssetDrop) {
       const draggedNode = readCanvasAssetDrag(event.dataTransfer);
-      if (!draggedNode) return;
+      if (!draggedNode || !isCanvasAssetDraggable(draggedNode)) return;
       addCanvasAssetCopy(draggedNode, flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }));
       return;
     }
@@ -1301,7 +1337,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
       y: 90 + (height - bounds.height * zoom) / 2 - bounds.y * zoom, zoom }, { duration: 350 });
   }, [flow]);
   const agent = useAgentController({ sessionId: activeAgentSessionId, flow, messages, setMessages, prompt, setPrompt, images: agentImages,
-    generation: agentGeneration.selection, generationReady: agentGeneration.ready,
+    generation: agentGeneration.selection, generationReady: agentGeneration.ready, chatModel: chatModel?.id,
     attachments: agentMaterials.attachments, isUploading: agentMaterials.isUploading, clearAttachments: agentMaterials.clear,
     saveHistory, onBeforeBuild: () => { setSelectedNodeId(null); setContextMenu(null); }, flush: autosave.flush, focusNodes: focusAgentNodes });
   const sendAgentMessage = useCallback(() => {
@@ -1353,6 +1389,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
     });
   }, [activeAgentSessionId, agentGeneration.settings, agentImageAliases, agentMaterials.attachments, messages, prompt]);
   const openAgentSession = (next: AgentSession, draft = false) => {
+    setComposerReferences(null);
     setActiveAgentSessionId(next.id);
     setMessages(next.messages);
     setPrompt(next.agentPrompt);
@@ -1397,7 +1434,10 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
 
   return (
     <main data-canvas-border-unified className={`${agentPanelStyles.canvasLayout} relative h-screen w-screen overflow-hidden bg-canvas text-ink [--color-canvas-border:#272728] [--color-line:#272728] [--color-line-strong:#272728] [--canvas-edge-gap:18px] [--canvas-assets-width:640px] max-[760px]:[--canvas-edge-gap:8px] max-[760px]:[--canvas-assets-width:calc(100vw-84px)] ${assetManagerOpen ? sideAgentOpen ? assetManagerStyles.panelAndAgentOpen : assetManagerStyles.panelOpen : ''}`}>
-      <CanvasAssetManager nodes={nodes} edges={edges} currentCanvasId={initialCanvas.id} open={assetManagerOpen} onLocate={locateCanvasAsset} onCreate={createCanvasAssetAtCenter} onClose={() => setAssetManagerOpen(false)} triggerRef={assetManagerTriggerRef} />
+      <CanvasAssetManager key={initialCanvas.id} nodes={nodes} edges={edges} currentCanvasId={initialCanvas.id} open={assetManagerOpen}
+        onLocate={locateCanvasAsset} onCreate={createCanvasAssetAtCenter} onRename={renameNode} onDelete={deleteCanvasAsset}
+        canAddToConversation={(node) => Boolean(getCanvasAssetReference(node))} onAddToConversation={addCanvasAssetToConversation}
+        onClose={() => setAssetManagerOpen(false)} triggerRef={assetManagerTriggerRef} />
       <ToolRail onAddNode={addNode} onUploadMaterial={() => openMaterialFilePicker()} assetManagerOpen={assetManagerOpen} hideOnNarrow={nodes.some((node) => ['motion', 'image', 'video'].includes(node.data.kind) && node.data.configOpen)} />
       <button data-canvas-navigation type="button" onClick={returnToWorkbench} disabled={leaving} aria-label="返回工作台" title="返回工作台" className="absolute left-[26px] top-[calc(var(--canvas-edge-gap)-3px)] z-20 grid size-9 place-items-center rounded-[10px] border border-line-strong bg-[#181818] text-ink transition-colors hover:bg-[#202020] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink disabled:opacity-50 max-[760px]:left-[14px] max-[760px]:top-[5px]">
         {leaving ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <ArrowLeft size={14} aria-hidden="true" />}
@@ -1668,7 +1708,8 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
           ) : null}
         </div>
       ) : null}
-      <AgentPanel isOpen={agentOpen} messages={messages} prompt={prompt} isLoading={agent.isLoading} onPromptChange={setPrompt} chatModel={chatModel}
+      <AgentPanel isOpen={agentOpen} messages={messages} prompt={prompt} isLoading={agent.isLoading} onPromptChange={setPrompt}
+        chatModel={chatModel} chatModels={chatModels} onChatModelChange={setSelectedChatModel}
         dockedBottom={agentDockedBottom} onToggleDock={() => setAgentDockedBottom((bottom) => !bottom)}
         generation={agentGeneration}
         attachments={agentMaterials.attachments} isUploading={agentMaterials.isUploading} uploadError={agentMaterials.error}
@@ -1676,6 +1717,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModel }
         imageCandidates={agentImages} activeNodeId={selectedNodeId} nodes={nodes} edges={edges} onFocusNode={(id) => focusAgentNodeIds([id])}
         onSend={sendAgentMessage} onToggle={() => setAgentOpen((open) => !open)} sessions={agentSessions} draftSession={agentSessionDraft} activeSessionId={activeAgentSessionId}
         onSelectSession={selectAgentSession} onNewSession={newAgentSession} onDeleteSession={deleteAgentSession}
+        composerReferences={composerReferences} onComposerReferencesAdded={clearComposerReferences}
         onStop={() => agent.stop(activeAgentSessionId)} />
       <div data-canvas-controls role="group" className={`absolute bottom-5 ${assetManagerOpen ? 'left-[calc(var(--canvas-assets-width)_+_18px)] max-[760px]:left-[calc(var(--canvas-assets-width)_+_8px)]' : 'left-[18px] max-[760px]:left-2'} z-[25] flex h-9 items-center gap-1 rounded-xl border border-white/[.13] bg-panel/80 px-[3px] shadow-[0_12px_34px_rgba(0,0,0,0.32)] backdrop-blur-lg max-[760px]:bottom-3 max-[760px]:z-30 ${hideObscuredCanvasControls}`} aria-label="画布操作">
         <button type="button" className={canvasControlButtonClasses} onClick={() => flow.zoomOut()} aria-label="缩小画布" title="缩小画布"><Minus size={14} aria-hidden="true" /></button>

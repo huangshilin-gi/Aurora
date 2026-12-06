@@ -5,25 +5,30 @@ import { Check, ChevronDown, ChevronRight, Circle, CircleAlert, LoaderCircle, Me
 import { Iconfont } from '@/components/Iconfont';
 import { getImagePointsCost } from '@/features/points/pricing';
 import type { AgentAttachment, AgentImageSetProposal, AgentMessage, AgentSession, AgentWorkflowTask, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
+import type { AgentChatModelId, AgentChatModelOption } from '@/lib/agent-models';
 import { agentMaterialAccept } from '@/features/agent/materials';
 import { getAgentOutputNodeId, getAgentTaskStatus } from '@/features/agent/workflows';
 import { extractMentionedReferenceNames } from '@/features/image-generation/references';
 import { useElasticPopover } from '@/components/elastic-dialog-motion';
 import { getWorkflowMediaUrl } from '@/lib/media-url';
+import { getPromptNodeText } from '@/lib/workflow-prompts';
 import { PromptReferenceEditor, PromptReferenceText, ReferenceVideoThumbnail, type PromptReferenceCandidate, type PromptReferenceEditorHandle, type PromptTextNodeReference } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
 import { AgentMaterialTags, AgentTextReferences } from './AgentMaterialList';
 import { AgentGenerationResult, AgentOutputThumbnail, getAgentTaskOutputs } from './AgentGenerationResult';
 import { AgentGenerationPicker } from './AgentGenerationPicker';
+import { AgentChatModelPicker } from './AgentChatModelPicker';
 import type { useAgentGenerationSettings } from '@/features/agent/use-agent-generation-settings';
 import styles from './AgentPanel.module.css';
 
 const suggestions = ['帮我搭建一个文生图流程', '帮我搭建一个文生视频流程', '根据参考视频复刻人物动作'];
 
 type AgentPromptCandidate = PromptReferenceCandidate & { canvasNodeId?: string };
+export type AgentComposerReference =
+  | { kind: 'media'; candidate: AgentPromptCandidate }
+  | { kind: 'text'; reference: PromptTextNodeReference };
 type AgentPromptSelectionState = {
   selectedNames: Set<string>;
   autoInsertedNames: Map<string, string>;
-  initialized: boolean;
 };
 
 function appendPromptReference(prompt: string, referenceName: string) {
@@ -51,11 +56,6 @@ function removePromptReference(prompt: string, referenceName: string) {
   }
 
   return result;
-}
-
-function countPromptReference(prompt: string, referenceName: string) {
-  const escapedName = referenceName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return [...prompt.matchAll(new RegExp(`@${escapedName}(?![\\p{L}\\p{N}_-])`, 'giu'))].length;
 }
 
 function getSessionTitle(session: AgentSession) {
@@ -314,7 +314,9 @@ function ImageSetProposalCard({ proposal }: {
           <p className="leading-relaxed">{proposal.summary}</p>
           {productInfoRows.length ? (
             <section aria-labelledby={`product-info-${proposal.id}`}>
-              <h4 id={`product-info-${proposal.id}`} className="font-semibold text-ink">提取的商品信息</h4>
+              <h4 id={`product-info-${proposal.id}`} className="font-semibold text-ink">
+                {proposal.skillId === 'ecommerce-image-set' ? '提取的商品信息' : '设计要点'}
+              </h4>
               <dl className="mt-2 grid gap-2">
                 {productInfoRows.map((row, index) => (
                   <div key={`${row.label}-${index}`} className="flex min-w-0 flex-wrap gap-x-2">
@@ -417,17 +419,20 @@ function AgentPanelResizeHandle({ bottom, panelId }: { bottom: boolean; panelId:
 }
 
 export function AgentPanel({
-  isOpen, messages, prompt, isLoading, onPromptChange, onSend, onStop, onToggle, chatModel,
+  isOpen, messages, prompt, isLoading, onPromptChange, onSend, onStop, onToggle, chatModel, chatModels, onChatModelChange,
   dockedBottom, onToggleDock,
   attachments, isUploading, uploadError, onUpload, onRemoveAttachment,
   imageCandidates, activeNodeId, nodes, edges, onFocusNode,
   generation, sessions, draftSession, activeSessionId, onSelectSession, onNewSession, onDeleteSession,
+  composerReferences, onComposerReferencesAdded,
 }: {
   isOpen: boolean;
   messages: AgentMessage[];
   prompt: string;
   isLoading: boolean;
-  chatModel?: string;
+  chatModel?: AgentChatModelOption;
+  chatModels: AgentChatModelOption[];
+  onChatModelChange: (id: AgentChatModelId) => void;
   onPromptChange: (value: string) => void;
   onSend: () => void;
   onStop: () => void;
@@ -451,6 +456,8 @@ export function AgentPanel({
   onSelectSession: (id: string) => void;
   onNewSession: () => void;
   onDeleteSession: (id: string) => void;
+  composerReferences: { sessionId: string; items: AgentComposerReference[] } | null;
+  onComposerReferencesAdded: (batch: NonNullable<typeof composerReferences>) => void;
 }) {
   const materialInput = useRef<HTMLInputElement>(null);
   const promptEditor = useRef<PromptReferenceEditorHandle>(null);
@@ -477,7 +484,7 @@ export function AgentPanel({
       && !message.workflow && !message.workflows?.length && !message.imageSetProposal)), [messages]);
   const textNodes = useMemo(() => nodes.flatMap((node) => {
     if (node.data.kind !== 'prompt') return [];
-    const content = node.data.analysis?.trim() || node.data.body.trim();
+    const content = getPromptNodeText(node);
     return content ? [{ nodeId: node.id, title: node.data.title || '文本', content }] : [];
   }), [nodes]);
   const selectedMediaCandidates = useMemo(() => {
@@ -514,10 +521,12 @@ export function AgentPanel({
     });
     promptEditor.current?.insertReferences(missing, atCursor);
   }, [activeSessionId, draftMaterials, isOpen, isUploading, prompt]);
+  // Canvas selections supply temporary tags. Explicit additions from the asset menu
+  // enter the same draft as manual @ mentions and survive later canvas selections.
   useEffect(() => {
     let selectionState = promptSelectionBySession.current.get(activeSessionId);
     if (!selectionState) {
-      selectionState = { selectedNames: new Set(), autoInsertedNames: new Map(), initialized: false };
+      selectionState = { selectedNames: new Set(), autoInsertedNames: new Map() };
       promptSelectionBySession.current.set(activeSessionId, selectionState);
     }
 
@@ -526,20 +535,6 @@ export function AgentPanel({
     ]));
     const mentionedNames = new Set(extractMentionedReferenceNames(prompt).map((name) => name.toLocaleLowerCase()));
     let nextPrompt = prompt;
-
-    const availableCanvasNames = new Map(imageCandidates.flatMap((candidate) => candidate.canvasNodeId
-      ? [[candidate.referenceName.toLocaleLowerCase(), candidate.referenceName] as const] : []));
-
-    if (!selectionState.initialized) {
-      for (const [key, name] of availableCanvasNames) {
-        if (currentSelectedNames.has(key)) continue;
-        if (mentionedNames.has(key)) {
-          nextPrompt = removePromptReference(nextPrompt, name);
-          mentionedNames.delete(key);
-        }
-      }
-      selectionState.initialized = true;
-    }
 
     for (const [key, autoInsertedName] of selectionState.autoInsertedNames) {
       if (currentSelectedNames.has(key)) continue;
@@ -551,12 +546,7 @@ export function AgentPanel({
     }
 
     for (const [referenceKey, referenceName] of currentSelectedNames) {
-      if (selectionState.selectedNames.has(referenceKey)) continue;
-      if (mentionedNames.has(referenceKey) && countPromptReference(nextPrompt, referenceName) === 1) {
-        selectionState.autoInsertedNames.set(referenceKey, referenceName);
-        continue;
-      }
-      if (mentionedNames.has(referenceKey)) nextPrompt = removePromptReference(nextPrompt, referenceName);
+      if (selectionState.selectedNames.has(referenceKey) || mentionedNames.has(referenceKey)) continue;
       nextPrompt = appendPromptReference(nextPrompt, referenceName);
       mentionedNames.add(referenceKey);
       selectionState.autoInsertedNames.set(referenceKey, referenceName);
@@ -564,7 +554,35 @@ export function AgentPanel({
 
     selectionState.selectedNames = new Set(currentSelectedNames.keys());
     if (nextPrompt !== prompt) onPromptChange(nextPrompt);
-  }, [activeSessionId, imageCandidates, onPromptChange, prompt, selectedMediaCandidates]);
+  }, [activeSessionId, onPromptChange, prompt, selectedMediaCandidates]);
+  const addTextReference = (node: PromptTextNodeReference) => {
+    setTextReferences((current) => current.some(({ nodeId }) => nodeId === node.nodeId) ? current : [...current, node]);
+  };
+  useEffect(() => { setTextReferences([]); }, [activeSessionId]);
+  const addedComposerBatch = useRef<typeof composerReferences>(null);
+  useEffect(() => {
+    if (!isOpen || !composerReferences || composerReferences.sessionId !== activeSessionId
+      || addedComposerBatch.current === composerReferences) return;
+    // Let the opening panel and its initial selection finish mounting before moving the caret.
+    const frame = requestAnimationFrame(() => {
+      const editor = promptEditor.current;
+      if (!editor) return;
+      addedComposerBatch.current = composerReferences;
+      const selectionState = promptSelectionBySession.current.get(activeSessionId);
+      for (const request of composerReferences.items) {
+        if (request.kind === 'text') {
+          editor.insertTextReference(request.reference);
+          continue;
+        }
+        const { candidate } = request;
+        const key = candidate.referenceName.toLocaleLowerCase();
+        const temporary = selectionState?.autoInsertedNames.has(key) ? new Set([key]) : undefined;
+        if (editor.insertReferences([candidate], true, temporary)) selectionState?.autoInsertedNames.delete(key);
+      }
+      onComposerReferencesAdded(composerReferences);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activeSessionId, composerReferences, isOpen, onComposerReferencesAdded]);
   const changePrompt = (value: string) => {
     const selectionState = promptSelectionBySession.current.get(activeSessionId);
     if (selectionState) {
@@ -583,7 +601,6 @@ export function AgentPanel({
     }
     onPromptChange(value);
   };
-  useEffect(() => { setTextReferences([]); }, [activeSessionId]);
   useEffect(() => {
     if (!followConversation.current || !conversation.current) return;
     conversation.current.scrollTop = conversation.current.scrollHeight;
@@ -778,7 +795,7 @@ export function AgentPanel({
               }} />
               {textReferences.length ? <div className="canvas-hover-scrollbar mb-3 max-h-[min(9rem,22dvh)] overflow-y-auto overscroll-contain p-0.5"><AgentTextReferences textReferences={textReferences} /></div> : null}
               <PromptReferenceEditor key={activeSessionId} ref={promptEditor} value={prompt} candidates={imageCandidates} textNodes={textNodes}
-                onTextNodeReference={(node) => setTextReferences((current) => current.some(({ nodeId }) => nodeId === node.nodeId) ? current : [...current, node])}
+                onTextNodeReference={addTextReference}
                 onChange={changePrompt} menuPlacement="top" largeText movableReferences
                 ariaLabel="发送给 AI助手" placeholder="描述创作需求，输入 @ 引用素材…" emptyHint="当前画布没有匹配的可用素材"
                 onSubmit={send}
@@ -792,9 +809,11 @@ export function AgentPanel({
                     <AgentGenerationPicker settings={generation.settings} onChange={generation.setSettings} imageConfig={generation.imageConfig} videoConfig={generation.videoConfig}
                       loading={generation.loading} disabled={isLoading} error={generation.error} onRetry={generation.retry} />
                     <div className="ml-auto flex min-w-0 items-center">
-                      {chatModel ? (
-                        <span className="min-w-0 px-1 text-[14px] leading-4 text-secondary [overflow-wrap:anywhere]" title={`当前对话模型：${chatModel}`}>
-                          <span className="sr-only">当前对话模型：</span>{chatModel}
+                      {chatModels.length > 1 && chatModel ? (
+                        <AgentChatModelPicker selected={chatModel} models={chatModels} disabled={isLoading} onChange={onChatModelChange} />
+                      ) : chatModel ? (
+                        <span className="min-w-0 truncate px-1 text-[14px] leading-4 text-secondary" title={chatModel.label}>
+                          <span className="sr-only">当前对话模型：</span>{chatModel.label}
                         </span>
                       ) : null}
                       <button type={isLoading ? 'button' : 'submit'} onClick={isLoading ? onStop : undefined} className="group grid size-11 shrink-0 cursor-pointer place-items-center rounded-full focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-40" disabled={!isLoading && (isUploading || (!prompt.trim() && !attachments.length))} aria-label={isLoading ? '停止执行' : '发送'} title={isLoading ? '停止执行' : '发送'}>

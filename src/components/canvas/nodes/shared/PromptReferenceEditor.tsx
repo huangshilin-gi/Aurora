@@ -53,7 +53,8 @@ type PromptReferenceEditorProps = {
 
 export type PromptReferenceEditorHandle = {
   openReferences: () => void;
-  insertReferences: (candidates: PromptReferenceCandidate[], atCursor: boolean) => boolean;
+  insertReferences: (candidates: PromptReferenceCandidate[], atCursor: boolean, moveReferences?: ReadonlySet<string>) => boolean;
+  insertTextReference: (reference: PromptTextNodeReference) => boolean;
   removeReferences: (referenceNames: string[]) => boolean;
 };
 
@@ -585,6 +586,42 @@ export function PromptReferenceEditor({
     lastCaretRange.current = selection.getRangeAt(0).cloneRange();
   }, []);
 
+  const insertAtCaret = useCallback((content: DocumentFragment, atCursor: boolean, moveReferences?: ReadonlySet<string>) => {
+    const editor = editorRef.current;
+    if (!editor || disabled || isComposingRef.current || !content.lastChild) return false;
+    const selection = window.getSelection();
+    const currentRange = atCursor && document.activeElement === editor && selection?.rangeCount
+      ? selection.getRangeAt(0) : null;
+    const savedRange = atCursor ? lastCaretRange.current : null;
+    const previous = [currentRange, savedRange].find((range) => range && editor.contains(range.endContainer));
+    const range = previous?.cloneRange() ?? document.createRange();
+    if (!previous) range.selectNodeContents(editor);
+    range.collapse(false);
+    if (moveReferences?.size) {
+      for (const chip of editor.querySelectorAll<HTMLElement>('[data-prompt-reference]')) {
+        if (moveReferences.has(chip.dataset.promptReference!.toLocaleLowerCase())) chip.remove();
+      }
+    }
+    const last = content.lastChild;
+    range.insertNode(content);
+    if (atCursor && selection) {
+      editor.focus({ preventScroll: true });
+      if (last instanceof HTMLElement && last.dataset.promptReference) {
+        const spacer = document.createTextNode(' ');
+        last.after(spacer);
+        range.setStart(spacer, spacer.length);
+      } else {
+        range.setStartAfter(last);
+      }
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      lastCaretRange.current = range.cloneRange();
+    }
+    syncValue();
+    return true;
+  }, [disabled, syncValue]);
+
   useImperativeHandle(ref, () => ({
     openReferences: () => {
       const editor = editorRef.current;
@@ -609,31 +646,16 @@ export function PromptReferenceEditor({
       selection.addRange(range);
       syncValue();
     },
-    insertReferences: (references, atCursor) => {
-      const editor = editorRef.current;
-      if (!editor || disabled || isComposingRef.current || !references.length) return false;
-      const selection = window.getSelection();
-      const currentRange = atCursor && selection?.rangeCount && editor.contains(selection.focusNode)
-        ? selection.getRangeAt(0).cloneRange() : null;
-      const savedRange = atCursor && !currentRange && lastCaretRange.current
-        && editor.contains(lastCaretRange.current.startContainer) ? lastCaretRange.current.cloneRange() : null;
-      const insertionRange = currentRange ?? savedRange;
-      const range = insertionRange ?? document.createRange();
-      if (!insertionRange) range.selectNodeContents(editor);
-      range.collapse(false);
+    insertReferences: (references, atCursor, moveReferences) => {
       const fragment = document.createDocumentFragment();
       for (const candidate of references) fragment.append(createReferenceChip(candidate, largeText, movableReferences));
-      const lastChip = fragment.lastChild!;
-      range.insertNode(fragment);
-      if (atCursor && insertionRange && selection) {
-        editor.focus();
-        range.setStartAfter(lastChip);
-        range.collapse(true);
-        selection.removeAllRanges();
-        selection.addRange(range);
-      }
-      rememberCaret();
-      syncValue();
+      return insertAtCaret(fragment, atCursor, moveReferences);
+    },
+    insertTextReference: (reference) => {
+      const fragment = document.createDocumentFragment();
+      fragment.append(document.createTextNode(reference.content + ' '));
+      if (!insertAtCaret(fragment, true)) return false;
+      onTextNodeReference?.(reference);
       return true;
     },
     removeReferences: (referenceNames) => {
@@ -652,7 +674,7 @@ export function PromptReferenceEditor({
       syncValue();
       return true;
     },
-  }), [disabled, largeText, movableReferences, rememberCaret, syncValue]);
+  }), [disabled, insertAtCaret, largeText, movableReferences, onTextNodeReference, rememberCaret, syncValue]);
 
   const insertReference = useCallback((candidate: PromptReferenceCandidate) => {
     const editor = editorRef.current;
@@ -675,12 +697,13 @@ export function PromptReferenceEditor({
     const selection = window.getSelection();
     selection?.removeAllRanges();
     selection?.addRange(range);
+    rememberCaret();
     mentionRangeRef.current = null;
     mentionQueryRef.current = null;
     setActiveCategory(null);
     setMentionQuery(null);
     onChange(serializePromptNode(editor, movableReferences), hasFixedPrefixChip(editor, fixedPrefix));
-  }, [disabled, fixedPrefix, largeText, movableReferences, onChange]);
+  }, [disabled, fixedPrefix, largeText, movableReferences, onChange, rememberCaret]);
 
   const insertTextNode = useCallback((textNode: PromptTextNodeReference) => {
     const editor = editorRef.current;
@@ -704,13 +727,14 @@ export function PromptReferenceEditor({
     const selection = window.getSelection();
     selection?.removeAllRanges();
     selection?.addRange(range);
+    rememberCaret();
     mentionRangeRef.current = null;
     mentionQueryRef.current = null;
     setActiveCategory(null);
     setMentionQuery(null);
     onChange(serializePromptNode(editor, movableReferences), hasFixedPrefixChip(editor, fixedPrefix));
     onTextNodeReference?.(textNode);
-  }, [disabled, fixedPrefix, movableReferences, onChange, onTextNodeReference]);
+  }, [disabled, fixedPrefix, movableReferences, onChange, onTextNodeReference, rememberCaret]);
 
   const startReferenceDrag = (event: DragEvent<HTMLDivElement>) => {
     const chip = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-prompt-reference]') : null;
@@ -763,6 +787,7 @@ export function PromptReferenceEditor({
     selection?.removeAllRanges();
     selection?.addRange(range);
     syncValue();
+    rememberCaret();
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

@@ -7,6 +7,7 @@ import { imagePlanAspectRatios, imagePlanSchema, imagePlanSizes, maxImageSetPlan
 import { resolveImageOutput } from './image-output-planner';
 import { createVideoPlanSchema, parseVideoPlan } from './video-plans';
 import type { AgentSkill } from './skill-registry';
+import { agentToolPrompts } from './prompt';
 
 export const agentResponseToolName = 'submit_agent_response';
 
@@ -69,7 +70,7 @@ export function createAgentResponseSchema(context: AgentPlanningContext, models:
   };
   const researchReplySchema: Schema = {
     type: 'object', additionalProperties: false, required: ['productInfo'],
-    properties: { productInfo: { ...productInfoSchema, minItems: 1, description: '保存用户明确给定、清晰可辨或同款资料已确认的事实；多件商品分别填写，并用 referenceNames 标记对应素材。疑似结果只在回复中说明。' } },
+    properties: { productInfo: { ...productInfoSchema, minItems: 1, description: agentToolPrompts.response.productResearchReply } },
   };
   const imageSetPlanSchema: Schema = {
     type: 'object', additionalProperties: false,
@@ -78,18 +79,18 @@ export function createAgentResponseSchema(context: AgentPlanningContext, models:
     properties: {
       ...(context.productProfile ? { updatedProductFields: {
         type: 'array', uniqueItems: true, items: { type: 'string', enum: context.productProfile.productInfo.map(productInfoKey) },
-        description: '仅在用户明确纠正或本轮有新证据时，填写需要更新的已有字段。带商品范围的字段名需照抄其后的 @素材名。只调整图位或视觉布局时填空数组。',
+        description: agentToolPrompts.response.updatedProductFields,
       } } : {}),
       ...(context.productSearchResults ? { productSourceUrls: {
         type: 'array', maxItems: 8, uniqueItems: true,
         items: { type: 'string', maxLength: 2048 },
-        description: '只填写实际用来核对同款商品的 productSearchResults 原始 URL。不确定或没有可用依据时返回空数组。',
+        description: agentToolPrompts.response.productSourceUrls,
       } } : {}),
       title: { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S' },
       summary: { type: 'string', minLength: 1, maxLength: 2000, pattern: '\\S' },
       productInfo: {
         ...productInfoSchema, minItems: context.productProfile ? 0 : 1,
-        description: '按当前技能要求整理的信息项。多件商品分别填写 referenceNames 归属。复用的商品字段由工单保留，可省略未更新的字段。',
+        description: agentToolPrompts.response.productInfo,
       },
       globalStyle: { type: 'string', minLength: 1, maxLength: 500, pattern: '\\S' },
       items: {
@@ -98,7 +99,7 @@ export function createAgentResponseSchema(context: AgentPlanningContext, models:
           type: 'object', additionalProperties: false,
           required: ['slot', 'direction', 'title', 'prompt', 'referenceNames', 'aspectRatio', 'size', 'model'],
           properties: {
-            slot: { type: 'string', minLength: 1, maxLength: 40, pattern: '\\S', description: '按技能和用户指定的用途填写图位分类，同类图位使用相同分类' },
+            slot: { type: 'string', minLength: 1, maxLength: 40, pattern: '\\S', description: agentToolPrompts.response.slot },
             direction: { type: 'string', minLength: 1, maxLength: 300, pattern: '\\S' },
             title: { type: 'string', minLength: 1, maxLength: 100, pattern: '\\S' },
             prompt: { type: 'string', minLength: 1, maxLength: 12000, pattern: '\\S' },
@@ -140,9 +141,9 @@ export function createAgentResponseSchema(context: AgentPlanningContext, models:
     required: ['kind', 'message', 'plan'],
     properties: {
       kind: { type: 'string', enum: ['reply', 'clarification', ...(context.productResearchTarget ? ['product_research_reply'] : []), ...(allowImage ? ['image_workflow'] : []), ...(revisionTargets.length ? ['image_revision'] : []), ...(canReturnImageSetProposal ? ['image_set_proposal'] : []), ...(canReturnImageSetWorkflow ? ['image_set_workflow'] : []), ...(canConfirmImageSet ? ['image_set_confirmation'] : []), ...(allowVideo ? ['video_workflow'] : []), ...(canReturnStoryboard ? ['storyboard_workflow'] : []), ...(canReturnMotionCapture ? ['motion_capture_workflow'] : [])],
-        description: '分镜裁切和深度捕捉是始终可发现的通用画布工具，不依赖创作技能。用户未说清分镜网格时使用 clarification 追问。普通深度捕捉未指定参数时采用默认设置。image_set_workflow 立即生成。image_set_proposal 等待确认，用于完整套图、用户要求先看方案、修改待确认方案或补查后仍有影响出图的关键缺口。' },
-      message: { type: ['string', 'null'], minLength: 1, maxLength: 4000, pattern: '\\S', description: 'reply、clarification 或 product_research_reply 的中文回复；生成工单、图片方案或方案确认必须为 null' },
-      plan: { anyOf: [...(allowImage ? [planSchema] : []), ...(revisionTargets.length ? [imageRevisionSchema] : []), ...(allowVideo ? [createVideoPlanSchema(context, videoModel)] : []), ...(canReturnImageSetProposal ? [imageSetPlanSchema] : []), ...(canConfirmImageSet ? [confirmationSchema] : []), ...(context.productResearchTarget ? [researchReplySchema] : []), ...(canReturnStoryboard ? [createAgentStoryboardPlanSchema(context)] : []), ...(canReturnMotionCapture ? [createAgentMotionCapturePlanSchema(context)] : []), { type: 'null' }], description: '对应图片或视频生成方案、分镜或深度捕捉工具、确认动作或可归档的商品事实' },
+        description: agentToolPrompts.response.kind },
+      message: { type: ['string', 'null'], minLength: 1, maxLength: 4000, pattern: '\\S', description: agentToolPrompts.response.message },
+      plan: { anyOf: [...(allowImage ? [planSchema] : []), ...(revisionTargets.length ? [imageRevisionSchema] : []), ...(allowVideo ? [createVideoPlanSchema(context, videoModel)] : []), ...(canReturnImageSetProposal ? [imageSetPlanSchema] : []), ...(canConfirmImageSet ? [confirmationSchema] : []), ...(context.productResearchTarget ? [researchReplySchema] : []), ...(canReturnStoryboard ? [createAgentStoryboardPlanSchema(context)] : []), ...(canReturnMotionCapture ? [createAgentMotionCapturePlanSchema(context)] : []), { type: 'null' }], description: agentToolPrompts.response.plan },
     },
   };
 }
@@ -152,7 +153,7 @@ export function createAgentResponseTool(context: AgentPlanningContext, models: s
     type: 'function' as const,
     function: {
       name: agentResponseToolName,
-      description: '每轮必须且只调用一次，提交符合 schema 的回复、追问或受限工作流动作。分镜和深度捕捉动作会创建对应画布节点并自动执行。图片和视频工单按系统流程创建节点并执行。禁止提交任意节点、代码或其他操作。',
+      description: agentToolPrompts.response.tool,
       parameters: createAgentResponseSchema(context, models, videoModel, skill),
       // Native strict mode is optional for compatible providers; local schema validation is always mandatory.
       ...(strict ? { strict: true } : {}),
@@ -302,7 +303,7 @@ export function parseAgentResponse(value: unknown, context: AgentPlanningContext
       const field = label.trim();
       const row = { label: field, values: values.map((entry) => entry.trim()), ...(referenceNames?.length ? { referenceNames } : {}) };
       const key = productInfoKey(row);
-      if (!productInfo.has(key) || updated.has(key)) productInfo.set(key, row);
+      if (!skill.reusableProductFields?.length || !productInfo.has(key) || updated.has(key)) productInfo.set(key, row);
     }
     return { kind: response.kind, message: null, plan: {
       id: randomUUID(), skillId: skill.id, title: source.title.trim(), summary: source.summary.trim(),
