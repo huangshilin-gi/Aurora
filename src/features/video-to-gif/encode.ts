@@ -1,45 +1,8 @@
 import { applyPalette, GIFEncoder, quantize } from 'gifenc';
 import { getGifDimensions, getGifFrameCount, maxGifDurationSeconds, maxGifEstimatedBytes, type GifFrameRate, type GifResolution } from './settings';
+import { seekVideoToFrame } from '@/features/video/seek-video-frame';
 
 type ProgressHandler = (progress: number) => void;
-
-function waitForVideoEvent(video: HTMLVideoElement, eventName: 'seeked' | 'loadeddata', signal: AbortSignal) {
-  return new Promise<void>((resolve, reject) => {
-    const timeout = window.setTimeout(() => finish(new Error('视频定位超时，请稍后重试。')), 12000);
-    const cleanup = () => {
-      window.clearTimeout(timeout);
-      video.removeEventListener(eventName, handleEvent);
-      video.removeEventListener('error', handleError);
-      signal.removeEventListener('abort', handleAbort);
-    };
-    const finish = (error?: Error) => {
-      cleanup();
-      if (error) reject(error);
-      else resolve();
-    };
-    const handleEvent = () => finish();
-    const handleError = () => finish(new Error('无法读取视频帧，请检查视频格式或重新上传素材。'));
-    const handleAbort = () => finish(new DOMException('转换已取消。', 'AbortError'));
-    video.addEventListener(eventName, handleEvent, { once: true });
-    video.addEventListener('error', handleError, { once: true });
-    signal.addEventListener('abort', handleAbort, { once: true });
-  });
-}
-
-async function seekVideo(video: HTMLVideoElement, time: number, signal: AbortSignal) {
-  signal.throwIfAborted();
-  if (!Number.isFinite(video.duration) || video.duration <= 0) throw new Error('视频时长暂不可用，请稍后重试。');
-  const targetTime = Math.max(0, Math.min(time, video.duration - 0.001));
-  if (Math.abs(video.currentTime - targetTime) > 0.01 || video.seeking) {
-    const seeked = waitForVideoEvent(video, 'seeked', signal);
-    video.currentTime = targetTime;
-    await seeked;
-  }
-  if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
-    await waitForVideoEvent(video, 'loadeddata', signal);
-  }
-  signal.throwIfAborted();
-}
 
 function addFrameSamples(target: number[], pixels: Uint8ClampedArray) {
   const pixelCount = pixels.length / 4;
@@ -89,7 +52,7 @@ export async function encodeVideoToGif(
   for (let sample = 0; sample < sampleFrameCount; sample += 1) {
     signal.throwIfAborted();
     const frameIndex = sampleFrameCount === 1 ? 0 : Math.round(sample * (frameCount - 1) / (sampleFrameCount - 1));
-    await seekVideo(video, frameIndex / settings.frameRate, signal);
+    await seekVideoToFrame(video, frameIndex / settings.frameRate, signal);
     context.drawImage(video, 0, 0, width, height);
     addFrameSamples(palettePixels, getFramePixels(context, width, height));
     onProgress(0.12 * ((sample + 1) / sampleFrameCount));
@@ -102,7 +65,7 @@ export async function encodeVideoToGif(
 
   for (let frameIndex = 0; frameIndex < frameCount; frameIndex += 1) {
     signal.throwIfAborted();
-    await seekVideo(video, frameIndex / settings.frameRate, signal);
+    await seekVideoToFrame(video, frameIndex / settings.frameRate, signal);
     context.drawImage(video, 0, 0, width, height);
     const indexedPixels = applyPalette(getFramePixels(context, width, height), palette, 'rgb565');
     gif.writeFrame(indexedPixels, width, height, {

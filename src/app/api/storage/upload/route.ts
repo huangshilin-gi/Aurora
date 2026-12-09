@@ -4,12 +4,14 @@ import { describeUploadFile, maxUploadFileBytes, maxUploadFileCount, maxUploadTo
 export const runtime = 'nodejs';
 export const maxDuration = 120;
 
+const maxVideoPosterBytes = 256 * 1024;
+
 export async function POST(request: Request) {
   if (!isTosStorageConfigured()) {
     return Response.json({ error: '请在 .env.local 配置 TOS_ACCESS_KEY 和 TOS_SECRET_KEY。' }, { status: 503 });
   }
   const contentLength = Number(request.headers.get('content-length') ?? 0);
-  if (contentLength > maxUploadTotalBytes + 2 * 1024 * 1024) {
+  if (contentLength > maxUploadTotalBytes + maxUploadFileCount * maxVideoPosterBytes + 2 * 1024 * 1024) {
     return Response.json({ error: '本次上传总大小不能超过 250 MB。' }, { status: 413 });
   }
 
@@ -29,14 +31,49 @@ export async function POST(request: Request) {
     return Response.json({ error: '单个素材不能超过 200 MB，本次上传总大小不能超过 250 MB。' }, { status: 413 });
   }
 
+  const posters = new Map<number, File>();
+  let posterBytes = 0;
+  for (const [field, value] of formData.entries()) {
+    if (!field.startsWith('poster-')) continue;
+    const index = Number(field.slice('poster-'.length));
+    const file = value instanceof File ? value : undefined;
+    const source = Number.isInteger(index) && index >= 0 ? uploads[index] : undefined;
+    const sourceDetails = source ? describeUploadFile(source) : undefined;
+    if (!file || !sourceDetails || sourceDetails.kind !== 'video' || file.type !== 'image/jpeg'
+      || !file.size || file.size > maxVideoPosterBytes || posters.has(index)) {
+      return Response.json({ error: '视频封面格式或大小无效。' }, { status: 400 });
+    }
+    posters.set(index, file);
+    posterBytes += file.size;
+  }
+  if (posterBytes > maxVideoPosterBytes * maxUploadFileCount) {
+    return Response.json({ error: '视频封面文件过大。' }, { status: 413 });
+  }
+
   try {
     const assets = [];
-    for (const file of uploads) {
+    for (const [index, file] of uploads.entries()) {
       const details = describeUploadFile(file);
       if (!details) return Response.json({ error: `不支持该素材格式：${file.name}` }, { status: 400 });
       const bytes = Buffer.from(await file.arrayBuffer());
       const stored = await uploadToTos({ kind: details.kind, fileName: file.name, mimeType: details.mimeType, bytes });
-      assets.push({ name: file.name, mimeType: details.mimeType, kind: details.kind, url: stored.url });
+      let posterUrl: string | undefined;
+      const poster = posters.get(index);
+      if (poster) {
+        try {
+          const posterStored = await uploadToTos({
+            kind: 'image',
+            fileName: poster.name,
+            mimeType: 'image/jpeg',
+            bytes: Buffer.from(await poster.arrayBuffer()),
+          });
+          posterUrl = posterStored.url;
+        } catch {
+          console.warn('[tos] optional video poster upload failed');
+        }
+      }
+      assets.push({ name: file.name, mimeType: details.mimeType, kind: details.kind, url: stored.url,
+        ...(posterUrl ? { posterUrl } : {}) });
     }
     return Response.json({ assets });
   } catch (error) {

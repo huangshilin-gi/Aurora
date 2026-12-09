@@ -1,4 +1,5 @@
 import type { WorkflowMediaAsset } from '@/lib/workflow-types';
+import { uploadMediaFiles } from '@/features/video/upload-media';
 import { maxMotionVideoBytes, resolveMotionCaptureConfig, type MotionCaptureConfig } from './types';
 import { createDepthWorker } from './worker-factory';
 
@@ -73,15 +74,11 @@ export async function captureMotion(input: {
     const rendered = await renderMotionVideoBrowser(input, video);
     input.signal.throwIfAborted();
     input.onProgress(97, '正在保存深度视频');
-    const form = new FormData();
     const name = `${input.media.name.replace(/\.[^.]+$/, '')}-动作捕捉-深度.mp4`;
-    form.set('files', rendered.blob, name);
-    const uploaded = await fetch('/api/storage/upload', { method: 'POST', body: form, signal: input.signal });
-    const result = await uploaded.json() as { error?: string; assets?: WorkflowMediaAsset[] };
-    const asset = result.assets?.[0];
-    if (!uploaded.ok || !asset?.url || asset.kind !== 'video') throw new Error(result.error || '深度视频保存失败，请重试。');
+    const [asset] = await uploadMediaFiles([new File([rendered.blob], name, { type: 'video/mp4' })], input.signal);
+    if (!asset?.url || asset.kind !== 'video') throw new Error('深度视频保存失败，请重试。');
     input.signal.throwIfAborted();
     input.onProgress(100, '处理完成');
-    return { ...asset, storageUrl: asset.url, durationSeconds: rendered.durationSeconds };
+    return { ...asset, durationSeconds: asset.durationSeconds ?? rendered.durationSeconds };
   } finally { active = false; }
 }

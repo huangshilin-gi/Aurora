@@ -61,6 +61,7 @@ function previewMediaForCanvas(canvas: CanvasDocument) {
     mimeType: result.mimeType,
     url: result.url,
     ...(result.storageUrl !== undefined ? { storageUrl: result.storageUrl } : {}),
+    ...(result.posterUrl !== undefined ? { posterUrl: result.posterUrl } : {}),
     ...(result.durationSeconds !== undefined ? { durationSeconds: result.durationSeconds } : {}),
   };
 }

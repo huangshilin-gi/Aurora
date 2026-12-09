@@ -2,23 +2,13 @@
 
 import { useEffect, useState } from 'react';
 import { Iconfont } from '@/components/Iconfont';
+import { Video as VideoIcon } from 'lucide-react';
 import type { WorkflowMediaAsset } from '@/lib/workflow-types';
 import { CanvasMediaSession } from '@/features/workspaces/canvas-repository';
 import type { CanvasPreviewMedia, CanvasSummary } from '@/features/workspaces/types';
-import { getImagePreviewUrl, getWorkflowMediaUrl } from '@/lib/media-url';
+import { getImagePreviewUrl } from '@/lib/media-url';
 
 type ResolvedPreview = { key: string; media: WorkflowMediaAsset | null };
-
-function playVideoPreview(event: React.PointerEvent<HTMLVideoElement>) {
-  if (event.pointerType !== 'mouse') return;
-  void event.currentTarget.play().catch(() => {});
-}
-
-function resetVideoPreview(event: React.PointerEvent<HTMLVideoElement>) {
-  const video = event.currentTarget;
-  video.pause();
-  if (video.readyState > 0) video.currentTime = 0;
-}
 
 export function CanvasPreview({ preview, previewMedia }: {
   preview: CanvasSummary['preview'];
@@ -29,6 +19,7 @@ export function CanvasPreview({ preview, previewMedia }: {
   const mediaMimeType = previewMedia?.mimeType;
   const mediaUrl = previewMedia?.url;
   const mediaStorageUrl = previewMedia?.storageUrl;
+  const mediaPosterUrl = previewMedia?.posterUrl;
   const mediaDuration = previewMedia?.durationSeconds;
   const mediaKey = mediaKind && mediaUrl ? `${mediaKind}:${mediaStorageUrl || mediaUrl}` : '';
   const [resolvedPreview, setResolvedPreview] = useState<ResolvedPreview | null>(null);
@@ -47,6 +38,7 @@ export function CanvasPreview({ preview, previewMedia }: {
       mimeType: mediaMimeType ?? '',
       url: mediaUrl,
       storageUrl: mediaStorageUrl,
+      posterUrl: mediaPosterUrl,
       durationSeconds: mediaDuration,
     };
 
@@ -60,26 +52,17 @@ export function CanvasPreview({ preview, previewMedia }: {
       active = false;
       mediaSession.dispose();
     };
-  }, [mediaDuration, mediaKey, mediaKind, mediaMimeType, mediaName, mediaStorageUrl, mediaUrl]);
+  }, [mediaDuration, mediaKey, mediaKind, mediaMimeType, mediaName, mediaPosterUrl, mediaStorageUrl, mediaUrl]);
 
   const media = resolvedPreview?.key === mediaKey ? resolvedPreview.media : undefined;
   if (mediaKey && media === undefined) return <div className="h-full w-full bg-[#16161a]" aria-hidden="true" />;
   if (media?.kind === 'image') return (
     <img src={getImagePreviewUrl(media)} alt="" className="block h-full w-full object-cover" loading="lazy" decoding="async" draggable={false} />
   );
-  if (media?.kind === 'video') return (
-    <video
-      key={media.storageUrl || media.url}
-      src={getWorkflowMediaUrl(media)}
-      className="block h-full w-full object-cover"
-      muted
-      playsInline
-      preload="metadata"
-      controls={false}
-      aria-hidden="true"
-      onPointerEnter={playVideoPreview}
-      onPointerLeave={resetVideoPreview}
-    />
+  if (media?.kind === 'video') return media.posterUrl ? (
+    <img src={getImagePreviewUrl(media.posterUrl)} alt="" className="block h-full w-full object-cover" loading="lazy" decoding="async" draggable={false} />
+  ) : (
+    <div className="flex h-full items-center justify-center bg-[#16161a] text-muted"><VideoIcon size={24} strokeWidth={1.5} aria-hidden="true" /></div>
   );
 
   if (!preview.nodes.length) return (

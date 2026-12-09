@@ -30,6 +30,7 @@ export type WorkflowMediaAsset = {
   mimeType: string;
   url: string;
   storageUrl?: string;
+  posterUrl?: string;
   uploadStatus?: 'uploading' | 'failed';
   uploadError?: string;
   durationSeconds?: number;
@@ -127,7 +128,7 @@ export type WorkflowImageSource = { kind: 'media' } | { kind: 'frame'; row: numb
 export type WorkflowEdgeImageReference = { referenceName: string; source: WorkflowImageSource };
 export type WorkflowEdge = Edge<{ imageReferences?: WorkflowEdgeImageReference[] }>;
 export type WorkflowSnapshot = { nodes: WorkflowNode[]; edges: WorkflowEdge[] };
-export type AgentAttachment = Pick<WorkflowMediaAsset, 'name' | 'mimeType' | 'url' | 'durationSeconds'> & {
+export type AgentAttachment = Pick<WorkflowMediaAsset, 'name' | 'mimeType' | 'url' | 'posterUrl' | 'durationSeconds'> & {
   id: string;
   kind: 'image' | 'video' | 'audio';
 };

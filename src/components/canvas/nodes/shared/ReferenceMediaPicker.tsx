@@ -101,7 +101,7 @@ export function ReferenceMediaPicker({ candidates, textNodes = [], uploads, acce
                   ) : status === 'uploading' ? <LoaderCircle size={20} className="animate-spin" aria-label="正在上传" />
                     : status === 'failed' ? <CircleAlert size={20} aria-label="上传失败" />
                       : candidate.mediaKind === 'image' && candidate.url ? <img src={getImagePreviewUrl(candidate)} alt={candidate.fileName} className="size-full object-cover" />
-                        : candidate.mediaKind === 'video' && candidate.url ? <video src={candidate.url} preload="metadata" muted playsInline tabIndex={-1} className="pointer-events-none size-full object-cover" />
+                        : candidate.mediaKind === 'video' && candidate.posterUrl ? <img src={getImagePreviewUrl(candidate.posterUrl)} alt={candidate.fileName} className="size-full object-cover" />
                           : <Icon size={23} aria-hidden="true" />}
                   {storyboardPreview ? (
                     <>

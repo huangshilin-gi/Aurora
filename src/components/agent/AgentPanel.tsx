@@ -10,7 +10,6 @@ import { agentMaterialAccept } from '@/features/agent/materials';
 import { getAgentOutputNodeId, getAgentTaskStatus } from '@/features/agent/workflows';
 import { extractMentionedReferenceNames } from '@/features/image-generation/references';
 import { useElasticPopover } from '@/components/elastic-dialog-motion';
-import { getWorkflowMediaUrl } from '@/lib/media-url';
 import { getPromptNodeText } from '@/lib/workflow-prompts';
 import { PromptReferenceEditor, PromptReferenceText, ReferenceVideoThumbnail, type PromptReferenceCandidate, type PromptReferenceEditorHandle, type PromptTextNodeReference } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
 import { AgentMaterialTags, AgentTextReferences } from './AgentMaterialList';
@@ -243,12 +242,13 @@ function CanvasToolTaskStatus({ task, nodes, edges, candidates, onFocusNode }: {
   if (!isStoryboard) {
     const source = node?.data.motionCaptureSourceIsDirect ? node.data.motionCaptureInputMedia
       : nodes.find(({ id }) => id === node?.data.motionCaptureSourceNodeId)?.data.media;
-    const sourceUrl = source?.kind === 'video' ? getWorkflowMediaUrl(source)
-      : candidates.find(({ mediaKind, referenceName }) => mediaKind === 'video'
-        && referenceName.toLowerCase() === task.plan.sourceVideoName.toLowerCase())?.url;
+    const sourceCandidate = candidates.find(({ mediaKind, referenceName }) => mediaKind === 'video'
+      && referenceName.toLowerCase() === task.plan.sourceVideoName.toLowerCase());
+    const posterUrl = source?.kind === 'video' ? source.posterUrl : sourceCandidate?.posterUrl;
+    const sourceExists = source?.kind === 'video' || Boolean(sourceCandidate);
     const preview = hasError ? <CircleAlert size={15} className="text-red-300" aria-hidden="true" />
       : status === 'cancelled' || status === 'superseded' ? <Circle size={15} className="text-muted" aria-hidden="true" />
-        : sourceUrl ? <ReferenceVideoThumbnail url={sourceUrl} className="size-6 rounded-[4px]" />
+        : sourceExists ? <ReferenceVideoThumbnail posterUrl={posterUrl} className="size-6 rounded-[4px]" />
           : status === 'generating' ? <LoaderCircle size={15} className="motion-safe:animate-spin" aria-hidden="true" />
             : <ScanLine size={15} aria-hidden="true" />;
 

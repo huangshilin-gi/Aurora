@@ -23,7 +23,7 @@ export type CanvasDocument = {
   generationHistory?: GenerationHistoryEntry[];
 };
 
-export type CanvasPreviewMedia = Pick<WorkflowMediaAsset, 'name' | 'mimeType' | 'url' | 'storageUrl' | 'durationSeconds'> & {
+export type CanvasPreviewMedia = Pick<WorkflowMediaAsset, 'name' | 'mimeType' | 'url' | 'storageUrl' | 'posterUrl' | 'durationSeconds'> & {
   kind: 'image' | 'video';
 };
 

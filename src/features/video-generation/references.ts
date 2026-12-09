@@ -61,7 +61,7 @@ export function getVideoReferences(id: string, nodes: WorkflowNode[], edges: Wor
   const promptIds = new Set(nodes.filter((node) => ids.has(node.id) && node.data.kind === 'prompt').map((node) => node.id));
   edges.filter((edge) => promptIds.has(edge.target)).forEach((edge) => ids.add(edge.source));
   const connected = [...nodes.filter((node) => ids.has(node.id)), ...getUploadedReferenceNodes(id, nodes, ids)];
-  return connected.flatMap((node) => {
+  return connected.flatMap((node): PromptReferenceCandidate[] => {
     if (node.data.kind === 'storyboard') {
       return (node.data.storyboardFrames ?? []).map((frame) => ({
         nodeId: frame.id,
@@ -90,6 +90,7 @@ export function getVideoReferences(id: string, nodes: WorkflowNode[], edges: Wor
       mimeType,
       url: getWorkflowMediaUrl(media),
       storageUrl: media.storageUrl,
+      posterUrl: media.posterUrl,
       durationSeconds: media.durationSeconds,
       canReference: Boolean(mimeType && referenceName && referenceNamePattern.test(referenceName) && !media.uploadStatus),
     }];

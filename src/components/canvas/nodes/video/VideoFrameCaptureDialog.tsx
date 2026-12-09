@@ -6,6 +6,7 @@ import { useContext, useEffect, useRef, useState, type CSSProperties } from 'rea
 import { ElasticDialog, type DialogTrigger } from '@/components/ElasticDialog';
 import { createVideoFrameMaterials, type CapturedVideoFrame } from '@/features/video-frame-capture/workflow';
 import { getWorkflowMediaUrl } from '@/lib/media-url';
+import { seekVideoToFrame } from '@/features/video/seek-video-frame';
 import type { WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
 import { useReactFlow } from '@xyflow/react';
 import { WorkflowNodeActionContext } from '../shared/WorkflowNodeActions';
@@ -19,40 +20,6 @@ function formatTime(time: number) {
   const minutes = Math.floor((totalSeconds % 3600) / 60).toString().padStart(2, '0');
   const seconds = (totalSeconds % 60).toString().padStart(2, '0');
   return hours ? `${hours}:${minutes}:${seconds}` : `${minutes}:${seconds}`;
-}
-
-function waitForVideoEvent(video: HTMLVideoElement, eventName: 'seeked' | 'loadeddata') {
-  return new Promise<void>((resolve, reject) => {
-    const timeout = window.setTimeout(() => finish(new Error('视频定位超时，请稍后重试。')), 12000);
-    const cleanup = () => {
-      window.clearTimeout(timeout);
-      video.removeEventListener(eventName, handleEvent);
-      video.removeEventListener('error', handleError);
-    };
-    const finish = (error?: Error) => {
-      cleanup();
-      if (error) reject(error);
-      else resolve();
-    };
-    const handleEvent = () => finish();
-    const handleError = () => finish(new Error('无法读取视频帧，请检查视频格式或重新上传素材。'));
-    video.addEventListener(eventName, handleEvent, { once: true });
-    video.addEventListener('error', handleError, { once: true });
-  });
-}
-
-async function seekVideo(video: HTMLVideoElement, time: number) {
-  if (!Number.isFinite(video.duration) || video.duration <= 0) throw new Error('视频时长暂不可用，请稍后重试。');
-  const targetTime = Math.max(0, Math.min(time, video.duration - 0.001));
-  if (Math.abs(video.currentTime - targetTime) > 0.01 || video.seeking) {
-    const seeked = waitForVideoEvent(video, 'seeked');
-    video.currentTime = targetTime;
-    await seeked;
-  }
-  if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
-    const loaded = waitForVideoEvent(video, 'loadeddata');
-    await loaded;
-  }
 }
 
 function canvasToBlob(canvas: HTMLCanvasElement) {
@@ -106,7 +73,7 @@ export function VideoFrameCaptureDialog({
     setCapturing(true);
     setError('');
     try {
-      await seekVideo(video, requestedTime);
+      await seekVideoToFrame(video, requestedTime);
       const time = video.currentTime;
       if (frames.some((frame) => Math.abs(frame.time - time) < 0.04)) {
         setError('这个时间点已经截取过了，可以换一个位置继续截帧。');
@@ -150,7 +117,7 @@ export function VideoFrameCaptureDialog({
     const initial = initialCaptureRef.current;
     if (!initial) return;
     initialCaptureRef.current = null;
-    const time = initial === 'first' ? 0 : Math.max(0, nextDuration - 0.04);
+    const time = initial === 'first' ? Math.min(0.04, nextDuration / 2) : Math.max(0, nextDuration - 0.04);
     void captureFrame(video, time);
   };
 
@@ -214,10 +181,11 @@ export function VideoFrameCaptureDialog({
           onClick={onDismiss} aria-label="关闭截取帧"><X size={17} aria-hidden="true" /></button>
       </header>
       <main className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black/60 p-4">
-        <video ref={videoRef} src={videoSource} crossOrigin="anonymous" playsInline preload="metadata"
+        <video ref={videoRef} src={videoSource} crossOrigin="anonymous" playsInline preload="auto"
           className="max-h-full max-w-full rounded-[10px] bg-black object-contain" aria-label={media.name}
           onLoadedMetadata={(event) => onLoadedMetadata(event.currentTarget)}
           onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+          onSeeked={(event) => setCurrentTime(event.currentTarget.currentTime)}
           onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
           onError={() => setError('无法播放此视频，请检查素材链接或重新上传视频。')} />
         {!videoReady && !error ? <span role="status" className="absolute rounded-lg bg-black/70 px-3 py-2 text-xs text-secondary">正在加载视频…</span> : null}

@@ -15,6 +15,7 @@ import { withUploadedReferenceMentions } from '@/features/node-references/refere
 import { fetchWithPointsUpdate, pointsChangedEvent } from '@/features/points/balance'
 import { getLinkedPromptText, syncLinkedPrompt } from '@/lib/workflow-prompts'
 import { assertVideoGenerationEnabled } from './availability'
+import { createAndUploadVideoPoster } from '@/features/video/upload-media'
 
 export type VideoFlow = {
   getNodes: () => WorkflowNode[]
@@ -171,6 +172,12 @@ async function finishVideo(
     videoGenerationStage: undefined,
     videoError: undefined
   })
+  void createAndUploadVideoPoster(media.url, media.name, signal).then((poster) => {
+    if (!poster || signal.aborted) return
+    const latest = flow.getNodes().find((node) => node.id === id)
+    if (latest?.data.media?.url !== media.url) return
+    flow.updateNodeData(id, { media: { ...latest.data.media, ...poster } })
+  }).catch(() => {})
   return { outputs: [{ nodeId: id, title: current.data.title, media }], pointsSpent: task.pointsSpent } satisfies AgentGenerationResult
 }
 

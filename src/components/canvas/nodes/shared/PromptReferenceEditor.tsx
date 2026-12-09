@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { AudioLines, ChevronRight, File as FileIcon, Image as ImageIcon, Type, Video } from 'lucide-react';
 import type { IconfontName } from '@/components/Iconfont';
 import type { StoryboardReferenceGridPreview } from '@/features/image-generation/references';
-import { getImagePreviewUrl, getWorkflowMediaUrl } from '@/lib/media-url';
+import { getImagePreviewUrl } from '@/lib/media-url';
 import type { WorkflowMediaAsset } from '@/lib/workflow-types';
 
 export type PromptReferenceCandidate = {
@@ -17,6 +17,7 @@ export type PromptReferenceCandidate = {
   mimeType: string;
   url: string;
   storageUrl?: string;
+  posterUrl?: string;
   durationSeconds?: number;
   canReference: boolean;
   menuGroup?: 'direct' | 'category' | 'hidden';
@@ -77,18 +78,12 @@ const mediaKindLabels: Record<WorkflowMediaAsset['kind'], string> = {
 };
 
 const mediaKindIcons = { image: ImageIcon, video: Video, audio: AudioLines, file: FileIcon };
-const videoFrameClassName = 'pointer-events-none absolute inset-0 size-full object-cover opacity-0 data-[frame-ready]:opacity-100';
 const chipThumbnailClassName = 'size-4 shrink-0 rounded-[3px]';
 
-function updateVideoFrame({ currentTarget, type }: Pick<Event, 'currentTarget' | 'type'>) {
-  if (currentTarget instanceof HTMLVideoElement) currentTarget.toggleAttribute('data-frame-ready', type === 'loadeddata');
-}
-
-export function ReferenceVideoThumbnail({ url, className }: { url: string; className: string }) {
+export function ReferenceVideoThumbnail({ posterUrl, className }: { posterUrl?: string; className: string }) {
   return <span aria-hidden="true" className={`relative grid shrink-0 place-items-center overflow-hidden bg-white/[.08] text-[#b8b8b8] ${className}`}>
-    <Video className="size-[60%]" />
-    <video src={url} className={videoFrameClassName} muted playsInline preload="metadata" draggable={false}
-      onLoadedData={updateVideoFrame} onError={updateVideoFrame} />
+    {posterUrl ? <img src={getImagePreviewUrl(posterUrl)} alt="" loading="lazy" decoding="async" draggable={false}
+      className="pointer-events-none absolute inset-0 size-full object-cover" /> : <Video className="size-[60%]" />}
   </span>;
 }
 
@@ -110,8 +105,8 @@ function ReferenceMediaMenuItem({ candidate, id, group, active, onHighlight, onC
       onMouseEnter={onHighlight} onClick={onChoose}>
       {candidate.mediaKind === 'image' && candidate.url ? (
         <img className="size-8 shrink-0 rounded-[9px] object-cover" src={getImagePreviewUrl(candidate)} alt="" />
-      ) : candidate.mediaKind === 'video' && candidate.url ? (
-        <ReferenceVideoThumbnail url={candidate.url} className="size-8 rounded-[9px]" />
+      ) : candidate.mediaKind === 'video' ? (
+        <ReferenceVideoThumbnail posterUrl={candidate.posterUrl} className="size-8 rounded-[9px]" />
       ) : (
         <span className="grid size-8 shrink-0 place-items-center rounded-[9px] bg-white/[.08] text-[#b8b8b8]">
           <Icon size={18} aria-hidden="true" />
@@ -181,17 +176,16 @@ function createReferenceChip(candidate: PromptReferenceCandidate, largeText = fa
     const thumbnail = document.createElement('span');
     thumbnail.className = `${chipThumbnailClassName} relative grid place-items-center overflow-hidden bg-white/[.12] text-[8px]`;
     thumbnail.setAttribute('aria-hidden', 'true');
-    thumbnail.textContent = '视频';
-    const video = document.createElement('video');
-    video.className = videoFrameClassName;
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = 'metadata';
-    video.draggable = false;
-    video.addEventListener('loadeddata', updateVideoFrame);
-    video.addEventListener('error', updateVideoFrame);
-    video.src = candidate.url;
-    thumbnail.append(video);
+    if (candidate.posterUrl) {
+      const image = document.createElement('img');
+      image.src = getImagePreviewUrl(candidate.posterUrl);
+      image.alt = '';
+      image.draggable = false;
+      image.className = 'size-full object-cover';
+      thumbnail.append(image);
+    } else {
+      thumbnail.textContent = '视频';
+    }
     chip.append(thumbnail);
   } else {
     const mediaLabel = document.createElement('span');
@@ -300,7 +294,7 @@ export function PromptReferenceText({ value, candidates, largeText = false }: {
           <span key={index} className={largeText ? largeReferenceChipClassName : referenceChipClassName}
             aria-label={`引用${mediaKindLabels[candidate.mediaKind]}素材 ${label}`} title={candidate.displayName ?? candidate.fileName}>
             {candidate.mediaKind === 'image' ? <img src={getImagePreviewUrl(candidate)} alt="" className={`${chipThumbnailClassName} object-cover`} />
-              : candidate.mediaKind === 'video' && candidate.url ? <ReferenceVideoThumbnail url={candidate.url} className={chipThumbnailClassName} />
+              : candidate.mediaKind === 'video' ? <ReferenceVideoThumbnail posterUrl={candidate.posterUrl} className={chipThumbnailClassName} />
               : <span className="shrink-0 rounded-[3px] bg-white/[.12] px-1 py-0.5 text-[8px]">{mediaKindLabels[candidate.mediaKind]}</span>}
             <span className="max-w-[140px] truncate">{label}</span>
           </span>
@@ -1027,7 +1021,7 @@ export function PromptReferenceEditor({
               {candidate.mediaKind === 'image' ? (
                 <img className="h-8 w-8 shrink-0 rounded-[6px] border border-white/[.12] object-cover" src={getImagePreviewUrl(candidate)} alt="" />
               ) : candidate.mediaKind === 'video' && candidate.url ? (
-                <ReferenceVideoThumbnail url={candidate.url} className="size-8 rounded-[6px] border border-white/[.12]" />
+                <ReferenceVideoThumbnail posterUrl={candidate.posterUrl} className="size-8 rounded-[6px] border border-white/[.12]" />
               ) : (
                 <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-[6px] border border-white/[.12] bg-white/[.06] text-muted ${largeText ? 'text-[14px]' : 'text-[8px]'}`}>{mediaKindLabels[candidate.mediaKind]}</span>
               )}

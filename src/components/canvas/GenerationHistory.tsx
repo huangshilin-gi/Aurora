@@ -25,13 +25,10 @@ const durationLabel = (seconds?: number) => seconds && Number.isFinite(seconds)
   ? `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(Math.floor(seconds % 60)).padStart(2, '0')}` : '';
 
 function HistoryThumbnail({ media, duration }: { media: WorkflowMediaAsset; duration?: number }) {
-  const [loadedDuration, setLoadedDuration] = useState<number>();
   return media.kind === 'image' ? <img src={getImagePreviewUrl(media)} alt="" loading="lazy" draggable={false} /> : <>
-    <video src={media.storageUrl || media.url} muted playsInline preload="metadata" onLoadedMetadata={(event) => {
-      if (Number.isFinite(event.currentTarget.duration) && event.currentTarget.duration > 0) setLoadedDuration(event.currentTarget.duration);
-    }} />
+    {media.posterUrl ? <img src={getImagePreviewUrl(media.posterUrl)} alt="" loading="lazy" decoding="async" draggable={false} /> : null}
     <Play className={styles.play} size={19} fill="currentColor" aria-hidden="true" />
-    <span className={styles.duration}>{durationLabel(loadedDuration || media.durationSeconds || duration)}</span>
+    <span className={styles.duration}>{durationLabel(media.durationSeconds || duration)}</span>
   </>;
 }
 

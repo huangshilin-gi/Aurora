@@ -77,7 +77,6 @@ function durationLabel(seconds?: number): string {
 }
 
 function AssetThumbnail({ node, media }: { node: WorkflowNode; media?: WorkflowMediaAsset }) {
-  const [loadedDuration, setLoadedDuration] = useState<number>();
   if (node.data.kind === 'prompt') {
     return <span className="grid size-full place-items-center text-[#62666a]"><Type size={39} aria-hidden="true" /></span>;
   }
@@ -87,14 +86,12 @@ function AssetThumbnail({ node, media }: { node: WorkflowNode; media?: WorkflowM
   if (media?.kind === 'video') {
     return (
       <>
-        <video src={media.storageUrl || media.url} muted playsInline preload="metadata" tabIndex={-1} aria-hidden="true" draggable={false}
-          className="pointer-events-none size-full object-cover" onLoadedMetadata={(event) => {
-            const video = event.currentTarget;
-            if (Number.isFinite(video.duration) && video.duration > 0) setLoadedDuration(video.duration);
-            if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA && video.duration > 0) video.currentTime = Math.min(0.01, video.duration / 100);
-          }} />
+        {media.posterUrl ? <img src={getImagePreviewUrl(media.posterUrl)} alt="" loading="lazy" decoding="async" draggable={false}
+          className="pointer-events-none size-full object-cover" /> : <span className="grid size-full place-items-center text-[#62666a]">
+          <WorkflowNodeIcon kind="video" size={37} />
+        </span>}
         <span className="absolute bottom-1.5 left-1.5 rounded-[5px] bg-black/75 px-1.5 py-0.5 text-[10px] leading-4 text-white">
-          {durationLabel(loadedDuration || media.durationSeconds)}
+          {durationLabel(media.durationSeconds)}
         </span>
       </>
     );

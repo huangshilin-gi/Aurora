@@ -1,5 +1,6 @@
 import { createUniqueReferenceName, getSupportedImageMimeType } from '@/features/image-generation/references';
 import { getVideoReferenceMimeType } from '@/features/video-generation/references';
+import { uploadMediaFiles } from '@/features/video/upload-media';
 import type { NodeReferenceAsset, WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
 
 export const imageReferenceAccept = 'image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp';
@@ -29,13 +30,9 @@ export function prepareReferenceUploads(files: File[], kind: 'image' | 'video', 
 }
 
 export async function uploadReferenceFiles(files: File[], signal: AbortSignal): Promise<WorkflowMediaAsset[]> {
-  const form = new FormData();
-  files.forEach((file) => form.append('files', file, file.name));
-  const response = await fetch('/api/storage/upload', { method: 'POST', body: form, signal });
-  const result = await response.json() as { assets?: WorkflowMediaAsset[]; error?: string };
-  if (!response.ok) throw new Error(result.error || '参考素材上传失败，请重试。');
-  if (result.assets?.length !== files.length || result.assets.some((asset) => !asset.url || !['image', 'video', 'audio'].includes(asset.kind))) {
+  const assets = await uploadMediaFiles(files, signal);
+  if (assets.length !== files.length || assets.some((asset) => !asset.url || !['image', 'video', 'audio'].includes(asset.kind))) {
     throw new Error('参考素材上传结果不完整，请重新选择文件。');
   }
-  return result.assets.map((asset) => ({ ...asset, storageUrl: asset.url }));
+  return assets;
 }

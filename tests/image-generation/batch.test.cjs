@@ -164,7 +164,7 @@ test('multi-angle preset sends its fixed layout followed by the verbatim user pr
     assert.match(prompt, /9\. 高角度镜头/);
     assert.match(prompt, /第 1 张参考图对应 @image3/);
     assert.match(prompt, /第 2 张参考图对应 @image1/);
-    assert.ok(prompt.includes('### 用户提示词\n猫咪，@image3 是正面，@image1 是背面'));
+    assert.ok(prompt.includes('用户的额外要求：猫咪，@image3 是正面，@image1 是背面'));
     return Response.json({ data: [{ b64_json: Buffer.from('grid').toString('base64') }] });
   });
   const response = await POST(request(1, true, 'multi-angle-grid'));
@@ -209,6 +209,7 @@ for (const [presetId, inputPrompt, expectedSkill] of [
 test('scene top view sends one fixed Skill and preserves the selected aspect ratio', async (t) => {
   const { POST, stored } = fixtureRoute();
   const description = '@image3 参考房间布局，@image1 补充家具细节';
+  const skill = readFileSync(path.join(root, 'src/all-skills/scene-top-view.md'), 'utf8').trim();
   t.mock.method(global, 'fetch', async (input, options) => {
     if (input === 'data:,') return new Response('');
     const outgoing = input instanceof Request ? input : new Request(String(input), options);
@@ -216,9 +217,7 @@ test('scene top view sends one fixed Skill and preserves the selected aspect rat
     const body = await outgoing.formData();
     const prompt = body.get('prompt').replaceAll('\r\n', '\n');
     assert.equal(body.get('size'), '1152x2048');
-    assert.ok(prompt.includes('完整呈现整个场景边界与空间结构'));
-    assert.ok(prompt.includes('90度正上方垂直俯视图，房间平面布局图'));
-    assert.ok(prompt.includes(`### 用户提示词\n${description}`));
+    assert.ok(prompt.includes(skill.replace('{USER_EXTRA}', description)));
     assert.match(prompt, /第 1 张参考图对应 @image3[\s\S]*第 2 张参考图对应 @image1/);
     return Response.json({ data: [{ b64_json: Buffer.from(png).toString('base64') }] });
   });
@@ -244,15 +243,14 @@ test('continuous storyboard sends the complete skill and verbatim user section w
     assert.deepEqual(body.getAll('image[]').map((image) => image.name), ['scene.png', 'dog.png']);
     assert.ok(prompt.includes(skill.replace('{USER_EXTRA}', description)));
     assert.equal(prompt.includes('{USER_EXTRA}'), false);
-    assert.match(prompt, /人物三视图或设定图用于锁定同一人物[\s\S]*场景参考图用于锁定环境和空间布局/);
-    assert.match(prompt, /按用户描述的剧情与动作顺序生成静态连续分镜[\s\S]*整图张数、比例和分辨率以面板设置为准/);
-    assert.match(prompt, /首帧建立整组分镜的空间布局[\s\S]*造型、材质和相对位置[\s\S]*回到宽景时/);
-    assert.match(prompt, /道具在首度出现时确定形状、尺寸、颜色、纹样和材质[\s\S]*按同一条路径表现事件先后/);
-    assert.match(prompt, /五官、脸型、发型、年龄、体态/);
-    assert.match(prompt, /180° 轴线[\s\S]*30° 法则[\s\S]*固定机位或连续运镜/);
-    assert.match(prompt, /动作接续[\s\S]*透视渐变/);
-    assert.match(prompt, /中央安全区[\s\S]*未指定焦段时，统一采用 50mm[\s\S]*8K 级细节、HDR[\s\S]*PBR 材质/);
-    assert.match(prompt, /以下默认值逐项补齐用户未指定的规格[\s\S]*默认采用 2 行 × 3 列/);
+    assert.match(prompt, /以参考图为视觉锚点/);
+    assert.match(prompt, /帧序：1 起始[\s\S]*6 收束/);
+    assert.match(prompt, /全部帧严格保持同一人物身份与外观、同一场景布局与地标、同一道具/);
+    assert.match(prompt, /动作与位移为可辨认的中小幅度变化/);
+    assert.match(prompt, /动作自然结束/);
+    assert.match(prompt, /180° 轴线[\s\S]*30° 且同向递进/);
+    assert.match(prompt, /每格把主体与关键动作放在中央安全区/);
+    assert.match(prompt, /超写实摄影质感、电影级光影、真实材质、全序列统一渲染质量/);
     assert.match(prompt, /第 1 张参考图对应 @image3[\s\S]*第 2 张参考图对应 @image1/);
     return Response.json({ data: Array.from({ length: 3 }, () => ({ b64_json: Buffer.from(png).toString('base64') })) });
   });
@@ -276,10 +274,10 @@ test('continuous storyboard includes six ordered cells when the user omits the l
     const body = await outgoing.formData();
     assert.equal(body.get('n'), '1');
     const prompt = body.get('prompt');
-    assert.match(prompt, /网格铺满整图，各格等大、对齐且互不覆盖[\s\S]*禁止跨格主图、叠放的小图、画中画[\s\S]*近景和特写也各占一个完整画格/);
-    assert.match(prompt, /输出静态分镜图片[\s\S]*各格按时间顺序排列/);
-    assert.match(prompt, /未指定布局和帧数时，等间隔取 6 帧[\s\S]*2 行 × 3 列[\s\S]*第一行从左到右是帧 1 \/ 2 \/ 3，第二行是帧 4 \/ 5 \/ 6/);
-    assert.match(prompt, /按用户叙述的先后顺序把每个关键动作分配到画格中/);
+    assert.match(prompt, /划分为等大、对齐、互不覆盖的等分网格[\s\S]*禁止跨格构图、画中画/);
+    assert.match(prompt, /取 6 帧[\s\S]*2 行 × 3 列排列[\s\S]*时间从左到右、从上到下/);
+    assert.match(prompt, /帧序：1 起始[\s\S]*6 收束/);
+    assert.match(prompt, /动作与位移为可辨认的中小幅度变化/);
     assert.ok(prompt.includes(description));
     return Response.json({ data: [{ b64_json: Buffer.from(png).toString('base64') }] });
   });
@@ -427,7 +425,7 @@ test('Seedream supports batches without its watermark for the continuous storybo
     assert.equal(body.sequential_image_generation, 'auto');
     assert.deepEqual(body.sequential_image_generation_options, { max_images: 2 });
     assert.match(body.prompt, /^输出 2 张结果图。每张结果图默认是一套完整的静态分镜网格。[\s\S]*整图比例 9:16，分辨率 2K，输出 2 张图。[\s\S]*第 1 张参考图对应 @scene/);
-    assert.match(body.prompt, /### 用户提示词\n连续分镜[\s\S]*按用户描述的剧情与动作顺序生成静态连续分镜/);
+    assert.match(body.prompt, /用户的额外要求：连续分镜[\s\S]*确保严格一致/);
     return Response.json({ data: Array.from({ length: 2 }, () => ({ url: 'https://assets.example/storyboard.jpg' })) });
   });
   const input = await applyImagePresetSkill({

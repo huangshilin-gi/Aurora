@@ -2,6 +2,7 @@ import { createContext } from 'react';
 import { createUniqueReferenceName } from '../../../../features/image-generation/references';
 import { describeUploadFile, maxUploadFileBytes, maxUploadFileCount, maxUploadTotalBytes } from '../../../../lib/storage-upload-files';
 import type { WorkflowMediaAsset } from '@/lib/workflow-types';
+import { uploadMediaFiles } from '@/features/video/upload-media';
 
 export const OpenMaterialPickerContext = createContext<(nodeId: string) => void>(() => {});
 
@@ -31,17 +32,6 @@ export function createMaterialData({ file, kind, mimeType }: MaterialFile, url: 
 }
 
 export async function uploadMaterials(files: File[], signal: AbortSignal) {
-  const form = new FormData();
-  files.forEach((file) => form.append('files', file, file.name));
-  const response = await fetch('/api/storage/upload', { method: 'POST', body: form, signal });
-  const result = await response.json() as { assets?: WorkflowMediaAsset[]; error?: string };
-  if (!response.ok || result.assets?.length !== files.length || result.assets.some((asset) => !asset.url)) {
-    throw new Error(result.error || '素材上传结果不完整，请重新选择文件。');
-  }
-  return result.assets.map((asset) => ({
-    ...asset,
-    storageUrl: asset.url,
-    uploadStatus: undefined,
-    uploadError: undefined,
-  }));
+  const uploaded = await uploadMediaFiles(files, signal);
+  return uploaded.map((asset) => ({ ...asset, uploadStatus: undefined, uploadError: undefined }));
 }

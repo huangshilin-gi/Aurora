@@ -3,7 +3,7 @@
 import { GenerationPointsCost } from '@/components/GenerationPointsCost';
 import { getImagePointsCost, getVideoPointsCost } from '@/features/points/pricing';
 
-import { ArrowUp, AtSign, ChevronDown, LoaderCircle, Plus, X } from 'lucide-react';
+import { ArrowUp, AtSign, ChevronDown, LoaderCircle, Plus, Video, X } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { defaultImageNodeConfig, defaultVideoNodeConfig } from '@/components/canvas/node-palette';
 import { useElasticPopover } from '@/components/elastic-dialog-motion';
@@ -19,7 +19,7 @@ import type { PublicImageProviderConfig } from '@/features/image-generation/type
 import type { PublicVideoProviderConfig } from '@/features/video-generation/types';
 import { imageReferenceAccept, videoReferenceAccept } from '@/features/node-references/uploads';
 import { useReferenceUploads } from '@/features/node-references/use-node-reference-uploads';
-import { getImagePreviewUrl, getWorkflowMediaUrl } from '@/lib/media-url';
+import { getImagePreviewUrl } from '@/lib/media-url';
 import { createCreationGeneration } from './creation-records';
 import styles from './CreationComposer.module.css';
 import type { CreationFlow } from './use-creation-flow';
@@ -134,15 +134,15 @@ function ComposerReferences({ kind, assets, disabled, error, onUpload, onRemove 
       <div className={`${styles.track} canvas-hover-scrollbar`} role="group" aria-label="参考素材" style={{ '--asset-count': assets.length } as CSSProperties}>
         {assets.map((asset, index) => {
           const media = asset.media;
-          const url = media.kind === 'image' ? getImagePreviewUrl(media) : getWorkflowMediaUrl(media);
           const depth = Math.min(assets.length - index - 1, 2);
           return (
             <figure key={asset.id} className={styles.photo} title={`@${asset.referenceName} · ${media.name}`}
               style={{ '--index': index, '--stack-left': `${[12, 7, 17][depth]}px`, '--stack-angle': ['4deg', '-9deg', '10deg'][depth] } as CSSProperties}>
               {media.uploadStatus === 'uploading' ? <div className={styles.photoStatus}><LoaderCircle size={18} className="animate-spin" aria-label="正在上传" /></div>
                 : media.uploadStatus === 'failed' ? <div className={`${styles.photoStatus} text-[10px]`}>上传失败</div>
-                  : media.kind === 'image' ? <img src={url} alt={media.name} className={styles.photoImage} />
-                    : media.kind === 'video' ? <video src={url} muted playsInline preload="metadata" tabIndex={-1} aria-hidden="true" className={styles.photoImage} />
+                  : media.kind === 'image' ? <img src={getImagePreviewUrl(media)} alt={media.name} className={styles.photoImage} />
+                    : media.kind === 'video' ? media.posterUrl ? <img src={getImagePreviewUrl(media.posterUrl)} alt={media.name} className={styles.photoImage} />
+                      : <span className={`${styles.photoImage} grid place-items-center text-secondary`}><Video size={24} aria-hidden="true" /></span>
                       : <div className={`${styles.photoStatus} text-[10px]`}>{media.kind === 'audio' ? '音频' : '文件'}</div>}
               <button type="button" disabled={disabled} onClick={() => {
                 onRemove(asset.id);
