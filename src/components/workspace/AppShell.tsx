@@ -34,7 +34,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const signOut = () => {
     void fetch('/api/auth/logout', { method: 'POST' }).catch(() => {}).finally(() => {
       clearAuthenticatedAccount();
-      router.replace('/');
+      router.replace('/canvases');
     });
   };
 
@@ -139,7 +139,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     <div className={`${styles.root} ${collapsed ? styles.collapsed : ''}`}>
       <aside className={styles.sidebar}>
         <div className={styles.brandRow}>
-          <Link href="/" className={styles.brand} aria-label="Aurora 首页">
+          <Link href="/canvases" className={styles.brand} aria-label="Aurora 首页">
             <Image className={styles.brandMark} src="/brand/ai-assistant-still.svg" alt="" width={32} height={32} unoptimized />
             <span className={styles.brandName}>Aurora</span>
           </Link>

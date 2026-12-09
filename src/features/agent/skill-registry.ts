@@ -6,13 +6,14 @@ import { imagePlanAspectRatios, imagePlanSizes } from './generation-settings';
 import type { ImageAspectRatio, ImageResolution } from '@/features/image-generation/types';
 import { agentToolPrompts } from './prompt';
 
-export type AgentSkillTool = 'visual-analysis' | 'web-search';
+export type AgentSkillTool = 'visual-analysis' | 'web-search' | 'motion-capture';
 
 const skillToolIds = new Map<string, AgentSkillTool>([
   ['视觉素材分析', 'visual-analysis'],
   ['Web 搜索', 'web-search'],
+  ['深度捕捉', 'motion-capture'],
 ]);
-export type AgentSkillExecutor = 'conversation' | 'image-workflow' | 'image-set-workflow' | 'video-workflow';
+export type AgentSkillExecutor = 'conversation' | 'image-workflow' | 'image-set-workflow' | 'video-workflow' | 'marketing-video-workflow';
 export type AgentSkillToolDeclaration = {
   id: AgentSkillTool;
   name: string;
@@ -40,6 +41,12 @@ export const agentToolDeclarations: Record<AgentSkillTool, AgentSkillToolDeclara
     invocationTiming: agentToolPrompts.webSearch.invocationTiming,
     description: agentToolPrompts.webSearch.description,
   },
+  'motion-capture': {
+    id: 'motion-capture',
+    name: '深度捕捉',
+    invocationTiming: agentToolPrompts.motionCapture.invocationTiming,
+    description: agentToolPrompts.motionCapture.description,
+  },
 };
 
 export type AgentSkill = {
@@ -64,6 +71,7 @@ const workflowTypes: Record<string, AgentSkillExecutor> = {
   '单张图片': 'image-workflow',
   '图片组方案': 'image-set-workflow',
   '视频工作流': 'video-workflow',
+  '营销视频工作流': 'marketing-video-workflow',
 };
 
 export async function loadAgentSkills(): Promise<AgentSkill[]> {
@@ -123,12 +131,16 @@ export function getAgentToolDeclaration(skill: AgentSkill | undefined, toolId: A
   return skill?.tools.find(({ id }) => id === toolId) ?? agentToolDeclarations[toolId];
 }
 
-export function selectAgentToolReferenceImages(tools: AgentSkillTool[], context: AgentPlanningContext, requiredNames: string[]) {
+export function selectAgentToolReferenceAssets(tools: AgentSkillTool[], context: AgentPlanningContext, requiredNames: string[]) {
   if (!tools.length) return [];
 
   const assets = context.visualAssets ?? [];
   const names = new Set(requiredNames.map((name) => name.toLowerCase()));
   return assets.filter(({ referenceName, selected }) => names.size ? names.has(referenceName.toLowerCase()) : selected).slice(0, 4);
+}
+
+export function selectAgentToolReferenceImages(tools: AgentSkillTool[], context: AgentPlanningContext, requiredNames: string[]) {
+  return selectAgentToolReferenceAssets(tools, context, requiredNames).filter(({ kind }) => kind !== 'video');
 }
 
 function parseRuntimeCapabilities(body: string, file: string) {

@@ -14,6 +14,7 @@ import type { PublicVideoProviderConfig, VideoTask } from './types'
 import { withUploadedReferenceMentions } from '@/features/node-references/references'
 import { fetchWithPointsUpdate, pointsChangedEvent } from '@/features/points/balance'
 import { getLinkedPromptText, syncLinkedPrompt } from '@/lib/workflow-prompts'
+import { assertVideoGenerationEnabled } from './availability'
 
 export type VideoFlow = {
   getNodes: () => WorkflowNode[]
@@ -51,10 +52,24 @@ export function videoWorkflowSignature(
       .filter((edge) => edge.target === motion.id)
       .forEach((edge) => sourceIds.add(edge.source))
   )
+  const manualReferenceAssets = (node.data.referenceAssets ?? [])
+    .filter((asset) => !asset.sourceNodeId)
+    .map((asset) => ({
+      id: asset.id,
+      referenceName: asset.referenceName,
+      media: {
+        name: asset.media.name,
+        kind: asset.media.kind,
+        mimeType: asset.media.mimeType,
+        url: asset.media.storageUrl || asset.media.url,
+        status: asset.media.uploadStatus
+      }
+    }))
+    .sort((left, right) => left.id.localeCompare(right.id))
   return JSON.stringify({
     prompt: syncLinkedPrompt(node.data.body, node.data.linkedPromptSnapshot ?? '', getLinkedPromptText(id, nodes, edges)),
     config: getVideoNodeConfig(node),
-    referenceAssets: node.data.referenceAssets,
+    referenceAssets: manualReferenceAssets,
     direct,
     sources: nodes
       .filter((item) => sourceIds.has(item.id))
@@ -266,6 +281,7 @@ export async function runVideoNodeGeneration(
     throw new Error('该节点正在生成，请勿重复提交。')
   if (node.data.videoGenerationStatus === 'cancelled' && node.data.videoTaskId)
     throw new Error('上一次视频任务正在结算，请稍后重新生成。')
+  assertVideoGenerationEnabled(id, flow)
   const linkedPrompt = getLinkedPromptText(id, flow.getNodes(), flow.getEdges());
   const prompt = syncLinkedPrompt(node.data.body, node.data.linkedPromptSnapshot ?? '', linkedPrompt);
   if (prompt !== node.data.body || (node.data.linkedPromptSnapshot ?? '') !== linkedPrompt) {

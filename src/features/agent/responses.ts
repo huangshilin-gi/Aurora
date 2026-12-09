@@ -1,6 +1,6 @@
 import { Validator, type Schema } from '@cfworker/json-schema';
 import { randomUUID } from 'node:crypto';
-import type { AgentImageSetProposal, AgentImagePlan, AgentMotionCapturePlan, AgentProductProfile, AgentStoryboardPlan, AgentVideoPlan } from '@/lib/workflow-types';
+import type { AgentImageSetProposal, AgentImagePlan, AgentMarketingVideoProposal, AgentMarketingVideoProposalDraft, AgentMotionCapturePlan, AgentProductProfile, AgentStoryboardPlan, AgentVideoPlan } from '@/lib/workflow-types';
 import { parseProductEvidence, parseWebSources } from '@/lib/web-sources';
 import type { ImageModelOption } from '@/features/image-generation/types';
 import { imagePlanAspectRatios, imagePlanSchema, imagePlanSizes, maxImageSetPlanItems, parseImagePlan, createAgentMotionCapturePlanSchema, createAgentStoryboardPlanSchema, parseAgentMotionCapturePlan, parseAgentStoryboardPlan, type AgentPlanningContext } from './plans';
@@ -8,6 +8,7 @@ import { resolveImageOutput } from './image-output-planner';
 import { createVideoPlanSchema, parseVideoPlan } from './video-plans';
 import type { AgentSkill } from './skill-registry';
 import { agentToolPrompts } from './prompt';
+import { createMarketingVideoProposal, createMarketingVideoProposalSchema, parseMarketingVideoProposalDraft } from './marketing-video-proposals';
 
 export const agentResponseToolName = 'submit_agent_response';
 
@@ -18,6 +19,8 @@ export type AgentResponse =
   | { kind: 'image_revision'; message: null; targetId: string; plan: AgentImagePlan }
   | { kind: 'image_set_proposal' | 'image_set_workflow'; message: null; plan: AgentImageSetProposal }
   | { kind: 'image_set_confirmation'; message: null; proposalId: string }
+  | { kind: 'marketing_video_proposal'; message: null; plan: AgentMarketingVideoProposal }
+  | { kind: 'marketing_video_confirmation'; message: null; proposalId: string }
   | { kind: 'video_workflow'; message: null; plan: AgentVideoPlan }
   | { kind: 'storyboard_workflow'; message: null; plan: AgentStoryboardPlan }
   | { kind: 'motion_capture_workflow'; message: null; plan: AgentMotionCapturePlan };
@@ -132,18 +135,25 @@ export function createAgentResponseSchema(context: AgentPlanningContext, models:
     },
   };
   const canConfirmImageSet = Boolean(canReturnImageSetProposal && context.pendingProposal?.skillId === skill?.id);
+  const canReturnMarketingVideoProposal = !context.revisionTargetId && skill?.executor === 'marketing-video-workflow' && videoAvailable;
+  const canConfirmMarketingVideo = Boolean(canReturnMarketingVideoProposal
+    && context.pendingMarketingVideoProposal?.skillId === skill?.id);
   const confirmationSchema: Schema = {
     type: 'object', additionalProperties: false, required: ['proposalId'],
     properties: { proposalId: { type: 'string', enum: canConfirmImageSet ? [context.pendingProposal!.id] : [] } },
+  };
+  const marketingVideoConfirmationSchema: Schema = {
+    type: 'object', additionalProperties: false, required: ['proposalId'],
+    properties: { proposalId: { type: 'string', enum: canConfirmMarketingVideo ? [context.pendingMarketingVideoProposal!.id] : [] } },
   };
   return {
     type: 'object', additionalProperties: false,
     required: ['kind', 'message', 'plan'],
     properties: {
-      kind: { type: 'string', enum: ['reply', 'clarification', ...(context.productResearchTarget ? ['product_research_reply'] : []), ...(allowImage ? ['image_workflow'] : []), ...(revisionTargets.length ? ['image_revision'] : []), ...(canReturnImageSetProposal ? ['image_set_proposal'] : []), ...(canReturnImageSetWorkflow ? ['image_set_workflow'] : []), ...(canConfirmImageSet ? ['image_set_confirmation'] : []), ...(allowVideo ? ['video_workflow'] : []), ...(canReturnStoryboard ? ['storyboard_workflow'] : []), ...(canReturnMotionCapture ? ['motion_capture_workflow'] : [])],
+      kind: { type: 'string', enum: ['reply', 'clarification', ...(context.productResearchTarget ? ['product_research_reply'] : []), ...(allowImage ? ['image_workflow'] : []), ...(revisionTargets.length ? ['image_revision'] : []), ...(canReturnImageSetProposal ? ['image_set_proposal'] : []), ...(canReturnImageSetWorkflow ? ['image_set_workflow'] : []), ...(canConfirmImageSet ? ['image_set_confirmation'] : []), ...(canReturnMarketingVideoProposal ? ['marketing_video_proposal'] : []), ...(canConfirmMarketingVideo ? ['marketing_video_confirmation'] : []), ...(allowVideo ? ['video_workflow'] : []), ...(canReturnStoryboard ? ['storyboard_workflow'] : []), ...(canReturnMotionCapture ? ['motion_capture_workflow'] : [])],
         description: agentToolPrompts.response.kind },
       message: { type: ['string', 'null'], minLength: 1, maxLength: 4000, pattern: '\\S', description: agentToolPrompts.response.message },
-      plan: { anyOf: [...(allowImage ? [planSchema] : []), ...(revisionTargets.length ? [imageRevisionSchema] : []), ...(allowVideo ? [createVideoPlanSchema(context, videoModel)] : []), ...(canReturnImageSetProposal ? [imageSetPlanSchema] : []), ...(canConfirmImageSet ? [confirmationSchema] : []), ...(context.productResearchTarget ? [researchReplySchema] : []), ...(canReturnStoryboard ? [createAgentStoryboardPlanSchema(context)] : []), ...(canReturnMotionCapture ? [createAgentMotionCapturePlanSchema(context)] : []), { type: 'null' }], description: agentToolPrompts.response.plan },
+      plan: { anyOf: [...(allowImage ? [planSchema] : []), ...(revisionTargets.length ? [imageRevisionSchema] : []), ...(allowVideo ? [createVideoPlanSchema(context, videoModel)] : []), ...(canReturnMarketingVideoProposal ? [createMarketingVideoProposalSchema(context, videoModel)] : []), ...(canReturnImageSetProposal ? [imageSetPlanSchema] : []), ...(canConfirmImageSet ? [confirmationSchema] : []), ...(canConfirmMarketingVideo ? [marketingVideoConfirmationSchema] : []), ...(context.productResearchTarget ? [researchReplySchema] : []), ...(canReturnStoryboard ? [createAgentStoryboardPlanSchema(context)] : []), ...(canReturnMotionCapture ? [createAgentMotionCapturePlanSchema(context)] : []), { type: 'null' }], description: agentToolPrompts.response.plan },
     },
   };
 }
@@ -228,6 +238,18 @@ export function parseAgentResponse(value: unknown, context: AgentPlanningContext
       || context.pendingProposal.skillId !== skill.id || typeof proposalId !== 'string'
       || proposalId !== context.pendingProposal.id) return null;
     return { kind: 'image_set_confirmation', message: null, proposalId };
+  }
+  if (response.kind === 'marketing_video_confirmation') {
+    const proposalId = (response.plan as { proposalId?: unknown } | null)?.proposalId;
+    const pending = context.pendingMarketingVideoProposal;
+    if (response.message !== null || skill?.executor !== 'marketing-video-workflow' || !pending
+      || pending.skillId !== skill.id || typeof proposalId !== 'string' || proposalId !== pending.id) return null;
+    return { kind: 'marketing_video_confirmation', message: null, proposalId };
+  }
+  if (response.kind === 'marketing_video_proposal') {
+    if (response.message !== null || skill?.executor !== 'marketing-video-workflow') return null;
+    const draft = parseMarketingVideoProposalDraft(response.plan, context, videoModel, requiredNames);
+    return draft ? { kind: 'marketing_video_proposal', message: null, plan: createMarketingVideoProposal(draft, skill.id) } : null;
   }
   if (response.kind === 'video_workflow') {
     if (response.message !== null) return null;

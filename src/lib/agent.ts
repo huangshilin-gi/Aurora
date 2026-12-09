@@ -166,7 +166,8 @@ export function toLangChainMessages(messages: ClientAgentMessage[]): BaseMessage
 
 export function planningContextMessage(context: AgentPlanningContext, requiredReferenceNames: string[], model: string, models: string[], video?: { model: string; profile: unknown }): SystemMessage {
   const { textNodes = [], visualAssets = [], visualAnalysis, ...workflowContext } = context;
+  const requiredImageReferences = requiredReferenceNames.filter((name) => context.images.some((image) => image.referenceName.toLocaleLowerCase() === name.toLocaleLowerCase()));
   const safeContext = { ...workflowContext, textNodes, visualAnalysis,
     visualAssets: visualAssets.map(({ referenceName, fileName, selected }) => ({ referenceName, fileName, selected: Boolean(selected) })) };
-  return new SystemMessage(agentPlanningContextPrompt(safeContext, requiredReferenceNames, model, models, video));
+  return new SystemMessage(agentPlanningContextPrompt(safeContext, requiredImageReferences, model, models, video));
 }

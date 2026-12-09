@@ -158,18 +158,29 @@ test('GPU failure never publishes a result and the next job can start', async (t
 });
 
 test('video source proxy rejects arbitrary URLs without making an outbound request', async () => {
-  let downloads = 0;
+  const requests = [];
   const { GET } = load(path.join(root, 'src/app/api/motion-capture/source/route.ts'), { modules: {
     '@/lib/tos-storage': { isTosPublicObjectUrl: (url, kind) => kind === 'video' && url === 'https://trusted.test/video.mp4',
-      downloadFromTos: async () => { downloads++; return Buffer.from('video-bytes'); }, TosStorageError: class extends Error {} },
-  } });
+    },
+  }, fetch: async (url, options) => {
+      requests.push({ url, options });
+      return new Response('video-bytes', { status: options.headers?.range ? 206 : 200,
+        headers: { 'content-type': 'video/mp4', 'accept-ranges': 'bytes', 'content-range': 'bytes 0-10/100', 'content-length': '11' } });
+    },
+  });
   for (const url of ['http://127.0.0.1/private', 'https://elsewhere.test/video.mp4', '']) {
     assert.equal((await GET(new Request(`http://localhost/api/motion-capture/source?url=${encodeURIComponent(url)}`))).status, 400);
   }
-  assert.equal(downloads, 0);
-  const response = await GET(new Request('http://localhost/api/motion-capture/source?url=https%3A%2F%2Ftrusted.test%2Fvideo.mp4'));
+  assert.equal(requests.length, 0);
+  const requestUrl = 'http://localhost/api/motion-capture/source?url=https%3A%2F%2Ftrusted.test%2Fvideo.mp4';
+  const response = await GET(new Request(requestUrl, { headers: { range: 'bytes=0-10' } }));
   assert.equal(await response.text(), 'video-bytes');
-  assert.equal(downloads, 1);
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('content-range'), 'bytes 0-10/100');
+  assert.equal(response.headers.get('accept-ranges'), 'bytes');
+  assert.equal(requests[0].options.headers.range, 'bytes=0-10');
+  assert.equal(requests[0].url, 'https://trusted.test/video.mp4');
+  assert.equal((await GET(new Request(requestUrl, { headers: { range: 'bytes=0-1,4-5' } }))).status, 416);
 });
 
 test('motion API exposes WebGPU readiness without the legacy processing route', async () => {

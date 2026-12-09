@@ -4,6 +4,7 @@ import { runMotionNode } from '@/features/motion-capture/workflow';
 import { runVideoNodeGeneration, videoWorkflowSignature, type VideoFlow } from '@/features/video-generation/workflow';
 import { runStoryboardNode } from '@/features/storyboard/workflow';
 import { motionCaptureWorkflowSignature, storyboardWorkflowSignature } from './workflows';
+import { assertVideoGenerationEnabled } from '@/features/video-generation/availability';
 
 /** Execute a validated Agent workflow automatically and stop if its saved canvas changes. */
 export async function runAgentVideoWorkflow(task: Extract<AgentWorkflowTask, { kind: 'video' }>, flow: VideoFlow, options: {
@@ -14,6 +15,8 @@ export async function runAgentVideoWorkflow(task: Extract<AgentWorkflowTask, { k
   motion?: typeof runMotionNode;
   video?: typeof runVideoNodeGeneration;
 }) {
+  options.signal.throwIfAborted();
+  assertVideoGenerationEnabled(task.videoNodeId, flow);
   const check = async () => {
     options.signal.throwIfAborted();
     if (!await options.flush()) throw new Error('画布尚未保存，本次自动生成已停止。请稍后重试。');

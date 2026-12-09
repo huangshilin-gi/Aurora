@@ -1,5 +1,5 @@
-import { Workbench } from '@/components/workspace/Workbench';
+import { redirect } from 'next/navigation';
 
 export default function HomePage() {
-  return <Workbench />;
+  redirect('/canvases');
 }

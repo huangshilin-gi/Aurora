@@ -3,6 +3,7 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const ts = require('typescript');
+process.env.NEXT_PUBLIC_VIDEO_GENERATION_ENABLED = 'true';
 const root = path.resolve(__dirname, '../..');
 const cache = new Map();
 function load(file) {

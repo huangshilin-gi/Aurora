@@ -430,7 +430,7 @@ test('a full ecommerce image set requires confirmation before generation', async
   assert.equal(requests.length, 2);
   assert.equal(requests[0].tool_choice.function.name, 'select_agent_skill');
   assert.deepEqual(requests[0].tools[0].function.parameters.required, ['skillId', 'toolIds', 'searchQuery', 'confidence', 'reason', 'supportingSkillIds']);
-  assert.deepEqual(requests[0].tools[0].function.parameters.properties.toolIds.items.enum, ['visual-analysis', 'web-search']);
+  assert.deepEqual(requests[0].tools[0].function.parameters.properties.toolIds.items.enum, ['visual-analysis', 'web-search', 'motion-capture']);
   assert.ok(requests[0].messages.some(({ content }) => content.includes('本轮要求展示的品牌、型号、性能、材质、尺寸等关键事实缺失')));
   assert.ok(requests[1].tools[0].function.parameters.properties.kind.enum.includes('image_set_proposal'));
   assert.ok(!requests[1].tools[0].function.parameters.properties.kind.enum.includes('image_set_workflow'));
@@ -478,6 +478,83 @@ test('an explicit reply confirms the pending suite proposal and returns a genera
   assert.equal(frames[0].continuation, 'proposal');
   assert.equal(frames[1].proposalId, pendingProposal.id);
   assert.equal(upstream.mock.callCount(), 0);
+});
+
+test('an explicit reply confirms a marketing video proposal without planning or generating again', async (t) => {
+  const videoSettings = { VIDEO_PROVIDER: 'xcmapi', VIDEO_MODEL: 'minimax-h3', VIDEO_BASE_URL: 'https://video-fixture.invalid', VIDEO_API_KEY: 'fixture-video-key' };
+  const previous = Object.fromEntries(Object.keys(videoSettings).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, videoSettings);
+  t.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+  const pendingMarketingVideoProposal = {
+    id: 'pending-marketing-video-1', skillId: 'marketing-video', status: 'awaiting_confirmation',
+    title: '保温杯产品演示', objective: '展示开合方式', format: '产品演示', platform: '抖音', market: '中国大陆',
+    audience: '日常通勤人群', keySellingPoints: ['单手开盖'], callToAction: '查看商品详情', continuityNotes: '', summary: '展示开盖操作和结果。',
+    shots: [{ durationSeconds: 4, visual: '手持保温杯。', camera: '桌面近景。', productAction: '按下杯盖并打开。',
+      dialogue: '', onScreenText: '', sound: '', sourceNames: [] }],
+    videoPlan: { kind: 'video', title: '保温杯产品演示', summary: '生成一段竖屏演示视频。', prompt: '展示保温杯开盖的完整过程。',
+      referenceNames: [], aspectRatio: '9:16', resolution: '768p', duration: 4, model: 'minimax-h3', useDepth: false, sourceVideoName: null },
+  };
+  const upstream = t.mock.method(global, 'fetch', async () => assert.fail('confirmation should reuse the validated marketing proposal'));
+  const { POST } = createLoader()(path.join(root, 'src/app/api/agent/chat/route.ts'));
+  const response = await POST(new Request('http://localhost/api/agent/chat', {
+    method: 'POST',
+    body: JSON.stringify({
+      messages: [{ role: 'user', content: '确认，按这个方案开始生成。' }],
+      canvas: { images: [], pendingMarketingVideoProposal },
+    }),
+  }));
+  assert.equal(response.status, 200);
+  const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
+  assert.deepEqual(frames.map((frame) => frame.type), ['skill', 'marketing_video_confirmation', 'done']);
+  assert.equal(frames[0].id, 'marketing-video');
+  assert.equal(frames[0].continuation, 'proposal');
+  assert.equal(frames[1].proposalId, pendingMarketingVideoProposal.id);
+  assert.equal(upstream.mock.callCount(), 0);
+});
+
+test('marketing video planning returns a proposal event and leaves video execution behind the confirmation gate', async (t) => {
+  configureModel(t);
+  const videoSettings = { VIDEO_PROVIDER: 'xcmapi', VIDEO_MODEL: 'minimax-h3', VIDEO_BASE_URL: 'https://video-fixture.invalid', VIDEO_API_KEY: 'fixture-video-key' };
+  const previous = Object.fromEntries(Object.keys(videoSettings).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, videoSettings);
+  t.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+  const load = createLoader();
+  const agent = load(path.join(root, 'src/lib/agent.ts'));
+  const { createAgentResponseSchema } = load(path.join(root, 'src/features/agent/responses.ts'));
+  const videoPlan = { kind: 'video', title: '咖啡杯通勤短片', summary: '生成 4 秒竖屏产品展示视频。',
+    prompt: '4 秒竖屏视频，展示一只陶瓷咖啡杯的握持和饮用场景。', referenceNames: [], aspectRatio: '9:16',
+    resolution: '768p', duration: 4, model: 'minimax-h3', useDepth: false, sourceVideoName: null };
+  t.mock.method(agent, 'routeAgentSkill', async (_text, _context, skills) => ({
+    skill: skills.find(({ id }) => id === 'marketing-video'), tools: [],
+  }));
+  t.mock.method(agent, 'getAgentGraph', async (context, models, videoModel, skill) => {
+    assert.equal(skill.id, 'marketing-video');
+    assert.deepEqual(context.generation, { kind: 'video', model: 'minimax-h3', aspectRatio: '9:16', resolution: '768p' });
+    const schema = createAgentResponseSchema(context, models, videoModel, skill);
+    assert.ok(schema.properties.kind.enum.includes('marketing_video_proposal'));
+    assert.ok(!schema.properties.kind.enum.includes('video_workflow'));
+    const proposal = { title: '咖啡杯通勤短片', objective: '展示日常饮用场景', format: '产品展示', platform: '抖音',
+      market: '中国大陆', audience: '通勤人群', keySellingPoints: ['陶瓷杯身'], callToAction: '了解更多', continuityNotes: '杯身外观保持一致。',
+      summary: '用通勤场景展示咖啡杯。',
+      shots: [{ durationSeconds: 4, visual: '人物拿起杯子饮用。', camera: '手持近景。', productAction: '端起杯子并饮用。', dialogue: '', onScreenText: '', sound: '轻微环境声。', sourceNames: [] }],
+      videoPlan };
+    return { async *stream() {
+      yield { assistant: { messages: [{ tool_calls: [{ name: 'submit_agent_response',
+        args: { kind: 'marketing_video_proposal', message: null, plan: proposal } }], content: '', response_metadata: { finish_reason: 'tool_calls' } }] } };
+    } };
+  });
+  const { POST } = load(path.join(root, 'src/app/api/agent/chat/route.ts'));
+  const response = await POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({
+    messages: [{ role: 'user', content: '帮我做一条陶瓷杯营销短片' }], canvas: { images: [] }, generationReady: true,
+    generation: { kind: 'image', model: 'gpt-image-2', aspectRatio: '16:9', size: '2K', modelMode: 'auto', aspectRatioMode: 'auto', sizeMode: 'auto' },
+    marketingVideoSettings: { kind: 'video', model: 'minimax-h3', aspectRatio: '9:16', resolution: '768p' },
+  }) }));
+  assert.equal(response.status, 200);
+  const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
+  assert.deepEqual(frames.map(({ type }) => type), ['skill', 'token', 'marketing_video_proposal', 'done']);
+  assert.equal(frames[2].marketingVideoProposal.status, 'awaiting_confirmation');
+  assert.deepEqual(frames[2].marketingVideoProposal.videoPlan, videoPlan);
+  assert.ok(!frames.some(({ type }) => type === 'workflow'));
 });
 
 test('suite modifications without a new @ reference reuse the pending proposal product image', async (t) => {
@@ -780,6 +857,58 @@ test('creative design routes to an image workflow and passes reference analysis 
     assert.equal(plan.prompt, hasReference ? '按 @image1 的构图和蓝橙配色绘制水彩风景插画。' : '绘制水彩风景插画。');
   }
   assert.equal(vision.mock.callCount(), 2);
+});
+
+test('visual analysis is a general Agent capability for selected canvas videos', async (t) => {
+  configureModel(t);
+  const load = createLoader();
+  const agent = load(path.join(root, 'src/lib/agent.ts'));
+  const visual = load(path.join(root, 'src/lib/doubao-vision.ts'));
+  const storage = load(path.join(root, 'src/lib/tos-storage.ts'));
+  const video = { kind: 'video', referenceName: 'video1', fileName: 'dance.mp4', mimeType: 'video/mp4',
+    url: 'https://storage.fixture.invalid/videos/dance.mp4', selected: true };
+  const analysis = '视频中人物先向左转身，随后向前移动。';
+  const plannerRuns = [];
+  t.mock.method(storage, 'isTosPublicObjectUrl', (url, kind) => url === video.url && kind === 'video');
+  t.mock.method(agent, 'routeAgentSkill', async (_text, canvasSummary) => {
+    assert.deepEqual(canvasSummary.selectedVideoNames, ['video1']);
+    assert.deepEqual(canvasSummary.currentVideoReferences, ['video1']);
+    return { tools: ['visual-analysis'] };
+  });
+  const analyze = t.mock.method(visual, 'analyzeWithDoubaoVision', async (prompt, assets, signal) => {
+    assert.match(prompt, /按素材顺序分析参考图片和视频/u);
+    assert.deepEqual(assets.map(({ kind, name, url }) => ({ kind, name, url })), [
+      { kind: 'video', name: 'video1', url: video.url },
+    ]);
+    signal.throwIfAborted();
+    return analysis;
+  });
+  t.mock.method(agent, 'getAgentGraph', async (context) => {
+    return { async *stream({ messages }) {
+      plannerRuns.push({ visualAnalysis: context.visualAnalysis, planningContext: messages[0].content });
+      yield { assistant: { messages: [{ tool_calls: [{ name: 'submit_agent_response', args: {
+        kind: 'reply', message: '视频中人物先向左转身，随后向前移动。', plan: null,
+      } }], content: '', response_metadata: { finish_reason: 'tool_calls' } }] } };
+    } };
+  });
+  const { POST } = load(path.join(root, 'src/app/api/agent/chat/route.ts'));
+  for (const uploaded of [false, true]) {
+    const response = await POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({
+      messages: [{ role: 'user', content: '请分析这个视频动作', ...(uploaded ? { attachments: [{
+        kind: 'video', name: video.fileName, mimeType: video.mimeType, url: video.url,
+      }] } : {}) }],
+      canvas: { images: [], videos: [{ referenceName: 'video1', fileName: 'dance.mp4', durationSeconds: 8 }],
+        visualAssets: [{ ...video, selected: !uploaded }] },
+    }) }));
+    assert.equal(response.status, 200);
+    const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
+    assert.deepEqual(frames.map(({ type, stage }) => type === 'progress' ? `${type}:${stage}` : type), [
+      'progress:vision', 'progress:planning', 'token', 'done',
+    ], JSON.stringify({ uploaded, frames }));
+  }
+  assert.equal(analyze.mock.callCount(), 2);
+  assert.equal(plannerRuns.length, 2);
+  assert.ok(plannerRuns.every(({ visualAnalysis, planningContext }) => visualAnalysis === analysis && planningContext.includes(analysis)));
 });
 
 test('a text-only product request produces a workflow without borrowing canvas images', async (t) => {
@@ -1462,17 +1591,26 @@ test('video planner route validates the video schema, includes model defaults, a
     const url = input instanceof Request ? input.url : String(input);
     assert.equal(url, 'https://fixture.invalid/v1/chat/completions');
     const body = JSON.parse(options?.body ?? await input.text());
-    const routeResponse = skillRouteResponse(body, 'video-generation');
+    let routeResponse = null;
+    if (body.tool_choice?.function?.name === 'select_agent_skill') {
+      const routingSchema = body.tools[0].function.parameters;
+      assert.ok(routingSchema.properties.skillId.enum.includes('video-antianalytic'));
+      assert.ok(routingSchema.properties.toolIds.items.enum.includes('motion-capture'));
+      routeResponse = modelToolResponse('select_agent_skill', {
+        skillId: 'video-antianalytic', toolIds: ['motion-capture'], confidence: 1, reason: '替换角色并保留参考动作',
+      });
+    }
     if (routeResponse) return routeResponse;
     calls.push(body);
     assert.ok(body.tools[0].function.parameters.properties.kind.enum.includes('video_workflow'));
     const videoSchema = body.tools[0].function.parameters.properties.plan.anyOf.find((schema) => schema.properties?.kind?.enum?.includes('video'));
     assert.deepEqual(videoSchema.properties.resolution.enum, ['768p']);
     assert.deepEqual(videoSchema.properties.referenceNames.items.enum, ['video1']);
+    assert.deepEqual(videoSchema.properties.useDepth.enum, [true]);
     const system = body.messages.filter((message) => message.role === 'system').map((message) => message.content).join('\n');
     assert.match(system, /人物和背景也可以仅用文字描述/);
     assert.match(system, /defaultDuration/);
-    assert.match(system, /### 时长规则/);
+    assert.match(system, /深度捕捉/);
     const args = { kind: 'video_workflow', message: null, plan };
     const event = (delta, finish_reason) => `data: ${JSON.stringify({ id: 'fixture-video-plan', object: 'chat.completion.chunk', created: 1, model: 'fixture-planner', choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
     return new Response(event({ role: 'assistant', tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name: 'submit_agent_response', arguments: JSON.stringify(args) } }] }, null) + event({}, 'tool_calls') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
@@ -1481,7 +1619,7 @@ test('video planner route validates the video schema, includes model defaults, a
   const response = await POST(new Request('http://localhost/api/agent/chat', { method: 'POST', body: JSON.stringify({ messages: [{ role: 'user', content: '复刻 @video1 的人物动作，人物改为白衣女孩，背景为海边。' }], canvas: { images: [], videos: [{ referenceName: 'video1', fileName: 'dance.mp4', durationSeconds: 8 }] } }) }));
   const frames = (await response.text()).trim().split('\n\n').map((frame) => JSON.parse(frame.slice(5)));
   assert.deepEqual(frames.map((frame) => frame.type), ['skill', 'token', 'workflow', 'done']);
-  assert.equal(frames[0].id, 'video-generation');
+  assert.equal(frames[0].id, 'video-antianalytic');
   assert.deepEqual(frames[2].plan, plan);
   assert.equal(frames[2].videoProvider, 'xcmapi');
   assert.equal(calls.length, 1);

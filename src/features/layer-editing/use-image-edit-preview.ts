@@ -53,7 +53,7 @@ function loadImage(url: string, signal: AbortSignal): Promise<HTMLImageElement> 
   });
 }
 
-export function useImageEditPreview(media: WorkflowMediaAsset) {
+export function useImageEditPreview(media: WorkflowMediaAsset, options: { preloadOriginal?: boolean } = {}) {
   const previewUrl = getImagePreviewUrl(media);
   const originalUrl = getWorkflowMediaUrl(media);
   const originalLoad = useRef<{ url: string; promise: Promise<HTMLImageElement> } | null>(null);
@@ -85,8 +85,8 @@ export function useImageEditPreview(media: WorkflowMediaAsset) {
 
   const onPreviewLoad = useCallback((image: HTMLImageElement) => {
     setPreviewState({ url: previewUrl, dimensions: { width: image.naturalWidth, height: image.naturalHeight } });
-    void loadOriginal().catch(() => {});
-  }, [loadOriginal, previewUrl]);
+    if (options.preloadOriginal !== false) void loadOriginal().catch(() => {});
+  }, [loadOriginal, options.preloadOriginal, previewUrl]);
 
   const dimensions = previewState?.url === previewUrl ? previewState.dimensions : undefined;
   const originalDimensions = originalState?.url === originalUrl ? originalState.dimensions : undefined;

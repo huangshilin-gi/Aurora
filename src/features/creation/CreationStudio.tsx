@@ -1,8 +1,7 @@
 'use client';
 
-import { Ellipsis, LoaderCircle, Sparkles } from 'lucide-react';
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
-import { createPortal } from 'react-dom';
+import { Ellipsis, Expand, LoaderCircle, Sparkles, X } from 'lucide-react';
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import {
   deleteCreationGeneration,
   listCreationGenerations,
@@ -20,30 +19,6 @@ import styles from './CreationStudio.module.css';
 
 const creationDateFormatter = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
-type ImagePreview = {
-  src: string;
-  alt: string;
-  bounds: { left: number; top: number; width: number; height: number };
-};
-
-function getImagePreviewBounds(image: HTMLImageElement) {
-  const rect = image.getBoundingClientRect();
-  if (!rect.width || !rect.height || rect.right < 0 || rect.bottom < 0
-    || rect.left > window.innerWidth || rect.top > window.innerHeight) return null;
-
-  const padding = 16;
-  const maxWidth = Math.max(0, window.innerWidth - padding * 2);
-  const maxHeight = Math.max(0, window.innerHeight - padding * 2);
-  const scale = Math.min(2, maxWidth / rect.width, maxHeight / rect.height);
-  if (!scale) return null;
-
-  const width = rect.width * scale;
-  const height = rect.height * scale;
-  const left = Math.min(Math.max(rect.left + rect.width / 2 - width / 2, padding), window.innerWidth - padding - width);
-  const top = Math.min(Math.max(rect.top + rect.height / 2 - height / 2, padding), window.innerHeight - padding - height);
-  return { left, top, width, height };
-}
-
 function CreationResultCard({ record, onDelete }: { record: CreationGenerationRecord; onDelete: (record: CreationGenerationRecord, trigger: DialogTrigger) => void }) {
   const node = record.node;
   const images = node.data.generatedImages?.length
@@ -55,55 +30,8 @@ function CreationResultCard({ record, onDelete }: { record: CreationGenerationRe
   const hasMedia = isImage ? images.length > 0 : Boolean(video);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState('');
-  const [imagePreview, setImagePreview] = useState<ImagePreview | null>(null);
-  const previewTarget = useRef<HTMLImageElement | null>(null);
-  const imagePreviewActive = imagePreview !== null;
-
-  useEffect(() => {
-    if (!imagePreviewActive) return;
-
-    let frame = 0;
-    const updatePreviewPosition = () => {
-      if (frame) return;
-      frame = window.requestAnimationFrame(() => {
-        frame = 0;
-        const target = previewTarget.current;
-        if (!target?.isConnected) {
-          setImagePreview(null);
-          return;
-        }
-        const bounds = getImagePreviewBounds(target);
-        if (!bounds) {
-          previewTarget.current = null;
-          setImagePreview(null);
-          return;
-        }
-        setImagePreview((current) => current && (current.bounds.left !== bounds.left || current.bounds.top !== bounds.top
-          || current.bounds.width !== bounds.width || current.bounds.height !== bounds.height) ? { ...current, bounds } : current);
-      });
-    };
-
-    window.addEventListener('resize', updatePreviewPosition);
-    window.addEventListener('scroll', updatePreviewPosition, true);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      window.removeEventListener('resize', updatePreviewPosition);
-      window.removeEventListener('scroll', updatePreviewPosition, true);
-    };
-  }, [imagePreviewActive]);
-
-  const showImagePreview = (image: HTMLImageElement, src: string, alt: string) => {
-    if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
-    const bounds = getImagePreviewBounds(image);
-    if (!bounds) return;
-    previewTarget.current = image;
-    setImagePreview({ src, alt, bounds });
-  };
-
-  const hideImagePreview = () => {
-    previewTarget.current = null;
-    setImagePreview(null);
-  };
+  const [previewTrigger, setPreviewTrigger] = useState<DialogTrigger | null>(null);
+  const [previewImage, setPreviewImage] = useState<{ src: string; alt: string } | null>(null);
 
   const downloadMedia = async () => {
     if (!hasMedia || downloading || record.status === 'generating') return;
@@ -139,8 +67,17 @@ function CreationResultCard({ record, onDelete }: { record: CreationGenerationRe
         <div className={`grid gap-1 bg-[#111111] ${images.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
           {images.map((image) => {
             const src = getImagePreviewUrl(image);
-            return <img key={src} className="aspect-square w-full max-h-[520px] object-contain" src={src} alt={image.name} loading="lazy"
-              onMouseEnter={(event) => showImagePreview(event.currentTarget, src, image.name)} onMouseLeave={hideImagePreview} />;
+            return <div key={src} className={`${styles.imageFrame} group relative min-w-0 bg-[#111111]`}>
+              <img className="aspect-square w-full max-h-[520px] object-cover" src={src} alt={image.name} loading="lazy" />
+              <button type="button" aria-label={`放大查看${image.name}`} title="放大查看"
+                className={`${styles.imageExpand} absolute right-2 top-2 grid size-7 place-items-center rounded-[8px] border border-white/[.18] bg-black/65 text-white shadow-[0_4px_14px_rgba(0,0,0,.34)] backdrop-blur-sm transition-[opacity,background-color] hover:bg-black/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white`}
+                onClick={(event) => {
+                  setPreviewImage({ src, alt: image.name });
+                  setPreviewTrigger(captureDialogTrigger(event.currentTarget));
+                }}>
+                <Expand size={14} aria-hidden="true" />
+              </button>
+            </div>;
           })}
         </div>
       ) : video ? (
@@ -178,17 +115,23 @@ function CreationResultCard({ record, onDelete }: { record: CreationGenerationRe
         </details>
       </div>
       {downloadError ? <p role="alert" className="px-4 pb-3 text-[11px] leading-5 text-[#e8a6a6]">{downloadError}</p> : null}
-      {imagePreview ? createPortal(
-        <div className={styles.imagePreview} style={{
-          left: imagePreview.bounds.left,
-          top: imagePreview.bounds.top,
-          width: imagePreview.bounds.width,
-          height: imagePreview.bounds.height,
-        } satisfies CSSProperties} aria-hidden="true">
-          <img src={imagePreview.src} alt={imagePreview.alt} draggable={false} />
-        </div>,
-        document.body,
-      ) : null}
+      {previewImage ? <ElasticDialog trigger={previewTrigger} onDismiss={() => setPreviewTrigger(null)}
+        className="h-[min(92dvh,1000px)] w-[min(94vw,1440px)] max-w-none overflow-hidden rounded-[18px] border border-white/20 bg-[#101010] p-0 text-white shadow-[0_24px_100px_rgba(0,0,0,.7)]"
+        aria-label={`图片预览：${previewImage.alt}`} backdrop="image">
+        <div className="flex h-full min-h-0 flex-col">
+          <div className="flex min-h-14 items-center gap-3 border-b border-white/10 px-4">
+            <span className="min-w-0 flex-1 truncate text-xs text-[#e7e9eb]" title={previewImage.alt}>{previewImage.alt}</span>
+            <button type="button" data-dialog-focus
+              className="grid size-9 place-items-center rounded-[10px] border border-white/25 bg-black text-white transition-colors hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              onClick={() => setPreviewTrigger(null)} aria-label="关闭图片预览" title="关闭预览">
+              <X size={17} aria-hidden="true" />
+            </button>
+          </div>
+          <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-black/50 p-4">
+            <img className="max-h-full max-w-full object-contain" src={previewImage.src} alt={previewImage.alt} />
+          </div>
+        </div>
+      </ElasticDialog> : null}
     </article>
   );
 }

@@ -29,7 +29,8 @@ export function createVideoPlanSchema(context: AgentPlanningContext, model: stri
         resolution: { type: 'string', enum: [selection.resolution] },
         model: { type: 'string', enum: [selection.model] },
       } : {}),
-      useDepth: { type: 'boolean', description: agentToolPrompts.videoPlan.useDepth },
+      useDepth: context.forceVideoDepth ? { type: 'boolean', enum: [true], description: agentToolPrompts.videoPlan.useDepth }
+        : { type: 'boolean', description: agentToolPrompts.videoPlan.useDepth },
       sourceVideoName: videos.length ? { type: ['string', 'null'], enum: [...videos, null], description: agentToolPrompts.videoPlan.sourceVideoName } : { type: 'null' },
     },
   };

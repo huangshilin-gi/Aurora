@@ -1,5 +1,5 @@
 import { Validator, type Schema } from '@cfworker/json-schema';
-import type { AgentImageSetProductInfoRow, AgentImageSetProposal, AgentImagePlan, AgentMotionCapturePlan, AgentPlan, AgentProductProfile, AgentStoryboardPlan, ProductEvidence } from '@/lib/workflow-types';
+import type { AgentImageSetProductInfoRow, AgentImageSetProposal, AgentImagePlan, AgentMarketingVideoProposal, AgentMotionCapturePlan, AgentPlan, AgentProductProfile, AgentStoryboardPlan, ProductEvidence } from '@/lib/workflow-types';
 import { parseProductEvidence, parseWebSources } from '@/lib/web-sources';
 import type { DoubaoSearchResult } from '@/lib/doubao-search';
 import { isTosPublicObjectUrl } from '@/lib/tos-storage';
@@ -10,6 +10,7 @@ import { imagePlanAspectRatios, imagePlanSizes, type AgentGenerationSelection } 
 import type { ImageAspectRatio } from '@/features/image-generation/types';
 import { replaceMotionCaptureSourceAlias } from './motion-capture-label';
 import { agentToolPrompts } from './prompt';
+import { parsePendingMarketingVideoProposal } from './marketing-video-proposals';
 
 export { imagePlanAspectRatios, imagePlanSizes } from './generation-settings';
 export const maxImageSetPlanItems = 12;
@@ -30,7 +31,7 @@ export type AgentImageRevisionTarget = {
 export type AgentPlanningContext = {
   images: Array<{ referenceName: string; fileName: string; aspectRatio?: ImageAspectRatio }>;
   textNodes?: Array<{ title: string; content: string }>;
-  visualAssets?: Array<{ referenceName: string; fileName: string; mimeType: string; url: string; storageUrl?: string; selected?: boolean }>;
+  visualAssets?: Array<{ kind: 'image' | 'video'; referenceName: string; fileName: string; mimeType: string; url: string; storageUrl?: string; selected?: boolean }>;
   visualAnalysis?: string;
   visualAnalysisFailed?: true;
   webSearchResults?: DoubaoSearchResult[];
@@ -42,8 +43,10 @@ export type AgentPlanningContext = {
   productResearchTarget?: Pick<AgentProductProfile, 'skillId' | 'referenceNames'>;
   productResearchStatus?: 'unavailable' | 'no-sources' | 'verification-unavailable';
   pendingProposal?: AgentImageSetProposal;
+  pendingMarketingVideoProposal?: AgentMarketingVideoProposal;
   requiresImageSetConfirmation?: boolean;
   videos?: Array<{ referenceName: string; fileName: string; durationSeconds?: number }>;
+  forceVideoDepth?: true;
   audios?: Array<{ referenceName: string; fileName: string; durationSeconds?: number }>;
   previousPlan?: AgentPlan;
   generation?: AgentGenerationSelection;
@@ -238,16 +241,21 @@ export function parsePlanningContext(value: unknown, models: string[], videoMode
     if (!Array.isArray(value.visualAssets) || value.visualAssets.length > 40) return null;
     const visualAssets: NonNullable<AgentPlanningContext['visualAssets']> = [];
     for (const asset of value.visualAssets) {
+      const videoMetadata = Array.isArray(value.videos) ? value.videos : [];
+      const mediaKind = isRecord(asset) && asset.kind === 'video' ? 'video'
+        : isRecord(asset) && asset.kind === 'image' ? 'image'
+          : isRecord(asset) && videoMetadata.some((video) => isRecord(video)
+            && video.referenceName === asset.referenceName) ? 'video' : 'image';
       if (!isRecord(asset) || typeof asset.referenceName !== 'string' || !referenceNamePattern.test(asset.referenceName)
         || typeof asset.fileName !== 'string' || asset.fileName.length > 255
-        || typeof asset.mimeType !== 'string' || !asset.mimeType.startsWith('image/')
+        || typeof asset.mimeType !== 'string' || !asset.mimeType.startsWith(`${mediaKind}/`)
         || typeof asset.url !== 'string' || asset.url.length > 2048
         || (asset.storageUrl !== undefined && (typeof asset.storageUrl !== 'string' || asset.storageUrl.length > 2048))
         || (asset.selected !== undefined && typeof asset.selected !== 'boolean')) return null;
       try {
-        if (!isTosPublicObjectUrl(typeof asset.storageUrl === 'string' ? asset.storageUrl : asset.url, 'image')) return null;
+        if (!isTosPublicObjectUrl(typeof asset.storageUrl === 'string' ? asset.storageUrl : asset.url, mediaKind)) return null;
       } catch { return null; }
-      visualAssets.push({ referenceName: asset.referenceName, fileName: asset.fileName, mimeType: asset.mimeType, url: asset.url,
+      visualAssets.push({ kind: mediaKind, referenceName: asset.referenceName, fileName: asset.fileName, mimeType: asset.mimeType, url: asset.url,
         ...(typeof asset.storageUrl === 'string' ? { storageUrl: asset.storageUrl } : {}), ...(typeof asset.selected === 'boolean' ? { selected: asset.selected } : {}) });
     }
     context.visualAssets = visualAssets;
@@ -322,6 +330,11 @@ export function parsePlanningContext(value: unknown, models: string[], videoMode
       ...(productEvidence.length ? { productEvidence } : {}), ...(productReferenceKeys?.length ? { productReferenceKeys } : {}),
       ...(productResearchStatus ? { productResearchStatus } : {}),
       status: 'awaiting_confirmation', items };
+  }
+  if (value.pendingMarketingVideoProposal !== undefined) {
+    const proposal = parsePendingMarketingVideoProposal(value.pendingMarketingVideoProposal, context, videoModel, 'marketing-video');
+    if (!proposal) return null;
+    context.pendingMarketingVideoProposal = proposal;
   }
   return context;
 }

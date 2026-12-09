@@ -73,7 +73,7 @@ export function getLoginHref(returnTo: string) {
 
 export function getLoginReturnPath(path: string | null): string {
   if (path && (['/', '/canvases', '/create', '/ai-tools'].includes(path) || /^\/canvas\/[\w-]+$/.test(path))) {
-    return path;
+    return path === '/' ? '/canvases' : path;
   }
-  return '/';
+  return '/canvases';
 }

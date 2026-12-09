@@ -87,7 +87,7 @@ function AssetThumbnail({ node, media }: { node: WorkflowNode; media?: WorkflowM
   if (media?.kind === 'video') {
     return (
       <>
-        <video src={media.storageUrl || media.url} muted playsInline preload="metadata" tabIndex={-1} aria-hidden="true"
+        <video src={media.storageUrl || media.url} muted playsInline preload="metadata" tabIndex={-1} aria-hidden="true" draggable={false}
           className="pointer-events-none size-full object-cover" onLoadedMetadata={(event) => {
             const video = event.currentTarget;
             if (Number.isFinite(video.duration) && video.duration > 0) setLoadedDuration(video.duration);

@@ -4,7 +4,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Poin
 import { Check, ChevronDown, ChevronRight, Circle, CircleAlert, LoaderCircle, MessageSquarePlus, Minus, PanelBottom, PanelRight, ScanLine, Send, Square, Upload, X } from 'lucide-react';
 import { Iconfont } from '@/components/Iconfont';
 import { getImagePointsCost } from '@/features/points/pricing';
-import type { AgentAttachment, AgentImageSetProposal, AgentMessage, AgentSession, AgentWorkflowTask, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
+import type { AgentAttachment, AgentImageSetProposal, AgentMarketingVideoProposal, AgentMessage, AgentSession, AgentWorkflowTask, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
 import type { AgentChatModelId, AgentChatModelOption } from '@/lib/agent-models';
 import { agentMaterialAccept } from '@/features/agent/materials';
 import { getAgentOutputNodeId, getAgentTaskStatus } from '@/features/agent/workflows';
@@ -359,6 +359,80 @@ function ImageSetProposalCard({ proposal }: {
           <p className="leading-relaxed"><span className="font-semibold text-ink">整体风格</span>：{proposal.globalStyle}</p>
           <p className="leading-relaxed">{proposal.status === 'confirmed'
             ? '已按此方案开始生成，进度和结果会显示在下方。'
+            : '回复“确认”即可按此方案开始生成，也可以继续提出修改。'}</p>
+        </div>
+      </details>
+    </section>
+  );
+}
+
+function MarketingVideoProposalCard({ proposal }: { proposal: AgentMarketingVideoProposal }) {
+  if (proposal.status === 'replaced') return null;
+  let elapsedSeconds = 0;
+  const shots = proposal.shots.map((shot, index) => {
+    const start = elapsedSeconds;
+    elapsedSeconds += shot.durationSeconds;
+    return { ...shot, index, start, end: elapsedSeconds };
+  });
+  const formatTimecode = (seconds: number) => `00:${String(seconds).padStart(2, '0')}`;
+
+  return (
+    <section className="w-full min-w-0" aria-label="营销视频方案">
+      <div className="flex min-w-0 items-center justify-between gap-3">
+        <h3 className="min-w-0 text-[14px] font-semibold text-ink">{proposal.title} · {proposal.videoPlan.duration} 秒</h3>
+        {proposal.status === 'confirmed' ? <span className="shrink-0 text-[12px] text-muted">已确认</span> : null}
+      </div>
+      <details open className="group/marketing-plan mt-2 min-w-0 text-[14px] text-secondary">
+        <summary className="flex min-h-9 cursor-pointer items-center gap-2 text-secondary focus-visible:outline-2 focus-visible:outline-white">
+          查看分镜与生成参数 <ChevronRight size={14} className="shrink-0 transition-transform group-open/marketing-plan:rotate-90" aria-hidden="true" />
+        </summary>
+        <div className="mt-2 grid min-w-0 gap-4">
+          <p className="leading-relaxed">{proposal.summary}</p>
+          <dl className="grid min-w-0 gap-2 sm:grid-cols-2">
+            {[
+              ['推广目标', proposal.objective], ['表现形式', proposal.format], ['受众', proposal.audience],
+              ['平台与市场', `${proposal.platform} · ${proposal.market}`],
+            ].map(([label, value]) => (
+              <div key={label} className="min-w-0 [overflow-wrap:anywhere]">
+                <dt className="font-semibold text-ink">{label}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+          {proposal.keySellingPoints.length ? <p className="leading-relaxed"><span className="font-semibold text-ink">核心卖点</span>：{proposal.keySellingPoints.join('、')}</p> : null}
+          <p className="leading-relaxed"><span className="font-semibold text-ink">行动引导</span>：{proposal.callToAction}</p>
+          <ol className="grid gap-2">
+            {shots.map((shot) => (
+              <li key={`${proposal.id}-shot-${shot.index}`} className="min-w-0 rounded-lg border border-white/[.1] bg-white/[.025] p-3">
+                <h4 className="font-semibold text-ink">镜头 {shot.index + 1} · {formatTimecode(shot.start)}–{formatTimecode(shot.end)}</h4>
+                <dl className="mt-2 grid gap-1.5">
+                  <div><dt className="inline font-semibold text-ink">画面：</dt><dd className="inline [overflow-wrap:anywhere]">{shot.visual}</dd></div>
+                  <div><dt className="inline font-semibold text-ink">拍法：</dt><dd className="inline [overflow-wrap:anywhere]">{shot.camera}</dd></div>
+                  <div><dt className="inline font-semibold text-ink">产品动作：</dt><dd className="inline [overflow-wrap:anywhere]">{shot.productAction}</dd></div>
+                  {shot.dialogue ? <div><dt className="inline font-semibold text-ink">口播/对白：</dt><dd className="inline [overflow-wrap:anywhere]">{shot.dialogue}</dd></div> : null}
+                  {shot.onScreenText ? <div><dt className="inline font-semibold text-ink">屏幕文字：</dt><dd className="inline [overflow-wrap:anywhere]">{shot.onScreenText}</dd></div> : null}
+                  {shot.sound ? <div><dt className="inline font-semibold text-ink">声音提示：</dt><dd className="inline [overflow-wrap:anywhere]">{shot.sound}</dd></div> : null}
+                  <div><dt className="inline font-semibold text-ink">素材来源：</dt><dd className="inline [overflow-wrap:anywhere]">{shot.sourceNames.length
+                    ? shot.sourceNames.map((name) => `@${name}`).join('、') : '无，按文字描述生成'}</dd></div>
+                </dl>
+              </li>
+            ))}
+          </ol>
+          {proposal.continuityNotes ? <p className="leading-relaxed"><span className="font-semibold text-ink">一致性锚点</span>：{proposal.continuityNotes}</p> : null}
+          <p className="leading-relaxed">
+            <span className="font-semibold text-ink">生成参数</span>：{proposal.videoPlan.aspectRatio} · {proposal.videoPlan.resolution} · {proposal.videoPlan.model}
+            {proposal.videoPlan.useDepth ? ' · 含深度捕捉' : ''}
+          </p>
+          <p className="leading-relaxed"><span className="font-semibold text-ink">引用素材</span>：{proposal.videoPlan.referenceNames.length
+            ? proposal.videoPlan.referenceNames.map((name) => `@${name}`).join('、') : '无，按文字描述生成'}</p>
+          <details className="group/prompt min-w-0">
+            <summary className="flex min-h-9 cursor-pointer items-center gap-2 text-secondary focus-visible:outline-2 focus-visible:outline-white">
+              查看完整视频提示词 <ChevronRight size={14} className="shrink-0 transition-transform group-open/prompt:rotate-90" aria-hidden="true" />
+            </summary>
+            <p className="whitespace-pre-wrap break-words rounded-lg bg-white/[.03] p-3 leading-relaxed">{proposal.videoPlan.prompt}</p>
+          </details>
+          <p className="leading-relaxed">{proposal.status === 'confirmed'
+            ? '方案已确认，正在启动视频工作流。'
             : '回复“确认”即可按此方案开始生成，也可以继续提出修改。'}</p>
         </div>
       </details>
@@ -738,15 +812,16 @@ export function AgentPanel({
                   const motionNode = videoTask?.motionNodeId ? nodesById.get(videoTask.motionNodeId) : undefined;
                   const videoStatus = videoTask ? getAgentTaskStatus(videoTask, nodes, edges) : undefined;
                   const showLoading = isLoading && index === visibleMessages.length - 1 && message.role === 'assistant'
-                    && !imageTasks?.length && !videoTask && !canvasToolTask && !message.imageSetProposal && !message.productProfile;
+                    && !imageTasks?.length && !videoTask && !canvasToolTask && !message.imageSetProposal && !message.marketingVideoProposal && !message.productProfile;
                   return (
                   <div className={`flex w-full min-w-0 flex-col gap-2 ${message.role === 'user' ? 'mt-[18px] mb-[34px] items-end' : 'items-stretch'}`} key={message.id ?? `${message.role}-${index}`}>
                     {showLoading ? <div role="status" className="flex min-h-8 items-center gap-2 text-[14px] text-secondary"><LoaderCircle size={15} className="motion-safe:animate-spin" aria-hidden="true" />{getLoadingLabel(message)}</div> : null}
-                    {!message.imageSetProposal && (messageText || materialTags.length) ? <div data-agent-message-text className={`min-w-0 max-w-[92%] text-[14px] leading-[1.65] ${message.role === 'user' ? 'rounded-xl bg-white/[.08] px-2.5 py-2 text-[#f0f1f2]' : 'text-secondary'}`}>
+                    {!message.imageSetProposal && !message.marketingVideoProposal && (messageText || materialTags.length) ? <div data-agent-message-text className={`min-w-0 max-w-[92%] text-[14px] leading-[1.65] ${message.role === 'user' ? 'rounded-xl bg-white/[.08] px-2.5 py-2 text-[#f0f1f2]' : 'text-secondary'}`}>
                       {materialTags.length ? <div className="mb-1.5"><AgentMaterialTags attachments={materialTags} /></div> : null}
                       <div className="whitespace-pre-wrap break-words"><PromptReferenceText value={messageText} candidates={imageCandidates} largeText /></div>
                     </div> : null}
                     {message.imageSetProposal ? <ImageSetProposalCard proposal={message.imageSetProposal} /> : null}
+                    {message.marketingVideoProposal ? <MarketingVideoProposalCard proposal={message.marketingVideoProposal} /> : null}
                     {imageTasks?.length ? <ImageWorkflowGroup tasks={imageTasks} nodes={nodes} nodesById={nodesById} edges={edges} onFocusNode={onFocusNode} />
                       : videoTask ? <div role="status" className="flex min-h-8 items-center gap-2 text-[14px] text-secondary">
                         {videoStatus === 'generating' || motionNode?.data.motionCaptureStatus === 'processing'

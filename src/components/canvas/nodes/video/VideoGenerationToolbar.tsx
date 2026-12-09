@@ -27,7 +27,7 @@ function getVideoConfig(config: VideoNodeConfig | undefined): VideoNodeConfig {
   return { ...defaultVideoNodeConfig, ...config };
 }
 
-export function VideoGenerationToolbar({ id, data }: { id: string; data: WorkflowNode['data'] }) {
+export function VideoGenerationToolbar({ id, data, hidden }: { id: string; data: WorkflowNode['data']; hidden: boolean }) {
   const flow = useReactFlow<WorkflowNode>();
   const referenceEdges = useStore((state) => {
     const incoming = state.edges.filter((edge) => edge.target === id);
@@ -185,7 +185,7 @@ export function VideoGenerationToolbar({ id, data }: { id: string; data: Workflo
       </form>
   );
 
-  return <>
+  return hidden ? null : <>
     <NodeToolbar position={Position.Bottom} offset={22} align="center" className="nodrag nopan !z-50 w-[min(690px,calc(100vw-32px))] max-w-[calc(100%_-_48px)]">{expanded ? null : panel}</NodeToolbar>
     <GenerationPanelDialog trigger={panelTrigger} title="视频生成" onClose={() => setPanelTrigger(null)}>{expanded ? panel : null}</GenerationPanelDialog>
   </>;

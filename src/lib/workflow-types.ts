@@ -157,6 +157,38 @@ export type AgentVideoPlan = {
   sourceVideoName: string | null;
 };
 
+export type AgentMarketingVideoShot = {
+  durationSeconds: number;
+  visual: string;
+  camera: string;
+  productAction: string;
+  dialogue: string;
+  onScreenText: string;
+  sound: string;
+  sourceNames: string[];
+};
+
+export type AgentMarketingVideoProposalDraft = {
+  title: string;
+  objective: string;
+  format: string;
+  platform: string;
+  market: string;
+  audience: string;
+  keySellingPoints: string[];
+  callToAction: string;
+  continuityNotes: string;
+  summary: string;
+  shots: AgentMarketingVideoShot[];
+  videoPlan: AgentVideoPlan;
+};
+
+export type AgentMarketingVideoProposal = AgentMarketingVideoProposalDraft & {
+  id: string;
+  skillId: string;
+  status: 'awaiting_confirmation' | 'confirmed' | 'replaced';
+};
+
 export type AgentStoryboardPlan = {
   kind: 'storyboard';
   title: string;
@@ -287,6 +319,7 @@ export type AgentMessage = {
   workflow?: AgentWorkflowTask;
   workflows?: AgentWorkflowTask[];
   imageSetProposal?: AgentImageSetProposal;
+  marketingVideoProposal?: AgentMarketingVideoProposal;
   productProfile?: AgentProductProfile & { productReferenceKeys: string[] };
   skillCallout?: AgentSkillCallout;
   executionSteps?: AgentExecutionStep[];

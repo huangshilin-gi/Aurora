@@ -25,6 +25,8 @@ test('the Agent registry loads design skills from Markdown frontmatter', async (
   const skills = await loadAgentSkills();
   const creative = skills.find((skill) => skill.id === 'creative-design');
   const imageSet = skills.find((skill) => skill.id === 'ecommerce-image-set');
+  const videoAnalysis = skills.find((skill) => skill.id === 'video-antianalytic');
+  const marketingVideo = skills.find((skill) => skill.id === 'marketing-video');
   assert.equal(creative.name, '创意设计');
   assert.equal(creative.executor, 'image-workflow');
   assert.deepEqual(creative.requires, []);
@@ -43,6 +45,15 @@ test('the Agent registry loads design skills from Markdown frontmatter', async (
   assert.equal(imageSet.imageOutputProfiles.find(({ taskType }) => taskType === '白底商品主图').aspectRatio, '1:1');
   assert.deepEqual(imageSet.reusableProductFields, ['商品名称', '类目', '卖点池', '服务人群', '使用场景', '使用风格']);
   assert.ok(!skills.some(({ id }) => id === 'ecommerce-single-image'));
+  assert.equal(videoAnalysis.executor, 'video-workflow');
+  assert.deepEqual(videoAnalysis.tools.map((tool) => tool.id), ['visual-analysis', 'motion-capture']);
+  assert.match(videoAnalysis.body, /useDepth=true/u);
+  assert.equal(marketingVideo.name, '营销视频创作');
+  assert.equal(marketingVideo.executor, 'marketing-video-workflow');
+  assert.deepEqual(marketingVideo.tools.map((tool) => tool.id), ['web-search', 'visual-analysis', 'motion-capture']);
+  assert.match(marketingVideo.body, /每次回复最多提出一个关键问题/u);
+  assert.match(marketingVideo.body, /没有确认时不得创建视频节点/u);
+  assert.match(marketingVideo.body, /不能在同一提案阶段调用图片生成并把新图片自动保存/u);
 
   for (const [id, name, maxItems] of [['image-poster', '海报设计', 10], ['image-brand-design', '品牌设计', 12]]) {
     const skill = skills.find((entry) => entry.id === id);
@@ -64,6 +75,66 @@ test('the Agent registry loads design skills from Markdown frontmatter', async (
     assert.ok(source.includes('## 执行阶段'));
     assert.ok(source.includes('| 字段 | 必填 | 缺失时处理 |'));
   }
+});
+
+test('marketing video plans are reviewed before generation and only the matching proposal can be confirmed', async () => {
+  const load = createLoader();
+  const { createAgentResponseSchema, parseAgentResponse } = load(path.join(root, 'src/features/agent/responses.ts'));
+  const { loadAgentSkills } = load(path.join(root, 'src/features/agent/skill-registry.ts'));
+  const { parsePlanningContext } = load(path.join(root, 'src/features/agent/plans.ts'));
+  const skill = (await loadAgentSkills()).find(({ id }) => id === 'marketing-video');
+  const model = 'minimax-h3';
+  const context = {
+    images: [{ referenceName: 'image1', fileName: 'product.png' }],
+    generation: { kind: 'video', model, aspectRatio: '9:16', resolution: '768p' },
+    generationEnabled: true,
+  };
+  const response = {
+    kind: 'marketing_video_proposal', message: null,
+    plan: {
+      title: '耳机通勤种草', objective: '引导用户了解产品', format: 'UGC 口播', platform: '抖音', market: '中国大陆',
+      audience: '通勤人群', keySellingPoints: ['佩戴轻便'], callToAction: '查看商品详情', continuityNotes: '耳机保持与商品参考图相同。',
+      summary: '用通勤场景展示耳机佩戴体验。',
+      shots: [{ durationSeconds: 4, visual: '人物在车站佩戴耳机。', camera: '手机中景轻微推进。',
+        productAction: '展示佩戴前后状态。', dialogue: '通勤路上戴着很轻松。', onScreenText: '通勤随身听',
+        sound: '车站环境声轻微，口播清楚。', sourceNames: ['image1'] }],
+      videoPlan: { kind: 'video', title: '耳机通勤种草', summary: '生成一段竖屏 UGC 视频。',
+        prompt: '一段 4 秒竖屏 UGC，使用 @image1 中的耳机，展示通勤佩戴场景。', referenceNames: ['image1'],
+        aspectRatio: '9:16', resolution: '768p', duration: 4, model, useDepth: false, sourceVideoName: null },
+    },
+  };
+  const schema = createAgentResponseSchema(context, [], model, skill);
+  assert.ok(schema.properties.kind.enum.includes('marketing_video_proposal'));
+  assert.ok(!schema.properties.kind.enum.includes('video_workflow'));
+  const proposal = parseAgentResponse(response, context, [], ['image1'], model, skill);
+  assert.equal(proposal.kind, 'marketing_video_proposal');
+  assert.equal(proposal.plan.status, 'awaiting_confirmation');
+  assert.equal(proposal.plan.shots[0].durationSeconds, 4);
+  assert.equal(proposal.plan.shots[0].sound, '车站环境声轻微，口播清楚。');
+  assert.deepEqual(proposal.plan.shots[0].sourceNames, ['image1']);
+  assert.deepEqual(proposal.plan.videoPlan.referenceNames, ['image1']);
+  assert.equal(parseAgentResponse({ kind: 'video_workflow', message: null, plan: response.plan.videoPlan }, context, [], ['image1'], model, skill), null);
+
+  const mismatchedDuration = structuredClone(response);
+  mismatchedDuration.plan.shots[0].durationSeconds = 3;
+  assert.equal(parseAgentResponse(mismatchedDuration, context, [], ['image1'], model, skill), null);
+  const unlinkedShotSource = structuredClone(response);
+  unlinkedShotSource.plan.videoPlan.prompt = '一段 4 秒竖屏 UGC，在车站进行口播。';
+  unlinkedShotSource.plan.videoPlan.referenceNames = [];
+  unlinkedShotSource.plan.shots[0].sourceNames = ['image1'];
+  assert.equal(parseAgentResponse(unlinkedShotSource, context, [], [], model, skill), null);
+
+  const pendingContext = { ...context, pendingMarketingVideoProposal: proposal.plan };
+  const confirmationSchema = createAgentResponseSchema(pendingContext, [], model, skill);
+  assert.ok(confirmationSchema.properties.kind.enum.includes('marketing_video_confirmation'));
+  assert.equal(parseAgentResponse({ kind: 'marketing_video_confirmation', message: null,
+    plan: { proposalId: proposal.plan.id } }, pendingContext, [], [], model, skill).proposalId, proposal.plan.id);
+  assert.equal(parseAgentResponse({ kind: 'marketing_video_confirmation', message: null,
+    plan: { proposalId: 'another-proposal' } }, pendingContext, [], [], model, skill), null);
+
+  const restored = parsePlanningContext({ images: context.images, pendingMarketingVideoProposal: proposal.plan }, [], model);
+  assert.equal(restored.pendingMarketingVideoProposal.id, proposal.plan.id);
+  assert.equal(restored.pendingMarketingVideoProposal.status, 'awaiting_confirmation');
 });
 
 test('routing accepts a new skill through its metadata and reserves the body for planning', () => {

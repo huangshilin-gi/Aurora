@@ -2,7 +2,7 @@
 
 import { MarkerType, NodeToolbar, Position, useReactFlow, useViewport } from '@xyflow/react';
 import {
-  ChevronDown, Download, Expand, Film, Grid3X3, LoaderCircle, Package, Pencil, ScanEye, Smile, UserRound, X,
+  Camera, ChevronDown, Download, Expand, Film, Grid3X3, LoaderCircle, Package, Pencil, ScanEye, ScanLine, Smile, UserRound, X,
 } from 'lucide-react';
 import { createContext, useContext, useEffect, useRef, useState, type ComponentType, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { ElasticDialog, captureDialogTrigger, type DialogTrigger } from '@/components/ElasticDialog';
@@ -10,9 +10,13 @@ import { createNodeData, defaultImageNodeConfig } from '@/components/canvas/node
 import { Iconfont } from '@/components/Iconfont';
 import { cropImageNodeToMaterials } from '@/features/storyboard/workflow';
 import { getFixedImagePresetAspectRatio, imagePresets, withImagePresetTag, type ImagePresetId } from '@/features/image-generation/presets';
+import { checkMotionCaptureSupport } from '@/features/motion-capture/client';
+import { runMotionNode } from '@/features/motion-capture/workflow';
+import { defaultMotionCaptureConfig, motionCapturePresets, type MotionCaptureQuality } from '@/features/motion-capture/types';
 import { getImagePreviewUrl, getWorkflowMediaUrl } from '@/lib/media-url';
 import { prepareImageDownload, saveImageDownload } from '@/features/image-generation/download';
 import { getEditableImageSource } from '@/features/layer-editing/image-crop-workflow';
+import { VideoFrameCaptureDialog } from '@/components/canvas/nodes/video/VideoFrameCaptureDialog';
 import type { WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
 
 const presetIcons: Record<ImagePresetId, ComponentType<{ size?: number; 'aria-hidden'?: boolean }>> = {
@@ -25,17 +29,22 @@ const presetIcons: Record<ImagePresetId, ComponentType<{ size?: number; 'aria-hi
 };
 
 const imageTools = [
-  { icon: 'icon-AIxiaochubi', label: '消除笔', tool: null },
+  { icon: 'icon-AIxiaochubi', label: '消除笔', tool: 'erase' },
   { icon: 'icon-tupiancaijian', label: '裁剪', tool: 'crop' },
   { icon: 'pencil', label: '标注', tool: 'annotation' },
 ] as const;
+const motionQualityOptions: Array<{ value: MotionCaptureQuality; label: string }> = [
+  { value: 'low', label: '低 · 节省' },
+  { value: 'medium', label: '中 · 均衡' },
+  { value: 'high', label: '高 · 细节' },
+];
 
 export type ImageNodeTool = NonNullable<(typeof imageTools)[number]['tool']>;
-type NodeActionMenu = 'presets' | 'crop' | 'tools';
+type NodeActionMenu = 'presets' | 'crop' | 'tools' | 'video-frames' | 'video-tools';
 
 type WorkflowNodeActionContextValue = {
   beforeCreate: () => void;
-  onCreated: (nodeIds: string[]) => void;
+  onCreated: (nodeIds: string[], openConfig?: boolean) => void;
 };
 
 export const WorkflowNodeActionContext = createContext<WorkflowNodeActionContextValue>({
@@ -57,28 +66,39 @@ function saveDownload(blob: Blob, fileName: string) {
   saveImageDownload({ blob, fileName });
 }
 
-export function WorkflowNodeActions({ id, data, onReplace, onSelectImageTool }: {
+export function WorkflowNodeActions({ id, data, onReplace, onSelectImageTool, onOpenVideoToGif }: {
   id: string;
   data: WorkflowNode['data'];
   onReplace?: () => void;
   onSelectImageTool: (tool: ImageNodeTool) => void;
+  onOpenVideoToGif: (url: string) => void;
 }) {
   const flow = useReactFlow<WorkflowNode>();
   const { zoom } = useViewport();
   const nodeActions = useContext(WorkflowNodeActionContext);
   const [openMenu, setOpenMenu] = useState<NodeActionMenu | null>(null);
+  const [motionCaptureOpen, setMotionCaptureOpen] = useState(false);
+  const [motionCaptureQuality, setMotionCaptureQuality] = useState<MotionCaptureQuality>('medium');
+  const [motionSupportStatus, setMotionSupportStatus] = useState<'idle' | 'checking' | 'ready' | 'error'>('idle');
+  const [motionSupportError, setMotionSupportError] = useState('');
   const [rows, setRows] = useState(3);
   const [columns, setColumns] = useState(3);
   const [previewTrigger, setPreviewTrigger] = useState<DialogTrigger | null>(null);
+  const [frameCapture, setFrameCapture] = useState<{ trigger: DialogTrigger; initialFrame: 'first' | 'last' | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const operation = useRef<AbortController | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
+  const motionPanelRef = useRef<HTMLDivElement>(null);
   const media = getNodeMedia(data);
   const images = getNodeImages(data, media);
   const isMaterial = data.kind === 'material';
   const isImage = data.kind === 'image';
   const isVideo = data.kind === 'video';
+  const isVideoMaterial = isMaterial && media?.kind === 'video';
+  const canCaptureVideoFrames = Boolean(media?.kind === 'video' && (isVideo || isVideoMaterial) && media.url);
+  const canConvertVideoToGif = Boolean(media?.kind === 'video' && (isVideo || isVideoMaterial) && media.url);
+  const canCreateMotionCapture = media?.kind === 'video' && (isVideo || isVideoMaterial);
   const isImageMedia = media?.kind === 'image';
   const canPreview = Boolean(media?.url);
   const isGenerationBusy = isImage && data.imageGenerationStatus === 'generating'
@@ -86,6 +106,28 @@ export function WorkflowNodeActions({ id, data, onReplace, onSelectImageTool }: 
   const isMediaUploading = media?.uploadStatus === 'uploading';
 
   useEffect(() => () => operation.current?.abort(), []);
+  useEffect(() => {
+    if (!motionCaptureOpen) return;
+    const controller = new AbortController();
+    const checkSupport = async () => {
+      if (media?.durationSeconds && media.durationSeconds > 60) {
+        setMotionSupportStatus('error');
+        setMotionSupportError('深度捕捉仅支持不超过 60 秒的视频。');
+        return;
+      }
+      try {
+        await checkMotionCaptureSupport(controller.signal);
+        if (!controller.signal.aborted) setMotionSupportStatus('ready');
+      } catch (cause) {
+        if (controller.signal.aborted) return;
+        setMotionSupportStatus('error');
+        setMotionSupportError(cause instanceof Error ? cause.message : '无法检查深度捕捉环境，请重试。');
+      }
+    };
+    void checkSupport();
+    return () => controller.abort();
+  }, [media?.durationSeconds, motionCaptureOpen]);
+
   useEffect(() => {
     if (!openMenu) return;
     const closeOnOutsideClick = (event: PointerEvent) => {
@@ -101,6 +143,72 @@ export function WorkflowNodeActions({ id, data, onReplace, onSelectImageTool }: 
       document.removeEventListener('keydown', closeOnEscape);
     };
   }, [openMenu]);
+
+  useEffect(() => {
+    if (!motionCaptureOpen) return;
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (event.target instanceof Node && !toolbarRef.current?.contains(event.target)
+        && !motionPanelRef.current?.contains(event.target)) setMotionCaptureOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMotionCaptureOpen(false);
+    };
+    document.addEventListener('pointerdown', closeOnOutsideClick);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsideClick);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [motionCaptureOpen]);
+
+  const toggleMotionCapturePanel = () => {
+    setOpenMenu(null);
+    if (motionCaptureOpen) {
+      setMotionCaptureOpen(false);
+      return;
+    }
+    setMotionSupportStatus('checking');
+    setMotionSupportError('');
+    setMotionCaptureOpen(true);
+  };
+
+  const createAndRunMotionCapture = () => {
+    if (motionSupportStatus !== 'ready' || !media?.url || busy || isGenerationBusy || isMediaUploading) return;
+    const source = flow.getNode(id);
+    if (!source || (source.data.kind !== 'material' && source.data.kind !== 'video') || source.data.media?.kind !== 'video') return;
+    if (source.data.media.durationSeconds && source.data.media.durationSeconds > 60) {
+      setMotionSupportStatus('error');
+      setMotionSupportError('深度捕捉仅支持不超过 60 秒的视频。');
+      return;
+    }
+
+    const nodeId = `motion-${crypto.randomUUID()}`;
+    const motionNode: WorkflowNode = {
+      id: nodeId,
+      type: 'motion',
+      position: { x: source.position.x + (source.measured?.width ?? source.width ?? 360) + 120, y: source.position.y },
+      data: {
+        ...createNodeData('motion'),
+        motionCaptureConfig: { ...defaultMotionCaptureConfig, quality: motionCaptureQuality },
+        motionCaptureSourceNodeId: source.id,
+      },
+    };
+    nodeActions.beforeCreate();
+    flow.addNodes(motionNode);
+    flow.addEdges({
+      id: `edge-${crypto.randomUUID()}`,
+      type: 'workflow',
+      source: source.id,
+      target: nodeId,
+      markerEnd: { type: MarkerType.ArrowClosed, color: 'rgba(255, 255, 255, 0.58)', width: 16, height: 16 },
+    });
+    nodeActions.onCreated([nodeId], false);
+    setMotionCaptureOpen(false);
+    requestAnimationFrame(() => {
+      void flow.fitView({ nodes: [source, motionNode], padding: 0.24, duration: 320 });
+      void runMotionNode(nodeId, flow, { signal: new AbortController().signal }).catch(() => {});
+    });
+  };
 
   const download = async () => {
     if (!media?.url || busy) return;
@@ -125,6 +233,20 @@ export function WorkflowNodeActions({ id, data, onReplace, onSelectImageTool }: 
       if (operation.current === controller) operation.current = null;
       setBusy(false);
     }
+  };
+
+  const openFrameCapture = (event: ReactMouseEvent<HTMLDivElement>, initialFrame: 'first' | 'last' | null = null) => {
+    event.stopPropagation();
+    if (!canCaptureVideoFrames || !event.currentTarget) return;
+    setOpenMenu(null);
+    setFrameCapture({ trigger: captureDialogTrigger(event.currentTarget), initialFrame });
+  };
+
+  const openVideoToGif = () => {
+    if (!media?.url || !canConvertVideoToGif || busy || isGenerationBusy || isMediaUploading) return;
+    setOpenMenu(null);
+    setMotionCaptureOpen(false);
+    onOpenVideoToGif(media.url);
   };
 
   const createPresetNode = (presetId: ImagePresetId) => {
@@ -261,6 +383,64 @@ export function WorkflowNodeActions({ id, data, onReplace, onSelectImageTool }: 
             <span className="grid size-4 shrink-0 place-items-center"><Expand size={15} aria-hidden="true" /></span><span>预览</span>
           </div>
         </> : null}
+        {canCreateMotionCapture ? <div role="button" tabIndex={0} className={`${actionClasses} order-1 ${motionCaptureOpen ? 'bg-black' : ''}`}
+          aria-label="深度动作捕捉" aria-expanded={motionCaptureOpen} aria-controls={`motion-capture-quick-panel-${id}`}
+          onClick={(event) => activateByClick(event, toggleMotionCapturePanel, busy || isGenerationBusy || isMediaUploading)}
+          onKeyDown={(event) => activateByKey(event, toggleMotionCapturePanel, busy || isGenerationBusy || isMediaUploading)}>
+          <span className="grid size-4 shrink-0 place-items-center"><ScanLine size={15} aria-hidden="true" /></span>
+          <span>深度捕捉</span>
+        </div> : null}
+        {canCaptureVideoFrames ? <div className="relative order-1 h-9" {...menuGroupProps('video-frames')}>
+          <div role="button" tabIndex={0} className={`${actionClasses} ${openMenu === 'video-frames' ? 'bg-black' : ''}`}
+            aria-haspopup="menu" aria-expanded={openMenu === 'video-frames'}
+            onKeyDown={(event) => menuTriggerKeyDown(event, 'video-frames')} onClick={(event) => event.stopPropagation()}>
+            <span className="grid size-4 shrink-0 place-items-center"><Camera size={15} aria-hidden="true" /></span>
+            <span>截取帧</span>
+            <ChevronDown size={14} aria-hidden="true" className={`shrink-0 transition-transform duration-200 ease-out motion-reduce:transition-none ${openMenu === 'video-frames' ? 'rotate-180' : ''}`} />
+          </div>
+          <div className={menuPanelClasses('video-frames')} aria-hidden={openMenu !== 'video-frames'}>
+            <div className={`${dropdownPanel} w-36`} role="menu" aria-label="截取视频帧">
+              {([
+                { label: '首帧', value: 'first' },
+                { label: '尾帧', value: 'last' },
+                { label: '自定义', value: null },
+              ] as const).map(({ label, value }) => <div key={label} role="menuitem" tabIndex={openMenu === 'video-frames' ? 0 : -1}
+                className={`${dropdownItem} text-ink`} onClick={(event) => openFrameCapture(event, value)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter' && event.key !== ' ') return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setOpenMenu(null);
+                  setFrameCapture({ trigger: captureDialogTrigger(event.currentTarget), initialFrame: value });
+                }}>
+                <span className="grid size-4 shrink-0 place-items-center"><Camera size={15} aria-hidden="true" /></span>
+                <span>{label}</span>
+              </div>)}
+            </div>
+          </div>
+        </div> : null}
+        {canConvertVideoToGif ? <div className="relative order-4 h-9" {...menuGroupProps('video-tools')}>
+          <div role="button" tabIndex={0} className={`${actionClasses} ${openMenu === 'video-tools' ? 'bg-black' : ''}`}
+            aria-haspopup="menu" aria-expanded={openMenu === 'video-tools'} aria-disabled={busy || isGenerationBusy || isMediaUploading}
+            onKeyDown={(event) => !busy && !isGenerationBusy && !isMediaUploading && menuTriggerKeyDown(event, 'video-tools')}
+            onClick={(event) => event.stopPropagation()}>
+            <span className="grid size-4 shrink-0 place-items-center"><Iconfont name="icon-gengduogongju" size={15} /></span>
+            <span>更多工具</span>
+            <ChevronDown size={14} aria-hidden="true" className={`shrink-0 transition-transform duration-200 ease-out motion-reduce:transition-none ${openMenu === 'video-tools' ? 'rotate-180' : ''}`} />
+          </div>
+          <div className={menuPanelClasses('video-tools')} aria-hidden={openMenu !== 'video-tools'}>
+            <div className={`${dropdownPanel} w-36`} role="menu" aria-label="视频更多工具">
+              <div role="menuitem" tabIndex={openMenu === 'video-tools' ? 0 : -1}
+                aria-disabled={busy || isGenerationBusy || isMediaUploading}
+                className={`${dropdownItem} text-white aria-disabled:cursor-wait aria-disabled:opacity-45`}
+                onClick={(event) => activateByClick(event, openVideoToGif, busy || isGenerationBusy || isMediaUploading)}
+                onKeyDown={(event) => activateByKey(event, openVideoToGif, busy || isGenerationBusy || isMediaUploading)}>
+                <span className="grid size-4 shrink-0 place-items-center"><Film size={16} aria-hidden="true" /></span>
+                <span>视频转 GIF</span>
+              </div>
+            </div>
+          </div>
+        </div> : null}
         {(isImage || isMaterial && isImageMedia) ? <div className="relative order-1 h-9" {...menuGroupProps('presets')}>
           <div role="button" tabIndex={0} className={`${actionClasses} ${openMenu === 'presets' ? 'bg-black' : ''}`} aria-haspopup="menu" aria-expanded={openMenu === 'presets'}
             onKeyDown={(event) => menuTriggerKeyDown(event, 'presets')} onClick={(event) => event.stopPropagation()}>
@@ -341,6 +521,34 @@ export function WorkflowNodeActions({ id, data, onReplace, onSelectImageTool }: 
         {error ? <span className="sr-only" role="status">{error}</span> : null}
       </div>
       {error ? <p role="status" className="nodrag mt-1 rounded-md border border-white/[.12] bg-panel px-2.5 py-1.5 text-[10px] text-secondary">{error}</p> : null}
+    </NodeToolbar>
+    {frameCapture && media?.kind === 'video' ? <VideoFrameCaptureDialog id={id} media={media} trigger={frameCapture.trigger}
+      initialFrame={frameCapture.initialFrame} onDismiss={() => setFrameCapture(null)}
+      onCreated={(nodeIds) => nodeActions.onCreated(nodeIds, false)} /> : null}
+    <NodeToolbar isVisible={motionCaptureOpen} position={Position.Bottom} offset={14} align="center" className="nodrag nopan !z-50 max-w-[calc(100vw-24px)]">
+      <div ref={motionPanelRef} id={`motion-capture-quick-panel-${id}`} data-node-config-panel role="group" aria-label="深度动作捕捉"
+        className="nodrag nopan flex max-w-[calc(100vw-24px)] flex-wrap items-center justify-center gap-1 rounded-[11px] border border-[#272728] bg-panel/95 p-1.5 shadow-[0_12px_34px_rgba(0,0,0,.4)] backdrop-blur-xl"
+        onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
+        <span className="px-2 text-[11px] text-secondary">处理精度</span>
+        <div role="group" aria-label="选择处理精度" className="flex items-center gap-0.5 rounded-[8px] bg-black/25 p-0.5">
+          {motionQualityOptions.map(({ value, label }) => <button key={value} type="button" aria-pressed={motionCaptureQuality === value}
+            title={motionCapturePresets[value].description} onClick={() => setMotionCaptureQuality(value)}
+            className={`min-h-8 rounded-[6px] px-2.5 text-[11px] transition-colors focus-visible:outline-2 focus-visible:outline-white ${motionCaptureQuality === value ? 'bg-white/[.14] text-white' : 'text-secondary hover:bg-white/[.08] hover:text-ink'}`}>
+            {label}
+          </button>)}
+        </div>
+        {motionSupportStatus === 'checking' ? <span role="status" className="px-2 text-[10px] text-secondary">正在检查本机 GPU…</span> : null}
+        {motionSupportStatus === 'ready' ? <span role="status" className="px-2 text-[10px] text-secondary">本机 GPU 已就绪</span> : null}
+        {motionSupportError ? <span role="alert" className="max-w-[240px] px-2 text-[10px] leading-4 text-red-200">{motionSupportError}</span> : null}
+        <button type="button" className="grid size-8 shrink-0 place-items-center rounded-[7px] text-secondary transition-colors hover:bg-white/[.08] hover:text-ink focus-visible:outline-2 focus-visible:outline-white"
+          onClick={() => setMotionCaptureOpen(false)} aria-label="关闭深度捕捉设置" title="关闭"><X size={15} aria-hidden="true" /></button>
+        <button type="button" disabled={motionSupportStatus !== 'ready' || !media?.url || busy || isGenerationBusy || isMediaUploading}
+          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] bg-white px-3 text-[11px] font-semibold text-black transition-colors hover:bg-[#dedede] focus-visible:outline-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-40"
+          onClick={createAndRunMotionCapture}>
+          {motionSupportStatus === 'checking' ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" /> : <ScanLine size={14} aria-hidden="true" />}
+          生成深度视频
+        </button>
+      </div>
     </NodeToolbar>
     {media ? <ElasticDialog trigger={previewTrigger} onDismiss={() => setPreviewTrigger(null)}
       className="h-[min(92dvh,1000px)] w-[min(94vw,1440px)] max-w-none overflow-hidden rounded-[18px] border border-[#272728] bg-[#101010] p-0 text-white shadow-[0_24px_100px_rgba(0,0,0,.7)]"

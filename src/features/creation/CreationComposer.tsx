@@ -14,6 +14,7 @@ import { maxImageCount } from '@/features/image-generation/count';
 import { getVideoReferences } from '@/features/video-generation/references';
 import { runVideoNodeGeneration } from '@/features/video-generation/workflow';
 import { getVideoModelProfile } from '@/features/video-generation/models';
+import { isVideoGenerationEnabled } from '@/features/video-generation/availability';
 import type { PublicImageProviderConfig } from '@/features/image-generation/types';
 import type { PublicVideoProviderConfig } from '@/features/video-generation/types';
 import { imageReferenceAccept, videoReferenceAccept } from '@/features/node-references/uploads';
@@ -344,7 +345,9 @@ function VideoCreationComposer({ flow, node }: ComposerProps) {
   const handleGenerate = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!canGenerate || isBusy || flow.getNode(id)?.data.videoGenerationStatus === 'generating') return;
-    flow.updateNodeData(id, { creationRecordId: undefined, media: undefined, generationId: undefined, generatedAt: undefined, videoTaskId: undefined });
+    if (isVideoGenerationEnabled()) {
+      flow.updateNodeData(id, { creationRecordId: undefined, media: undefined, generationId: undefined, generatedAt: undefined, videoTaskId: undefined });
+    }
     setIsSubmitting(true);
     setNotice('正在准备视频生成…');
     try {

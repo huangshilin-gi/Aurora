@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { ReactFlowInstance } from '@xyflow/react';
-import type { AgentAttachment, AgentExecutionStep, AgentImageSetProposal, AgentPlan, AgentMessage, AgentProductProfile, AgentResultSummary, AgentWorkflowTask, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
+import type { AgentAttachment, AgentExecutionStep, AgentImageSetProposal, AgentMarketingVideoProposal, AgentPlan, AgentMessage, AgentProductProfile, AgentResultSummary, AgentWorkflowTask, WorkflowEdge, WorkflowNode } from '@/lib/workflow-types';
 import type { AgentChatModelId } from '@/lib/agent-models';
 import { extractMentionedReferenceNames } from '@/features/image-generation/references';
 import { getImageNodeConfig, imageWorkflowSignature } from '@/features/image-generation/workflow';
@@ -10,11 +10,12 @@ import { buildAgentImageRevision, buildAgentImageSetWorkflows, buildAgentImageWo
 import { collectAgentProductProfiles, imageAssetKey, type AgentImageAsset } from './images';
 import { getImplicitlySelectedImageNames } from './selection';
 import { isAgentMotionCapturePlan, isAgentStoryboardPlan, parseAgentMotionCapturePlan, parseAgentStoryboardPlan, parseImagePlan, type AgentPlanningContext } from './plans';
+import { parsePendingMarketingVideoProposal } from './marketing-video-proposals';
 import { closestImageAspectRatio } from './image-output-planner';
 import { isVideoPlan, parseVideoPlan } from './video-plans';
 import { getVideoNodeConfig } from '@/features/video-generation/workflow';
 import { runAgentWorkflow } from './video-execution';
-import type { AgentGenerationSelection } from './generation-settings';
+import type { AgentGenerationSelection, AgentVideoSelection } from './generation-settings';
 import type { ImageAspectRatio } from '@/features/image-generation/types';
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
@@ -47,7 +48,7 @@ function isCancelledReply(message: AgentMessage | undefined) {
 }
 
 export function useAgentController({ sessionId, flow, messages, setMessages, prompt, setPrompt, images, attachments, isUploading,
-  clearAttachments, saveHistory, onBeforeBuild, flush, focusNodes, generation, generationReady, chatModel,
+  clearAttachments, saveHistory, onBeforeBuild, flush, focusNodes, generation, generationReady, marketingVideoSettings, onMarketingVideoSelected, chatModel,
 }: {
   sessionId: string;
   flow: ReactFlowInstance<WorkflowNode, WorkflowEdge>;
@@ -60,6 +61,8 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
   isUploading: boolean;
   generation: AgentGenerationSelection;
   generationReady: boolean;
+  marketingVideoSettings?: AgentVideoSelection;
+  onMarketingVideoSelected?: () => void;
   chatModel?: AgentChatModelId;
   clearAttachments: () => void;
   saveHistory: () => void;
@@ -231,16 +234,21 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
     let plan: AgentPlan | null = null;
     let revisionId: string | undefined;
     let imageSet: { proposal: AgentImageSetProposal; execute: boolean; replacesPending?: boolean } | undefined;
+    let marketingVideoProposal: { proposal: AgentMarketingVideoProposal; replacesPending?: boolean } | undefined;
     let productProfile: AgentProductProfile | undefined;
     let pendingProposalMessageId: string | undefined;
     let confirmedProposal: AgentImageSetProposal | undefined;
+    let pendingMarketingVideoProposalMessageId: string | undefined;
+    let confirmedMarketingVideoProposal: AgentMarketingVideoProposal | undefined;
     let skillCallout: AgentMessage['skillCallout'];
     let videoProvider = 'xcmapi';
     let completed = false;
-    const updateAssistant = (text: string, task?: AgentWorkflowTask, imageSetProposal?: AgentImageSetProposal, callout?: AgentMessage['skillCallout']) => {
+    const updateAssistant = (text: string, task?: AgentWorkflowTask, imageSetProposal?: AgentImageSetProposal,
+      callout?: AgentMessage['skillCallout'], marketingProposal?: AgentMarketingVideoProposal) => {
       assistantText = text;
       setMessages((items) => items.map((message) => message.id === assistantId ? { ...message, text,
-        ...(task ? { workflow: task } : {}), ...(imageSetProposal ? { imageSetProposal } : {}), ...(callout ? { skillCallout: callout } : {}) } : message));
+        ...(task ? { workflow: task } : {}), ...(imageSetProposal ? { imageSetProposal } : {}),
+        ...(callout ? { skillCallout: callout } : {}), ...(marketingProposal ? { marketingVideoProposal: marketingProposal } : {}) } : message));
     };
     try {
       const available = images.filter((image) => image.canReference);
@@ -267,6 +275,8 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
       }
       const selectedImages = new Set(getImplicitlySelectedImageNames(flow.getNodes(), required)
         .map((name) => name.toLocaleLowerCase()));
+      const selectedCanvasAssets = new Set(available.filter(({ canvasNodeId }) => canvasNodeId
+        && flow.getNode(canvasNodeId)?.selected).map(({ referenceName }) => referenceName.toLocaleLowerCase()));
       const attachmentUrls = new Set(attachments.map(({ url }) => url));
       const availableImages = available.filter((asset) => asset.mediaKind === 'image');
       const hasExplicitReference = (asset: AgentImageAsset) => required.some((name) => name.toLocaleLowerCase() === asset.referenceName.toLocaleLowerCase());
@@ -299,9 +309,20 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
         title: node.data.title || '文本',
         content: (node.data.analysis?.trim() || node.data.body.trim()).slice(0, 12_000),
       })).filter((node) => node.content);
-      const visualAssets = available.filter((asset) => asset.mediaKind === 'image').slice(0, 40).map((asset) => ({
+      const visualCandidates = available.filter((asset) => asset.mediaKind === 'image' || asset.mediaKind === 'video');
+      const priorityVisualNames = new Set([...required, ...selectedCanvasAssets]);
+      const priorityVisualUrls = new Set(attachments.map(({ url }) => url));
+      const prioritizedVisualCandidates = [
+        ...visualCandidates.filter((asset) => priorityVisualNames.has(asset.referenceName.toLocaleLowerCase())
+          || priorityVisualUrls.has(asset.url) || (asset.storageUrl && priorityVisualUrls.has(asset.storageUrl))),
+        ...visualCandidates.filter((asset) => !priorityVisualNames.has(asset.referenceName.toLocaleLowerCase())
+          && !priorityVisualUrls.has(asset.url) && !(asset.storageUrl && priorityVisualUrls.has(asset.storageUrl))),
+      ];
+      const visualAssets = prioritizedVisualCandidates.slice(0, 40).map((asset) => ({
+        kind: asset.mediaKind as 'image' | 'video',
         referenceName: asset.referenceName, fileName: asset.fileName, mimeType: asset.mimeType, url: asset.url,
-        ...(asset.storageUrl ? { storageUrl: asset.storageUrl } : {}), selected: selectedImages.has(asset.referenceName.toLocaleLowerCase()),
+        ...(asset.storageUrl ? { storageUrl: asset.storageUrl } : {}),
+        selected: selectedImages.has(asset.referenceName.toLocaleLowerCase()) || selectedCanvasAssets.has(asset.referenceName.toLocaleLowerCase()),
       }));
       const canvas: AgentPlanningContext = { images: metadata('image'), videos: metadata('video'), audios: metadata('audio'),
         textNodes, visualAssets, previousPlan, ...(generationReady ? { generation } : {}) };
@@ -332,14 +353,18 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
       }
       if (targets.length) canvas.imageRevisionTargets = targets;
       if (available.length > 500) throw new Error('当前素材数量超过 500 个，请拆分画布后再编排。');
-      const lastWork = [...conversation].reverse().find((message) => message.imageSetProposal || message.workflow || message.workflows?.length);
+      const lastWork = [...conversation].reverse().find((message) => message.imageSetProposal || message.marketingVideoProposal || message.workflow || message.workflows?.length);
       const pendingProposalMessage = lastWork?.imageSetProposal?.status === 'awaiting_confirmation' ? lastWork : undefined;
       const pendingProposal = pendingProposalMessage?.imageSetProposal;
       pendingProposalMessageId = pendingProposalMessage?.id;
       if (pendingProposal) canvas.pendingProposal = pendingProposal;
+      const pendingMarketingVideoProposalMessage = lastWork?.marketingVideoProposal?.status === 'awaiting_confirmation' ? lastWork : undefined;
+      const pendingMarketingVideoProposal = pendingMarketingVideoProposalMessage?.marketingVideoProposal;
+      pendingMarketingVideoProposalMessageId = pendingMarketingVideoProposalMessage?.id;
+      if (pendingMarketingVideoProposal) canvas.pendingMarketingVideoProposal = pendingMarketingVideoProposal;
       const response = await fetch('/api/agent/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ messages: history.map(({ role, text: content, attachments }) => ({ role, content, attachments })), canvas,
-          chatModel, generationReady, ...(generationReady ? { generation } : {}) }), signal: controller.signal });
+          chatModel, generationReady, ...(marketingVideoSettings?.model ? { marketingVideoSettings } : {}), ...(generationReady ? { generation } : {}) }), signal: controller.signal });
       if (!response.ok) {
         const payload = await response.json().catch(() => null) as { error?: string } | null;
         throw new Error(payload?.error || '对话请求失败，请稍后重试。');
@@ -354,9 +379,16 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
         controller.signal.throwIfAborted();
         const lines = frame.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim());
         if (!lines.length) return;
-        const event = JSON.parse(lines.join('\n')) as { type?: string; token?: string; error?: string; plan?: AgentPlan; targetId?: string; proposal?: AgentImageSetProposal; proposalId?: string; replacesPending?: boolean; profile?: AgentProductProfile; id?: string; name?: string; supportingSkills?: NonNullable<AgentMessage['skillCallout']>['supportingSkills']; videoProvider?: string; stage?: NonNullable<AgentMessage['skillCallout']>['stage']; continuation?: 'revision' | 'proposal'; visionFailed?: boolean; researchFailed?: boolean };
+        const event = JSON.parse(lines.join('\n')) as { type?: string; token?: string; error?: string; plan?: AgentPlan; targetId?: string; proposal?: AgentImageSetProposal; marketingVideoProposal?: AgentMarketingVideoProposal; proposalId?: string; replacesPending?: boolean; profile?: AgentProductProfile; id?: string; name?: string; supportingSkills?: NonNullable<AgentMessage['skillCallout']>['supportingSkills']; videoProvider?: string; stage?: NonNullable<AgentMessage['skillCallout']>['stage']; continuation?: 'revision' | 'proposal'; visionFailed?: boolean; researchFailed?: boolean };
         if (event.type === 'skill' && typeof event.id === 'string' && typeof event.name === 'string') {
           skillCallout = { id: event.id, name: event.name, supportingSkills: event.supportingSkills, status: 'running', stage: event.stage, reused: Boolean(event.continuation) };
+          if (event.id === 'marketing-video') {
+            if (marketingVideoSettings?.model) {
+              canvas.generation = marketingVideoSettings;
+              canvas.generationEnabled = true;
+            }
+            onMarketingVideoSelected?.();
+          }
           updateExecution(assistantId, 'complete', event.continuation ?? event.stage ?? 'planning');
           updateAssistant(assistantText, undefined, undefined, skillCallout);
         }
@@ -374,12 +406,23 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
         if ((event.type === 'proposal' || event.type === 'image_set_workflow') && event.proposal) {
           imageSet = { proposal: event.proposal, execute: event.type === 'image_set_workflow', replacesPending: event.replacesPending };
         }
+        if (event.type === 'marketing_video_proposal' && event.marketingVideoProposal) {
+          const received = parsePendingMarketingVideoProposal(event.marketingVideoProposal, canvas, event.marketingVideoProposal.videoPlan.model, 'marketing-video');
+          if (!received) throw new Error('营销视频方案无效，未创建视频节点。');
+          marketingVideoProposal = { proposal: received, replacesPending: event.replacesPending };
+        }
         if (event.type === 'product_profile') productProfile = event.profile;
         if (event.type === 'image_set_confirmation') {
           if (!pendingProposal || !pendingProposalMessageId || event.proposalId !== pendingProposal.id) {
             throw new Error('没有找到对应的待确认图片方案，未开始生成。');
           }
           confirmedProposal = pendingProposal;
+        }
+        if (event.type === 'marketing_video_confirmation') {
+          if (!pendingMarketingVideoProposal || !pendingMarketingVideoProposalMessageId || event.proposalId !== pendingMarketingVideoProposal.id) {
+            throw new Error('没有找到对应的待确认营销视频方案，未开始生成。');
+          }
+          confirmedMarketingVideoProposal = pendingMarketingVideoProposal;
         }
         if (event.type === 'error') throw new Error(event.error || '流程规划失败，未修改画布。');
         if (event.type === 'workflow') {
@@ -402,14 +445,14 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
           if (!plan) throw new Error('流程中的素材引用或参数无效，未修改画布。');
           let specificationsMatch = true;
           if (isVideoPlan(plan)) {
-            specificationsMatch = generation.kind === 'video' && plan.model === generation.model
-              && plan.aspectRatio === generation.aspectRatio && plan.resolution === generation.resolution;
+            specificationsMatch = canvas.generation?.kind === 'video' && plan.model === canvas.generation.model
+              && plan.aspectRatio === canvas.generation.aspectRatio && plan.resolution === canvas.generation.resolution;
           } else if (isAgentStoryboardPlan(plan) || isAgentMotionCapturePlan(plan)) {
             specificationsMatch = true;
           } else {
-            specificationsMatch = generation.kind === 'image' && (generation.modelMode === 'auto' || plan.model === generation.model)
-              && (generation.aspectRatioMode === 'auto' || plan.aspectRatio === generation.aspectRatio)
-              && (generation.sizeMode === 'auto' || plan.size === generation.size);
+            specificationsMatch = canvas.generation?.kind === 'image' && (canvas.generation.modelMode === 'auto' || plan.model === canvas.generation.model)
+              && (canvas.generation.aspectRatioMode === 'auto' || plan.aspectRatio === canvas.generation.aspectRatio)
+              && (canvas.generation.sizeMode === 'auto' || plan.size === canvas.generation.size);
           }
           if (target) {
             if (isAgentStoryboardPlan(plan) || isAgentMotionCapturePlan(plan) || isVideoPlan(plan)) throw new Error('续改规格与原图片节点不一致。');
@@ -417,7 +460,7 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
               throw new Error('续改规格与原图片节点不一致。');
             }
           } else if (!isAgentStoryboardPlan(plan) && !isAgentMotionCapturePlan(plan)
-            && ((isVideoPlan(plan) ? 'video' : 'image') !== generation.kind || !specificationsMatch)) {
+            && ((isVideoPlan(plan) ? 'video' : 'image') !== canvas.generation?.kind || !specificationsMatch)) {
             throw new Error('流程规格与本轮选择不一致，请重新发送。');
           }
         }
@@ -478,9 +521,29 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
           ? { ...message, imageSetProposal: { ...message.imageSetProposal, status: 'replaced' } } : message));
         return;
       }
+      if (marketingVideoProposal) {
+        const { proposal, replacesPending } = marketingVideoProposal;
+        updateAssistant(assistantText || proposal.summary, undefined, undefined, skillCallout, proposal);
+        if (pendingMarketingVideoProposalMessageId && replacesPending) {
+          setMessages((items) => items.map((message) => message.id === pendingMarketingVideoProposalMessageId
+            && message.marketingVideoProposal?.status === 'awaiting_confirmation'
+            ? { ...message, marketingVideoProposal: { ...message.marketingVideoProposal, status: 'replaced' } } : message));
+        }
+        return;
+      }
       if (confirmedProposal && pendingProposalMessageId) {
         await executeImageSetProposal(confirmedProposal, pendingProposalMessageId, assistantId, assistantText, controller.signal, skillCallout);
         return;
+      }
+      if (confirmedMarketingVideoProposal && pendingMarketingVideoProposalMessageId) {
+        const confirmed = confirmedMarketingVideoProposal;
+        setMessages((items) => items.map((message) => {
+          const proposal = message.marketingVideoProposal;
+          return message.id === pendingMarketingVideoProposalMessageId && proposal?.id === confirmed.id
+            ? { ...message, marketingVideoProposal: { ...proposal, status: 'confirmed' } } : message;
+        }));
+        plan = confirmed.videoPlan;
+        assistantText ||= confirmed.summary;
       }
       if (plan) {
         const preparedPlan = plan as AgentPlan;

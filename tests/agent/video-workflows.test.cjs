@@ -3,6 +3,7 @@ const { readFileSync } = require('node:fs')
 const path = require('node:path')
 const test = require('node:test')
 const ts = require('typescript')
+process.env.NEXT_PUBLIC_VIDEO_GENERATION_ENABLED = 'true'
 const root = path.resolve(__dirname, '../..')
 const cache = new Map()
 function load(file) {
@@ -41,6 +42,7 @@ const { runAgentVideoWorkflow, runAgentWorkflow } = feature(
 const { runMotionNode, cancelMotionNode } = feature('motion-capture/workflow')
 const { runVideoNodeGeneration, resumeVideoNode, videoWorkflowSignature } =
   feature('video-generation/workflow')
+const { syncWorkflowReferenceAssets } = load(path.join(root, 'src/lib/workflow-reference-assets.ts'))
 const { getLinkedPromptText, syncLinkedPrompt } = load(path.join(root, 'src/lib/workflow-prompts.ts'))
 const model = 'minimax-h3'
 const media = (kind, name) => ({
@@ -362,6 +364,46 @@ test('workflow signatures check sources, settings and topology, tolerate movemen
   }
 })
 
+test('linked reference asset synchronization does not invalidate a newly built video workflow', async () => {
+  const built = build({
+    prompt: '@image1 制作耳机广告',
+    referenceNames: ['image1'],
+    useDepth: false,
+    sourceVideoName: null
+  })
+  const syncedNodes = syncWorkflowReferenceAssets(built.nodes, built.edges)
+
+  assert.notEqual(syncedNodes, built.nodes)
+  assert.equal(
+    videoWorkflowSignature(built.task.videoNodeId, syncedNodes, built.edges),
+    built.task.signature
+  )
+
+  const withManualReference = structuredClone(syncedNodes)
+  withManualReference.at(-1).data.referenceAssets = [{
+    id: 'manual-image',
+    referenceName: 'manual-image',
+    media: media('image', 'manual-image')
+  }]
+  assert.notEqual(
+    videoWorkflowSignature(built.task.videoNodeId, withManualReference, built.edges),
+    built.task.signature
+  )
+
+  const flow = fakeFlow({ nodes: syncedNodes, edges: built.edges })
+  let generationSubmitted = false
+  await runAgentVideoWorkflow(built.task, flow, {
+    signal: new AbortController().signal,
+    flush: async () => true,
+    video: async (_id, _flow, options) => {
+      await options.beforeSubmit()
+      generationSubmitted = true
+      return { outputs: [{ nodeId: built.task.videoNodeId, title: '广告视频', media: media('video', 'output') }] }
+    }
+  })
+  assert.equal(generationSubmitted, true)
+});
+
 test('automatic Agent execution runs depth before video; depth failures, stale settings and save failures stop submission', async () => {
   const built = build()
   const flow = fakeFlow(built)
@@ -655,6 +697,45 @@ test('video submission failure is not retried and changed settings never reach t
   )
   assert.equal(paid, 1)
   assert.equal(nextFlow.getNodes().at(-1).data.videoGenerationStatus, 'failed')
+})
+
+test('maintenance blocks manual and Agent video submissions and writes the node error before any video or depth request', async (t) => {
+  const previous = process.env.NEXT_PUBLIC_VIDEO_GENERATION_ENABLED
+  t.after(() => {
+    process.env.NEXT_PUBLIC_VIDEO_GENERATION_ENABLED = previous ?? 'true'
+  })
+  process.env.NEXT_PUBLIC_VIDEO_GENERATION_ENABLED = 'false'
+  let requests = 0
+  t.mock.method(global, 'fetch', async () => {
+    requests += 1
+    throw new Error('Video requests must remain blocked during maintenance.')
+  })
+
+  const manual = build({
+    prompt: '日落',
+    referenceNames: [],
+    useDepth: false,
+    sourceVideoName: null
+  })
+  const manualFlow = fakeFlow(manual)
+  await assert.rejects(runVideoNodeGeneration(manual.task.videoNodeId, manualFlow), /中转维护暂时停用视频生成（该环境没用官方贵）/)
+  const manualNode = manualFlow.getNodes().find((node) => node.id === manual.task.videoNodeId)
+  assert.equal(manualNode.data.videoGenerationStatus, 'failed')
+  assert.equal(manualNode.data.videoError, '中转维护暂时停用视频生成（该环境没用官方贵）')
+
+  const agent = build()
+  const agentFlow = fakeFlow(agent)
+  let depthRuns = 0
+  await assert.rejects(runAgentVideoWorkflow(agent.task, agentFlow, {
+    signal: new AbortController().signal,
+    flush: async () => true,
+    motion: async () => { depthRuns += 1; throw new Error('Depth processing must not start.') },
+  }), /中转维护暂时停用视频生成（该环境没用官方贵）/)
+  const agentNode = agentFlow.getNodes().find((node) => node.id === agent.task.videoNodeId)
+  assert.equal(agentNode.data.videoGenerationStatus, 'failed')
+  assert.equal(agentNode.data.videoError, '中转维护暂时停用视频生成（该环境没用官方贵）')
+  assert.equal(depthRuns, 0)
+  assert.equal(requests, 0)
 })
 
 test('reload resumes an existing video task with GET only and never creates another task', async (t) => {

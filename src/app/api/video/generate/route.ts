@@ -9,6 +9,7 @@ import { insufficientPoints, requirePointsUser } from '@/lib/points';
 import { databaseErrorResponse } from '@/lib/database';
 import { holdVideoPoints, linkVideoTask, reportVideoTask, settleVideoPoints } from '@/features/video-generation/points';
 import { isTosPublicObjectUrl, isTosStorageConfigured, TosStorageError, uploadToTos, type TosMediaKind } from '@/lib/tos-storage';
+import { isVideoGenerationEnabled, videoGenerationMaintenanceError } from '@/features/video-generation/availability';
 
 export const runtime = 'nodejs';
 export const maxDuration = 120;
@@ -163,6 +164,9 @@ async function parseInput(formData: FormData): Promise<CreateVideoInput | null> 
 }
 
 export async function POST(request: Request) {
+  if (!isVideoGenerationEnabled()) {
+    return Response.json({ error: videoGenerationMaintenanceError }, { status: 503 });
+  }
   const user = await requirePointsUser();
   if (user instanceof Response) return user;
   if (!isTosStorageConfigured()) {

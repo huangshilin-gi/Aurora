@@ -192,7 +192,7 @@ async function requestJson(
     const providerMessage = getErrorMessage(errorPayload)
     if (providerMessage) {
       throw new Error(
-        `中转接口返回错误（HTTP ${response.status}）：${redactApiKey(providerMessage, apiKey)}`
+        `中转视频生成维护中（HTTP ${response.status}）：${redactApiKey(providerMessage, apiKey)}`
       )
     }
     throw new Error(

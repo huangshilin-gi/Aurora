@@ -11,7 +11,7 @@ import { getPublicImageProviderConfig } from '@/features/image-generation/config
 import { extractMentionedReferenceNames } from '@/features/image-generation/references';
 import { parseAgentGenerationSelection } from '@/features/agent/generation-settings';
 import { requirePointsUser } from '@/lib/points';
-import { getAgentToolDeclaration, loadAgentSkills, selectAgentToolReferenceImages, type AgentSkill, type AgentSkillTool, type AgentSkillToolDeclaration } from '@/features/agent/skill-registry';
+import { getAgentToolDeclaration, loadAgentSkills, selectAgentToolReferenceAssets, type AgentSkill, type AgentSkillTool, type AgentSkillToolDeclaration } from '@/features/agent/skill-registry';
 import { analyzeWithDoubaoVision, DoubaoVisionError, reviewImageSearchWithDoubaoVision } from '@/lib/doubao-vision';
 import { searchImageWithDoubao, searchWebWithDoubao } from '@/lib/doubao-search';
 
@@ -88,6 +88,13 @@ export async function POST(request: Request) {
     if (!generation) return Response.json({ error: '所选模型或规格不可用，请重新选择生成参数。' }, { status: 400 });
     context.generation = generation;
   }
+  let marketingVideoSettings: ReturnType<typeof parseAgentGenerationSelection> = null;
+  if (isRecord(body) && body.marketingVideoSettings !== undefined) {
+    marketingVideoSettings = parseAgentGenerationSelection(body.marketingVideoSettings, models, videoModel, imageProvider.model);
+    if (!marketingVideoSettings || marketingVideoSettings.kind !== 'video') {
+      return Response.json({ error: '营销视频参数无效，请重新选择生成设置。' }, { status: 400 });
+    }
+  }
   let requiredNames = extractMentionedReferenceNames(messages.at(-1)!.content);
   const explicitNames = requiredNames;
   if (requiredNames.some((name) => !([...context.images, ...(context.videos ?? []), ...(context.audios ?? [])]).some((image) => image.referenceName.toLocaleLowerCase() === name.toLocaleLowerCase()))) {
@@ -100,6 +107,7 @@ export async function POST(request: Request) {
   let continuation: 'revision' | 'proposal' | undefined;
   let planningMessages = messages;
   let referenceAssets: NonNullable<AgentPlanningContext['visualAssets']> = [];
+  let searchAssets: NonNullable<AgentPlanningContext['visualAssets']> = [];
   let searchTool: AgentSkillToolDeclaration | undefined;
   let visionTool: AgentSkillToolDeclaration | undefined;
   let searchInstructions: string | undefined;
@@ -113,9 +121,13 @@ export async function POST(request: Request) {
     const currentText = messages.at(-1)!.content;
     const pending = context.pendingProposal;
     const pendingSkill = pending && skills.find(({ id, executor }) => id === pending.skillId && executor === 'image-set-workflow');
+    const pendingMarketingVideo = context.pendingMarketingVideoProposal;
+    const pendingMarketingVideoSkill = pendingMarketingVideo
+      && skills.find(({ id, executor }) => id === pendingMarketingVideo.skillId && executor === 'marketing-video-workflow');
     const targets = context.imageRevisionTargets ?? [];
     const uploads = messages.at(-1)?.attachments ?? [];
-    const uploadedNames = context.visualAssets?.filter(({ url, storageUrl }) => uploads.some((asset) => asset.kind === 'image' && asset.url === (storageUrl ?? url)))
+    const uploadedNames = context.visualAssets?.filter(({ url, storageUrl }) => uploads.some((asset) =>
+      (asset.kind === 'image' || asset.kind === 'video') && asset.url === (storageUrl ?? url)))
       .map(({ referenceName }) => referenceName) ?? [];
     const selectedNames = uploadedNames.length ? uploadedNames
       : context.visualAssets?.filter((asset) => asset.selected).map((asset) => asset.referenceName) ?? [];
@@ -150,7 +162,7 @@ export async function POST(request: Request) {
       : [];
     const reusableProfile = activeProfile ?? (matchingProfiles.length === 1 ? matchingProfiles[0] : undefined);
     const reusableSkill = reusableProfile && skills.find(({ id, reusableProductFields }) => id === reusableProfile.skillId && reusableProductFields?.length);
-    const options = [...(pendingSkill ? ['proposal'] : []), ...(reusableSkill ? ['product'] : []), ...targets.map(({ id }) => `image:${id}`)];
+    const options = [...(pendingSkill || pendingMarketingVideoSkill ? ['proposal'] : []), ...(reusableSkill ? ['product'] : []), ...targets.map(({ id }) => `image:${id}`)];
     if (pendingSkill && pending && !uploads.length && /^(?:确认(?:[，,\s]+按(?:这个|此)?方案开始生成)?|同意|可以|就这样|开始生成|按(?:这个|此)?方案(?:开始生成|执行))[。！!\s]*$/u.test(currentText)) {
       return eventResponse([
         { type: 'skill', id: pendingSkill.id, name: pendingSkill.name, continuation: 'proposal' },
@@ -158,11 +170,22 @@ export async function POST(request: Request) {
         { type: 'done' },
       ]);
     }
+    if (pendingMarketingVideoSkill && pendingMarketingVideo && !uploads.length
+      && /^(?:确认(?:[，,\s]+按(?:这个|此)?方案开始生成)?|同意|可以|就这样|开始生成|按(?:这个|此)?方案(?:开始生成|执行))[。！!\s]*$/u.test(currentText)) {
+      return eventResponse([
+        { type: 'skill', id: pendingMarketingVideoSkill.id, name: pendingMarketingVideoSkill.name, continuation: 'proposal' },
+        { type: 'marketing_video_confirmation', proposalId: pendingMarketingVideo.id },
+        { type: 'done' },
+      ]);
+    }
     const routed = await routeAgentSkill(currentText, {
       generationKind: context.generation?.kind,
       imageNames: context.images.map((image) => image.referenceName),
-      selectedImageNames: selectedNames,
+      videoNames: (context.videos ?? []).map((video) => video.referenceName),
+      selectedImageNames: selectedNames.filter((name) => imageNames.has(name.toLocaleLowerCase())),
+      selectedVideoNames: selectedNames.filter((name) => (context.videos ?? []).some((video) => video.referenceName.toLocaleLowerCase() === name.toLocaleLowerCase())),
       currentImageReferences: currentReferences.filter((name) => imageNames.has(name.toLowerCase())),
+      currentVideoReferences: currentReferences.filter((name) => (context.videos ?? []).some((video) => video.referenceName.toLocaleLowerCase() === name.toLocaleLowerCase())),
       textNodes: context.textNodes?.map(({ title, content }) => ({ title, content: content.slice(0, 2000) })),
       matchingProductProfiles: matchingProfiles.map(({ skillId, referenceNames, productInfo, globalStyle, productSources, productEvidence, productResearchStatus }) => ({
         skillId, referenceNames, productInfo, globalStyle, productResearchStatus,
@@ -181,6 +204,12 @@ export async function POST(request: Request) {
       recentConversation: messages.slice(-5, -1).map(({ role, content }) => ({ role, content: content.slice(0, 600) })),
       ...(options.length ? {
         pendingProposal: pendingSkill && pending ? { title: pending.title, items: pending.items.map(({ slot, plan }) => ({ slot, title: plan.title })) } : undefined,
+        pendingMarketingVideoProposal: pendingMarketingVideoSkill && pendingMarketingVideo ? {
+          title: pendingMarketingVideo.title,
+          objective: pendingMarketingVideo.objective,
+          format: pendingMarketingVideo.format,
+          shots: pendingMarketingVideo.shots.map(({ durationSeconds, visual }) => ({ durationSeconds, visual })),
+        } : undefined,
         imageRevisionTargets: targets.map(({ id, label, referenceName, skillId, latest }) => ({ continuation: `image:${id}`, label, referenceName, skillId, latest })),
       } : {}),
     }, candidates, request.signal, options, chatModel);
@@ -226,8 +255,16 @@ export async function POST(request: Request) {
           productEvidence: pending.productEvidence,
         };
       }
+    } else if (pendingMarketingVideoSkill && pendingMarketingVideo && routed?.continuation === 'proposal' && !uploadedNames.length) {
+      continuation = 'proposal';
+      skill = pendingMarketingVideoSkill;
+      context.previousPlan = undefined;
+      context.imageRevisionTargets = undefined;
+      context.pendingProposal = undefined;
+      if (!requiredNames.length) requiredNames = pendingMarketingVideo.videoPlan.referenceNames;
     } else {
       context.pendingProposal = undefined;
+      context.pendingMarketingVideoProposal = undefined;
       context.imageRevisionTargets = undefined;
       const reuseProduct = routed?.continuation === 'product' && reusableSkill && reusableProfile;
       skill = reuseProduct ? skills.find(({ id }) => id === reuseProduct.skillId) : routed?.skill;
@@ -242,8 +279,16 @@ export async function POST(request: Request) {
         planningMessages = messages.slice(-1);
       }
     }
+    if (skill?.executor === 'marketing-video-workflow') {
+      const profile = getVideoModelProfile(videoModel);
+      context.generation = marketingVideoSettings ?? (context.generation?.kind === 'video' ? context.generation : {
+        kind: 'video', model: videoModel, aspectRatio: profile.defaultAspectRatio, resolution: profile.defaultResolution,
+      });
+      context.generationEnabled = Boolean(videoModel);
+    }
     if (skill?.executor !== 'image-set-workflow') supportingSkills = [];
     if (skill && process.env.NODE_ENV === 'development') console.info('[agent] 技能工具', skill.id, selectedTools);
+    if (selectedTools.includes('motion-capture')) context.forceVideoDepth = true;
     if (skill?.executor === 'image-set-workflow' && requestsCompleteImageSet(currentText)) {
       context.requiresImageSetConfirmation = true;
     }
@@ -254,15 +299,16 @@ export async function POST(request: Request) {
     const archiveSkill = skill?.executor === 'image-set-workflow' ? (skill.reusableProductFields?.length ? skill : undefined) : researchSkill;
     const toolReferenceNames = continuation === 'revision' ? explicitNames : requiredNames.length ? requiredNames : currentReferences;
     const toolAssets = continuation === 'revision' && !toolReferenceNames.length
-      ? [] : selectAgentToolReferenceImages(selectedTools, context, toolReferenceNames);
+      ? [] : selectAgentToolReferenceAssets(selectedTools, context, toolReferenceNames);
+    searchAssets = toolAssets.filter(({ kind }) => kind === 'image');
     const toolSkill = skill ?? researchSkill;
     if (selectedTools.includes('web-search')) {
-      if (routed?.searchQuery && (!skill?.requires.includes('product-image') || !toolAssets.length)) textSearchQuery = routed.searchQuery;
-      else if (toolAssets.length) searchTool = getAgentToolDeclaration(toolSkill, 'web-search');
+      if (routed?.searchQuery && (!skill?.requires.includes('product-image') || !searchAssets.length)) textSearchQuery = routed.searchQuery;
+      else if (searchAssets.length) searchTool = getAgentToolDeclaration(toolSkill, 'web-search');
     }
     visionTool = toolAssets.length && (selectedTools.includes('visual-analysis') || (searchTool && toolSkill?.webSearchFallback === 'visual-analysis'))
       ? getAgentToolDeclaration(toolSkill, 'visual-analysis') : undefined;
-    referenceAssets = searchTool || visionTool ? toolAssets : [];
+    referenceAssets = selectedTools.includes('visual-analysis') ? toolAssets : searchTool || visionTool ? searchAssets : [];
     if (referenceAssets.length && !requiredNames.length && continuation !== 'revision') requiredNames = currentReferences;
     searchInstructions = toolSkill?.webSearchInstructions;
     if (archiveSkill && continuation !== 'revision') {
@@ -344,8 +390,8 @@ export async function POST(request: Request) {
           };
           try {
             const signal = abortController.signal;
-            const assets = referenceAssets.map((asset) => ({ kind: 'image' as const, name: asset.referenceName, mimeType: asset.mimeType, url: asset.url, storageUrl: asset.storageUrl }));
-            const prompt = agentReferenceAnalysisPrompt(visionTool?.description);
+            const assets = referenceAssets.map((asset) => ({ kind: asset.kind, name: asset.referenceName, mimeType: asset.mimeType, url: asset.url, storageUrl: asset.storageUrl }));
+            const prompt = agentReferenceAnalysisPrompt(visionTool?.description, referenceAssets.some(({ kind }) => kind === 'video'));
             const analyses: string[] = [];
             const reviewedReferences = new Set<string>();
             let needsVision = Boolean(visionTool && (!searchTool || selectedTools.includes('visual-analysis')));
@@ -353,7 +399,7 @@ export async function POST(request: Request) {
             if (searchTool) {
               const searchRules = [searchTool.invocationTiming, searchTool.description, searchInstructions, visionTool?.invocationTiming].filter(Boolean).join('\n');
               const confirmedResults: NonNullable<AgentPlanningContext['productSearchResults']> = [];
-              for (const target of referenceAssets) {
+              for (const target of searchAssets) {
                 try {
                   if (!searchApiKey) throw new Error('未配置 DOUBAO_SEARCH_API_KEY');
                   const results = await searchImageWithDoubao(target.storageUrl ?? target.url, searchApiKey, signal);
@@ -475,6 +521,8 @@ export async function POST(request: Request) {
         }
         if (result.kind === 'image_set_confirmation') {
           emit({ type: 'image_set_confirmation', proposalId: result.proposalId });
+        } else if (result.kind === 'marketing_video_confirmation') {
+          emit({ type: 'marketing_video_confirmation', proposalId: result.proposalId });
         } else if (result.kind === 'product_research_reply') {
           emit({ type: 'token', token: result.message });
           emit({ type: 'product_profile', profile: result.profile });
@@ -486,11 +534,14 @@ export async function POST(request: Request) {
           const responseText = removeSkillLabel(
             result.kind === 'image_workflow' || result.kind === 'video_workflow'
               || result.kind === 'storyboard_workflow' || result.kind === 'motion_capture_workflow'
-              || result.kind === 'image_set_proposal' || result.kind === 'image_set_workflow'
+              || result.kind === 'image_set_proposal' || result.kind === 'image_set_workflow' || result.kind === 'marketing_video_proposal'
               ? result.plan.summary : typeof result.message === 'string' ? result.message : '',
             skill,
           );
           emit({ type: 'token', token: responseText });
+          if (result.kind === 'marketing_video_proposal') {
+            emit({ type: 'marketing_video_proposal', marketingVideoProposal: { ...result.plan, summary: responseText }, replacesPending: continuation === 'proposal' });
+          }
           if (result.kind === 'image_set_proposal' || result.kind === 'image_set_workflow') {
             if (searches && process.env.NODE_ENV === 'development') {
               console.info('[agent] 套图方案采用商品资料', result.plan.productSources?.length ?? 0, '条');

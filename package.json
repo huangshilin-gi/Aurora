@@ -31,6 +31,8 @@
     "@langchain/langgraph": "^1.7.2",
     "@langchain/openai": "^1.8.2",
     "@xyflow/react": "^12.8.6",
+    "gifenc": "^1.0.3",
+    "js-yaml": "^4.1.0",
     "langchain": "^1.6.3",
     "lucide-react": "^0.468.0",
     "mediabunny": "1.65.2",
@@ -40,8 +42,8 @@
     "pg": "^8.23.1",
     "react": "19.2.6",
     "react-dom": "19.2.6",
-    "zustand": "^5.0.8",
-    "js-yaml": "^4.1.0"
+    "video-timeline-scrubber": "^0.1.1",
+    "zustand": "^5.0.8"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",

@@ -2,7 +2,7 @@
 
 import { NodeResizeControl, NodeToolbar, Position, ResizeControlVariant, useReactFlow, type NodeProps } from '@xyflow/react';
 import { ArrowUp, FileImage, FileText, ImageIcon, LoaderCircle, Maximize2, Minimize2, Music2, Orbit, Plus, Sparkles, Video, X } from 'lucide-react';
-import { useContext, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import { ConfigSelect } from '@/components/canvas/nodes/shared/ConfigSelect';
 import { NodeVideoPreview } from '@/components/canvas/nodes/shared/NodeVideoPreview';
 import { GeneratedImageActions } from '@/components/canvas/nodes/image/GeneratedImageActions';
@@ -16,6 +16,7 @@ import { PanoramaGenerationToolbar } from '@/components/canvas/nodes/panorama/Pa
 import { PanoramaViewer } from '@/components/canvas/nodes/panorama/PanoramaViewer';
 import { StoryboardToolbar } from '@/components/canvas/nodes/storyboard/StoryboardToolbar';
 import { VideoGenerationToolbar } from '@/components/canvas/nodes/video/VideoGenerationToolbar';
+import { VideoToGifPanel } from '@/components/canvas/nodes/video/VideoToGifPanel';
 import { WorkflowNodeSurface } from '@/components/canvas/WorkflowNodeSurface';
 import { WorkflowNodeName } from '@/components/canvas/WorkflowNodeName';
 import { WorkflowNodeIcon } from '@/components/canvas/WorkflowNodeIcon';
@@ -23,6 +24,7 @@ import { Iconfont } from '@/components/Iconfont';
 import { WorkflowNodeActions, type ImageNodeTool } from '@/components/canvas/nodes/shared/WorkflowNodeActions';
 import { ImageCropEditor } from '@/components/canvas/nodes/image/ImageCropEditor';
 import { ImageAnnotationEditor } from '@/components/canvas/nodes/image/ImageAnnotationEditor';
+import { ImageEraseEditor } from '@/components/canvas/nodes/image/ImageEraseEditor';
 import { captureDialogTrigger } from '@/components/ElasticDialog';
 import { GenerationPanelDialog } from '@/components/canvas/nodes/shared/GenerationPanelDialog';
 import styles from '@/components/canvas/nodes/shared/GenerationControls.module.css';
@@ -229,6 +231,15 @@ function TextNodeToolbar({ id, data }: { id: string; data: WorkflowNode['data'] 
 
 export function WorkflowNodeCard({ id, data, selected, width, height }: NodeProps<WorkflowNode>) {
   const flow = useReactFlow<WorkflowNode>();
+  const articleRef = useRef<HTMLElement>(null);
+  const [gifSourceUrl, setGifSourceUrl] = useState<string | null>(null);
+  const gifMedia = data.configOpen && data.media?.kind === 'video' && data.media.url === gifSourceUrl
+    ? data.media
+    : null;
+  const closeVideoToGif = useCallback(() => setGifSourceUrl(null), []);
+  useEffect(() => {
+    if (!gifMedia) closeVideoToGif();
+  }, [closeVideoToGif, gifMedia]);
   const [imageTool, setImageTool] = useState<{ tool: ImageNodeTool; url: string } | null>(null);
   const toolSource = getEditableImageSource(data);
   const activeImageTool = data.configOpen && imageTool && toolSource && imageTool.url === getWorkflowMediaUrl(toolSource) ? imageTool.tool : null;
@@ -303,7 +314,7 @@ export function WorkflowNodeCard({ id, data, selected, width, height }: NodeProp
           : data.kind === 'draw'
             ? <DrawingToolbar id={id} data={data} />
           : data.kind === 'video'
-            ? <VideoGenerationToolbar id={id} data={data} />
+            ? <VideoGenerationToolbar id={id} data={data} hidden={Boolean(gifMedia)} />
           : data.kind === 'storyboard'
             ? <StoryboardToolbar id={id} data={data} />
           : data.kind === 'prompt'
@@ -315,10 +326,12 @@ export function WorkflowNodeCard({ id, data, selected, width, height }: NodeProp
         || (data.kind === 'image' && Boolean(data.media?.url || data.generatedImages?.some((image) => image.url)))
         || (data.kind === 'video' && data.media?.kind === 'video' && Boolean(data.media.url))
       ) ? (
-        <WorkflowNodeActions id={id} data={data} onReplace={() => openMaterialPicker(id)}
+        <WorkflowNodeActions id={id} data={data} onReplace={() => openMaterialPicker(id)} onOpenVideoToGif={setGifSourceUrl}
           onSelectImageTool={(tool) => { if (toolSource) setImageTool({ tool, url: getWorkflowMediaUrl(toolSource) }); }} />
       ) : null}
+      {gifMedia ? <VideoToGifPanel key={gifMedia.url} media={gifMedia} nodeRef={articleRef} onDismiss={closeVideoToGif} /> : null}
       <article
+        ref={articleRef}
         className={`workflow-node group ${data.kind === 'prompt' ? 'flex h-full w-full min-h-0 min-w-0 flex-col' : storyboardFrames.length ? 'w-max' : isWideNode ? 'w-[360px]' : 'w-[320px]'} overflow-visible`}
         style={data.kind === 'prompt' ? { width: width && width > 0 ? width : 360, height: height && height > 0 ? height : 220 } : undefined}
         role={isMaterial ? 'group' : undefined}
@@ -339,7 +352,9 @@ export function WorkflowNodeCard({ id, data, selected, width, height }: NodeProp
         <WorkflowNodeSurface id={id} selected={selected} padded={!isWideNode}
           className={data.kind === 'prompt' ? 'flex min-h-0 flex-1 flex-col' : undefined}
           visualClassName={data.kind === 'prompt' ? 'flex min-h-0 flex-1 flex-col' : undefined}>
-          {activeImageTool === 'annotation' && toolSource ? (
+          {activeImageTool === 'erase' && toolSource ? (
+            <ImageEraseEditor id={id} media={toolSource} onClose={() => setImageTool(null)} />
+          ) : activeImageTool === 'annotation' && toolSource ? (
             <ImageAnnotationEditor id={id} media={toolSource} onClose={() => setImageTool(null)} />
           ) : activeImageTool === 'crop' && toolSource ? (
             <ImageCropEditor id={id} media={toolSource} onClose={() => setImageTool(null)} />

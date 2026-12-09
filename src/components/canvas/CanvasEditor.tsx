@@ -571,14 +571,14 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModels 
     setFuture([]);
   }, [flow, captureGenerationHistory]);
 
-  const selectCreatedActionNode = useCallback((nodeIds: string[]) => {
+  const selectCreatedActionNode = useCallback((nodeIds: string[], openConfig = true) => {
     const nodeId = nodeIds.at(-1);
     if (!nodeId) return;
     setSelectedGroupId(null);
     setSelectedNodeId(nodeId);
     setNodes((current) => current.map((node) => {
       const selected = node.id === nodeId;
-      return { ...node, selected, data: { ...node.data, configOpen: selected } };
+      return { ...node, selected, data: { ...node.data, configOpen: selected && openConfig } };
     }));
   }, [setNodes]);
   const workflowNodeActionContext = useMemo(() => ({ beforeCreate: saveHistory, onCreated: selectCreatedActionNode }),
@@ -1341,6 +1341,8 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModels 
   }, [flow]);
   const agent = useAgentController({ sessionId: activeAgentSessionId, flow, messages, setMessages, prompt, setPrompt, images: agentImages,
     generation: agentGeneration.selection, generationReady: agentGeneration.ready, chatModel: chatModel?.id,
+    marketingVideoSettings: { kind: 'video', ...agentGeneration.settings.video },
+    onMarketingVideoSelected: () => agentGeneration.setSettings((current) => ({ ...current, kind: 'video' })),
     attachments: agentMaterials.attachments, isUploading: agentMaterials.isUploading, clearAttachments: agentMaterials.clear,
     saveHistory, onBeforeBuild: () => { setSelectedNodeId(null); setContextMenu(null); }, flush: autosave.flush, focusNodes: focusAgentNodes });
   const sendAgentMessage = useCallback(() => {
