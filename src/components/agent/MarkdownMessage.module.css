@@ -1,0 +1,178 @@
+.markdownBody {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.75;
+}
+
+.markdownBody :where(p, ul, ol, blockquote, pre, table, h1, h2, h3, h4) {
+  margin-block: 0.55em;
+}
+
+.markdownBody > :first-child {
+  margin-top: 0;
+}
+
+.markdownBody > :last-child {
+  margin-bottom: 0;
+}
+
+.markdownBody :where(h1, h2, h3, h4) {
+  color: var(--color-ink);
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.markdownBody h1 {
+  margin-top: 1em;
+  font-size: 1.3em;
+}
+
+.markdownBody h2 {
+  margin-top: 1em;
+  font-size: 1.17em;
+}
+
+.markdownBody h3 {
+  margin-top: 0.9em;
+  font-size: 1.05em;
+}
+
+.markdownBody :where(ul, ol) {
+  padding-left: 1.45em;
+}
+
+.markdownBody li {
+  padding-left: 0.12em;
+}
+
+.markdownBody li + li {
+  margin-top: 0.2em;
+}
+
+.markdownBody strong {
+  color: var(--color-ink);
+  font-weight: 650;
+}
+
+.markdownBody :not(pre) > code {
+  padding: 0.12em 0.36em;
+  border: 1px solid rgb(255 255 255 / 8%);
+  border-radius: 5px;
+  background: rgb(255 255 255 / 7%);
+  color: #e7d8ff;
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+
+.markdownBody blockquote {
+  padding-left: 0.85em;
+  border-left: 2px solid var(--color-line-strong);
+  color: var(--color-secondary);
+}
+
+.markdownBody a {
+  color: #c6b4ff;
+  text-decoration: underline;
+  text-decoration-color: rgb(198 180 255 / 48%);
+  text-underline-offset: 3px;
+}
+
+.markdownBody a:hover {
+  color: #dfd4ff;
+  text-decoration-color: currentColor;
+}
+
+.markdownBody hr {
+  margin-block: 1em;
+  border: 0;
+  border-top: 1px solid var(--color-line);
+}
+
+.tableScroll {
+  max-width: 100%;
+  margin-block: 0.8em;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #414141 transparent;
+}
+
+.tableScroll table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+
+.tableScroll th,
+.tableScroll td {
+  min-width: 92px;
+  padding: 0.45em 0.62em;
+  border: 1px solid var(--color-line-strong);
+  text-align: left;
+  vertical-align: top;
+}
+
+.tableScroll th {
+  background: rgb(255 255 255 / 5%);
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+.codeWrap {
+  position: relative;
+  min-width: 0;
+}
+
+.pre {
+  max-width: 100%;
+  overflow: auto;
+  padding: 2.5rem 0.8rem 0.8rem;
+  border: 1px solid var(--color-line);
+  border-radius: 9px;
+  background: #15171a;
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  line-height: 1.6;
+  tab-size: 2;
+}
+
+.pre code {
+  padding: 0;
+  background: transparent;
+  font: inherit;
+}
+
+.copyButton {
+  position: absolute;
+  z-index: 1;
+  top: 7px;
+  right: 7px;
+  min-height: 27px;
+  padding: 0 8px;
+  border: 1px solid rgb(255 255 255 / 11%);
+  border-radius: 6px;
+  background: #26292e;
+  color: #c5c8ce;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+.copyButton:hover {
+  background: #343840;
+  color: #fff;
+}
+
+.copyButton:focus-visible {
+  outline: 2px solid var(--color-ink);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .copyButton {
+    transition: none;
+  }
+}

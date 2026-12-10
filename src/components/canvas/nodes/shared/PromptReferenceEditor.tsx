@@ -1,12 +1,13 @@
 'use client';
 
-import { useCallback, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CompositionEvent, type DragEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CompositionEvent, type DragEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
-import { AudioLines, ChevronRight, File as FileIcon, Image as ImageIcon, Type, Video } from 'lucide-react';
+import { AudioLines, ChevronDown, ChevronRight, File as FileIcon, Image as ImageIcon, LoaderCircle, Type, Video } from 'lucide-react';
 import type { IconfontName } from '@/components/Iconfont';
 import type { StoryboardReferenceGridPreview } from '@/features/image-generation/references';
 import { getImagePreviewUrl } from '@/lib/media-url';
 import type { WorkflowMediaAsset } from '@/lib/workflow-types';
+import { promptHtmlToText } from '@/features/prompts/content';
 
 export type PromptReferenceCandidate = {
   nodeId: string;
@@ -19,6 +20,8 @@ export type PromptReferenceCandidate = {
   storageUrl?: string;
   posterUrl?: string;
   durationSeconds?: number;
+  uploadStatus?: WorkflowMediaAsset['uploadStatus'];
+  uploadError?: string;
   canReference: boolean;
   menuGroup?: 'direct' | 'category' | 'hidden';
   storyboardGridPreview?: StoryboardReferenceGridPreview;
@@ -47,6 +50,7 @@ type PromptReferenceEditorProps = {
   expanded?: boolean;
   largeText?: boolean;
   movableReferences?: boolean;
+  enableSavedPrompts?: boolean;
   onSubmit?: () => void;
   footer?: ReactNode;
   fixedPrefix?: string;
@@ -57,10 +61,13 @@ export type PromptReferenceEditorHandle = {
   openReferences: () => void;
   insertReferences: (candidates: PromptReferenceCandidate[], atCursor: boolean, moveReferences?: ReadonlySet<string>) => boolean;
   insertTextReference: (reference: PromptTextNodeReference) => boolean;
+  insertPromptContent: (content: string) => boolean;
   removeReferences: (referenceNames: string[]) => boolean;
 };
 
 type MentionRange = { node: Text; start: number; end: number; query: string };
+type SlashRange = { node: Text; start: number; end: number; query: string };
+type PromptSuggestion = { id: string; name: string; description: string };
 type ReferenceCategoryId = 'image' | 'video' | 'audio' | 'text';
 
 const referenceCategories: Array<{ id: ReferenceCategoryId; label: string; icon: typeof ImageIcon }> = [
@@ -155,6 +162,61 @@ function updateReferenceChipLabel(chip: HTMLElement, name: HTMLElement, candidat
   if (chip.title !== title) chip.title = title;
 }
 
+function updateReferenceChipUploadState(chip: HTMLElement, candidate: PromptReferenceCandidate) {
+  const thumbnail = chip.querySelector<HTMLElement>('[data-prompt-reference-thumbnail]');
+  const image = thumbnail?.querySelector<HTMLImageElement>('img');
+  if (candidate.mediaKind === 'image' && image) {
+    const preview = getImagePreviewUrl(candidate);
+    if (image.src !== preview) image.src = preview;
+  }
+  if (candidate.mediaKind === 'video' && thumbnail) {
+    let preview = thumbnail.querySelector<HTMLVideoElement>('video');
+    if (candidate.uploadStatus && candidate.url.startsWith('blob:')) {
+      if (!preview) {
+        preview = document.createElement('video');
+        preview.muted = true;
+        preview.autoplay = true;
+        preview.loop = true;
+        preview.playsInline = true;
+        preview.preload = 'metadata';
+        preview.className = 'size-full object-cover';
+        thumbnail.replaceChildren(preview);
+      }
+      if (preview.src !== candidate.url) preview.src = candidate.url;
+    } else if (preview) {
+      preview.remove();
+      thumbnail.textContent = candidate.posterUrl ? '' : '视频';
+      if (candidate.posterUrl) {
+        const poster = document.createElement('img');
+        poster.src = getImagePreviewUrl(candidate.posterUrl);
+        poster.alt = '';
+        poster.draggable = false;
+        poster.className = 'size-full object-cover';
+        thumbnail.append(poster);
+      }
+    }
+  }
+  const existingOverlay = chip.querySelector<HTMLElement>('[data-prompt-reference-upload-overlay]');
+  if (!candidate.uploadStatus) {
+    existingOverlay?.remove();
+    chip.classList.remove('relative', 'overflow-hidden');
+    return;
+  }
+  chip.classList.add('relative', 'overflow-hidden');
+  const overlay = existingOverlay ?? document.createElement('span');
+  overlay.dataset.promptReferenceUploadOverlay = '';
+  overlay.className = 'pointer-events-none absolute inset-0 grid place-items-center rounded-[inherit] bg-black/65';
+  overlay.setAttribute('aria-label', candidate.uploadStatus === 'uploading' ? '素材上传中' : candidate.uploadError || '素材上传失败');
+  overlay.replaceChildren();
+  const indicator = document.createElement('span');
+  indicator.className = candidate.uploadStatus === 'uploading'
+    ? 'size-2.5 animate-spin rounded-full border-2 border-white/45 border-t-white'
+    : 'grid size-3 place-items-center rounded-full bg-red-200 text-[9px] font-semibold text-red-950';
+  if (candidate.uploadStatus === 'failed') indicator.textContent = '!';
+  overlay.append(indicator);
+  if (!existingOverlay) chip.append(overlay);
+}
+
 /** 创建行内标签 DOM，避免把素材名或 URL 拼进 HTML 字符串。 */
 function createReferenceChip(candidate: PromptReferenceCandidate, largeText = false, movable = false): HTMLElement {
   const chip = document.createElement('span');
@@ -166,17 +228,32 @@ function createReferenceChip(candidate: PromptReferenceCandidate, largeText = fa
     chip.classList.add('cursor-grab', 'active:cursor-grabbing');
   }
   if (candidate.mediaKind === 'image') {
+    const thumbnail = document.createElement('span');
+    thumbnail.dataset.promptReferenceThumbnail = '';
+    thumbnail.className = `${chipThumbnailClassName} relative overflow-hidden`;
     const image = document.createElement('img');
     image.src = getImagePreviewUrl(candidate);
     image.alt = '';
     image.draggable = false;
-    image.className = `${chipThumbnailClassName} object-cover`;
-    chip.append(image);
+    image.className = 'size-full object-cover';
+    thumbnail.append(image);
+    chip.append(thumbnail);
   } else if (candidate.mediaKind === 'video' && candidate.url) {
     const thumbnail = document.createElement('span');
+    thumbnail.dataset.promptReferenceThumbnail = '';
     thumbnail.className = `${chipThumbnailClassName} relative grid place-items-center overflow-hidden bg-white/[.12] text-[8px]`;
     thumbnail.setAttribute('aria-hidden', 'true');
-    if (candidate.posterUrl) {
+    if (candidate.uploadStatus && candidate.url.startsWith('blob:')) {
+      const video = document.createElement('video');
+      video.src = candidate.url;
+      video.muted = true;
+      video.autoplay = true;
+      video.loop = true;
+      video.playsInline = true;
+      video.preload = 'metadata';
+      video.className = 'size-full object-cover';
+      thumbnail.append(video);
+    } else if (candidate.posterUrl) {
       const image = document.createElement('img');
       image.src = getImagePreviewUrl(candidate.posterUrl);
       image.alt = '';
@@ -199,6 +276,7 @@ function createReferenceChip(candidate: PromptReferenceCandidate, largeText = fa
   name.className = 'max-w-[140px] truncate';
   updateReferenceChipLabel(chip, name, candidate);
   chip.append(name);
+  updateReferenceChipUploadState(chip, candidate);
   return chip;
 }
 
@@ -379,6 +457,7 @@ export function PromptReferenceEditor({
   expanded = false,
   largeText = false,
   movableReferences = false,
+  enableSavedPrompts = false,
   onSubmit,
   footer,
   fixedPrefix,
@@ -391,20 +470,35 @@ export function PromptReferenceEditor({
   const submenuRef = useRef<HTMLDivElement>(null);
   const mentionRangeRef = useRef<MentionRange | null>(null);
   const mentionQueryRef = useRef<string | null>(null);
+  const slashRangeRef = useRef<SlashRange | null>(null);
+  const slashQueryRef = useRef<string | null>(null);
+  const promptRequestRef = useRef(0);
   const isComposingRef = useRef(false);
+  const [isComposing, setIsComposing] = useState(false);
   const draggedReference = useRef<HTMLElement | null>(null);
   const dropCaret = useRef<HTMLDivElement>(null);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [slashQuery, setSlashQuery] = useState<string | null>(null);
+  const [promptSuggestions, setPromptSuggestions] = useState<PromptSuggestion[]>([]);
+  const [promptPage, setPromptPage] = useState(0);
+  const [promptHasMore, setPromptHasMore] = useState(false);
+  const [promptLoading, setPromptLoading] = useState(false);
+  const [promptLoaded, setPromptLoaded] = useState(false);
+  const [promptLoadError, setPromptLoadError] = useState('');
   const [activeOption, setActiveOption] = useState(0);
   const [activeCategory, setActiveCategory] = useState<ReferenceCategoryId | null>(null);
   const [activeRootIndex, setActiveRootIndex] = useState(0);
   const [menuPosition, setMenuPosition] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
   const [submenuPosition, setSubmenuPosition] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
   const isCategoryMenu = textNodes !== undefined;
-  const menuOpen = !disabled && mentionQuery !== null;
+  const promptMenuOpen = !disabled && enableSavedPrompts && slashQuery !== null;
+  const menuOpen = !disabled && (mentionQuery !== null || promptMenuOpen);
+  const categoryMenuOpen = isCategoryMenu && !promptMenuOpen;
+  const editableValue = fixedPrefix && value.startsWith(fixedPrefix) ? value.slice(fixedPrefix.length) : value;
+  const showPlaceholder = editableValue.trim().length === 0 && !isComposing;
 
   const candidatesByName = useMemo(() => new Map(candidates
-    .filter((candidate) => candidate.canReference)
+    .filter((candidate) => candidate.canReference || candidate.uploadStatus)
     .map((candidate) => [candidate.referenceName.toLocaleLowerCase(), candidate])), [candidates]);
   const matchingCandidates = useMemo(() => {
     if (mentionQuery === null) return [];
@@ -433,26 +527,30 @@ export function PromptReferenceEditor({
   const availableCategories = hasCanvasAudio ? referenceCategories : referenceCategories.filter(({ id }) => id !== 'audio');
   const rootOptionCount = directCandidates.length + availableCategories.length;
   const rootIndex = Math.min(activeRootIndex, rootOptionCount - 1);
+  const matchingPromptSuggestions = promptSuggestions.filter((prompt) => prompt.name.toLocaleLowerCase()
+    .includes((slashQuery ?? '').trim().toLocaleLowerCase()));
   const activeCategoryOptionCount = activeCategory === 'text'
     ? matchingTextNodes.length
     : activeCategory ? categoryCandidates[activeCategory].length : 0;
-  const optionCount = isCategoryMenu ? activeCategoryOptionCount : matchingCandidates.length;
+  const optionCount = promptMenuOpen ? matchingPromptSuggestions.length : isCategoryMenu ? activeCategoryOptionCount : matchingCandidates.length;
   const optionIndex = Math.min(activeOption, Math.max(0, optionCount - 1));
   const activeMediaCandidates = activeCategory && activeCategory !== 'text' ? categoryCandidates[activeCategory] : [];
   const activeCategoryLabel = referenceCategories.find((category) => category.id === activeCategory)?.label;
-  const activeOptionId = isCategoryMenu
+  const activeOptionId = promptMenuOpen
+    ? matchingPromptSuggestions.length ? listId + '-prompt-' + optionIndex : undefined
+    : isCategoryMenu
     ? activeCategory ? activeCategoryOptionCount ? listId + '-option-' + optionIndex : undefined : listId + '-root-' + rootIndex
     : matchingCandidates.length ? listId + '-' + optionIndex : undefined;
   useLayoutEffect(() => {
     if (!menuOpen) return;
-    const menu = isCategoryMenu && activeCategory ? submenuRef.current : menuRef.current;
+    const menu = categoryMenuOpen && activeCategory ? submenuRef.current : menuRef.current;
     const option = activeOptionId ? document.getElementById(activeOptionId) : null;
     if (!menu || !option) return;
     if (option.offsetTop < menu.scrollTop) menu.scrollTop = option.offsetTop;
     else if (option.offsetTop + option.offsetHeight > menu.scrollTop + menu.clientHeight) {
       menu.scrollTop = option.offsetTop + option.offsetHeight - menu.clientHeight;
     }
-  }, [activeCategory, activeOptionId, isCategoryMenu, menuOpen, mentionQuery]);
+  }, [activeCategory, activeOptionId, categoryMenuOpen, menuOpen, mentionQuery, promptMenuOpen, slashQuery]);
 
   useLayoutEffect(() => {
     if (!menuOpen) {
@@ -469,19 +567,19 @@ export function PromptReferenceEditor({
       const rect = editor.getBoundingClientRect();
       const availableWidth = window.innerWidth - 24;
       const categoryWidth = Math.min(248, Math.max(140, Math.floor((availableWidth - 8) / 2)), availableWidth);
-      const width = isCategoryMenu ? categoryWidth : Math.min(360, rect.width, availableWidth);
+      const width = categoryMenuOpen ? categoryWidth : Math.min(360, rect.width, availableWidth);
       const above = rect.top - 20;
       const below = window.innerHeight - rect.bottom - 20;
       const placeAbove = menuPlacement === 'top' ? above >= 60 || above >= below : !(below >= 60 || below >= above);
-      const maxHeight = Math.max(44, Math.min(isCategoryMenu ? 420 : 224, placeAbove ? above : below));
+      const maxHeight = Math.max(44, Math.min(categoryMenuOpen ? 420 : promptMenuOpen ? 300 : 224, placeAbove ? above : below));
       const height = Math.min(menu.scrollHeight, maxHeight);
       const alignedLeft = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
-      const left = isCategoryMenu && alignedLeft - width - 8 < 12
+      const left = categoryMenuOpen && alignedLeft - width - 8 < 12
         ? Math.max(12, Math.min(alignedLeft, window.innerWidth - 2 * width - 20))
         : alignedLeft;
       const top = Math.max(12, Math.min(placeAbove ? rect.top - height - 8 : rect.bottom + 8, window.innerHeight - height - 12));
       let nextSubmenuPosition: { left: number; top: number; width: number; maxHeight: number } | null = null;
-      if (isCategoryMenu && activeCategory && submenuRef.current) {
+      if (categoryMenuOpen && activeCategory && submenuRef.current) {
         const submenu = submenuRef.current;
         const submenuMaxHeight = Math.max(120, Math.min(420, window.innerHeight - 24));
         const submenuHeight = Math.min(submenu.scrollHeight, submenuMaxHeight);
@@ -509,7 +607,47 @@ export function PromptReferenceEditor({
     };
     updatePosition();
     return () => cancelAnimationFrame(frame);
-  }, [activeCategory, candidates, isCategoryMenu, menuOpen, menuPlacement, textNodes]);
+  }, [activeCategory, candidates, categoryMenuOpen, menuOpen, menuPlacement, promptMenuOpen, textNodes]);
+
+  useEffect(() => {
+    const reloadPrompts = () => {
+      promptRequestRef.current += 1;
+      setPromptSuggestions([]);
+      setPromptPage(0);
+      setPromptHasMore(false);
+      setPromptLoading(false);
+      setPromptLoaded(false);
+      setPromptLoadError('');
+    };
+    window.addEventListener('prompt-library-change', reloadPrompts);
+    return () => window.removeEventListener('prompt-library-change', reloadPrompts);
+  }, []);
+
+  useEffect(() => {
+    if (!promptMenuOpen || promptLoaded || promptLoading) return;
+    const requestId = ++promptRequestRef.current;
+    setPromptLoading(true);
+    fetch('/api/prompts?page=1&pageSize=15', { cache: 'no-store' })
+      .then(async (response) => {
+        const result = await response.json() as { prompts?: PromptSuggestion[]; hasMore?: boolean };
+        if (!response.ok) throw new Error('无法读取提示词。');
+        if (requestId !== promptRequestRef.current) return;
+        setPromptSuggestions(result.prompts ?? []);
+        setPromptHasMore(Boolean(result.hasMore));
+        setPromptPage(1);
+        setPromptLoaded(true);
+        setPromptLoadError('');
+      })
+      .catch(() => {
+        if (requestId === promptRequestRef.current) {
+          setPromptLoaded(true);
+          setPromptLoadError('无法读取提示词，请检查登录状态后重试。');
+        }
+      })
+      .finally(() => {
+        if (requestId === promptRequestRef.current) setPromptLoading(false);
+      });
+  }, [promptLoaded, promptLoading, promptMenuOpen]);
 
   // 父级每次输入都会更新 value；仅在值确实从外部改变时重建 DOM，避免中文输入和光标跳动。
   useLayoutEffect(() => {
@@ -528,7 +666,10 @@ export function PromptReferenceEditor({
     for (const chip of editor.querySelectorAll<HTMLElement>('[data-prompt-reference]')) {
       const candidate = candidatesByName.get(chip.dataset.promptReference!.toLocaleLowerCase());
       const name = chip.querySelector<HTMLElement>('[data-prompt-reference-label]');
-      if (candidate && name) updateReferenceChipLabel(chip, name, candidate);
+      if (candidate && name) {
+        updateReferenceChipLabel(chip, name, candidate);
+        updateReferenceChipUploadState(chip, candidate);
+      }
     }
   }, [value, candidatesByName, fixedPrefix, fixedPrefixIcon, largeText, movableReferences]);
 
@@ -537,6 +678,9 @@ export function PromptReferenceEditor({
     const selection = window.getSelection();
     const node = selection?.focusNode;
     if (!editor || !selection || !node || !editor.contains(node) || node.nodeType !== Node.TEXT_NODE) {
+      slashRangeRef.current = null;
+      slashQueryRef.current = null;
+      setSlashQuery(null);
       mentionRangeRef.current = null;
       mentionQueryRef.current = null;
       setActiveCategory(null);
@@ -547,6 +691,25 @@ export function PromptReferenceEditor({
     const textNode = node as Text;
     const caretOffset = selection.focusOffset;
     const prefix = textNode.data.slice(0, caretOffset);
+    const slashMatch = enableSavedPrompts ? prefix.match(/\/([^/\n]{0,80})$/u) : null;
+    if (slashMatch && !slashMatch[1].includes('@')) {
+      const slashStart = caretOffset - slashMatch[0].length;
+      if (slashStart === 0 || /\s/u.test(prefix[slashStart - 1] ?? '')) {
+        const query = slashMatch[1];
+        slashRangeRef.current = { node: textNode, start: slashStart, end: caretOffset, query };
+        mentionRangeRef.current = null;
+        mentionQueryRef.current = null;
+        setMentionQuery(null);
+        setActiveCategory(null);
+        if (slashQueryRef.current !== query) setActiveOption(0);
+        slashQueryRef.current = query;
+        setSlashQuery(query);
+        return;
+      }
+    }
+    slashRangeRef.current = null;
+    slashQueryRef.current = null;
+    setSlashQuery(null);
     const match = prefix.match(/@([\p{L}\p{N}_-]{0,32})$/u);
     if (!match) {
       mentionRangeRef.current = null;
@@ -565,7 +728,7 @@ export function PromptReferenceEditor({
     }
     mentionQueryRef.current = match[1];
     setMentionQuery(match[1]);
-  }, []);
+  }, [enableSavedPrompts]);
 
   const syncValue = useCallback(() => {
     const editor = editorRef.current;
@@ -617,6 +780,72 @@ export function PromptReferenceEditor({
     return true;
   }, [disabled, syncValue]);
 
+  const insertPromptContent = useCallback((content: string) => {
+    const text = promptHtmlToText(content);
+    if (!text) return false;
+    const fragment = document.createDocumentFragment();
+    fragment.append(document.createTextNode(`${text}${/\s$/u.test(text) ? '' : ' '}`));
+    return insertAtCaret(fragment, true);
+  }, [insertAtCaret]);
+
+  const insertSlashPrompt = useCallback((content: string) => {
+    const editor = editorRef.current;
+    const slashRange = slashRangeRef.current;
+    const text = promptHtmlToText(content);
+    if (disabled || !editor || !slashRange || !text || !editor.contains(slashRange.node)
+      || slashRange.node.data.slice(slashRange.start, slashRange.end) !== `/${slashRange.query}`) return;
+
+    const range = document.createRange();
+    range.setStart(slashRange.node, slashRange.start);
+    range.setEnd(slashRange.node, slashRange.end);
+    range.deleteContents();
+    const inserted = document.createTextNode(`${text}${/\s$/u.test(text) ? '' : ' '}`);
+    range.insertNode(inserted);
+    range.setStart(inserted, inserted.length);
+    range.collapse(true);
+    const selection = window.getSelection();
+    editor.focus({ preventScroll: true });
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    lastCaretRange.current = range.cloneRange();
+    slashRangeRef.current = null;
+    slashQueryRef.current = null;
+    setSlashQuery(null);
+    syncValue();
+  }, [disabled, syncValue]);
+
+  const loadMorePrompts = useCallback(async () => {
+    if (promptLoading || !promptHasMore) return;
+    const requestId = ++promptRequestRef.current;
+    const nextPage = promptPage + 1;
+    setPromptLoading(true);
+    try {
+      const response = await fetch(`/api/prompts?page=${nextPage}&pageSize=15`, { cache: 'no-store' });
+      const result = await response.json() as { prompts?: PromptSuggestion[]; hasMore?: boolean };
+      if (!response.ok) throw new Error('无法读取提示词。');
+      if (requestId !== promptRequestRef.current) return;
+      setPromptSuggestions((current) => [...current, ...(result.prompts ?? [])]);
+      setPromptHasMore(Boolean(result.hasMore));
+      setPromptPage(nextPage);
+      setPromptLoadError('');
+    } catch {
+      // Keep the existing suggestions available when an additional page fails.
+      setPromptLoadError('加载更多提示词失败，请重试。');
+    } finally {
+      if (requestId === promptRequestRef.current) setPromptLoading(false);
+    }
+  }, [promptHasMore, promptLoading, promptPage]);
+
+  const chooseSlashPrompt = useCallback(async (prompt: PromptSuggestion) => {
+    try {
+      const response = await fetch(`/api/prompts/${encodeURIComponent(prompt.id)}`, { cache: 'no-store' });
+      const result = await response.json() as { prompt?: { content: string } };
+      if (response.ok && result.prompt) insertSlashPrompt(result.prompt.content);
+    } catch {
+      // The slash menu remains open so the user can choose another prompt.
+    }
+  }, [insertSlashPrompt]);
+
   useImperativeHandle(ref, () => ({
     openReferences: () => {
       const editor = editorRef.current;
@@ -653,6 +882,7 @@ export function PromptReferenceEditor({
       onTextNodeReference?.(reference);
       return true;
     },
+    insertPromptContent,
     removeReferences: (referenceNames) => {
       const editor = editorRef.current;
       if (!editor || disabled || !referenceNames.length) return false;
@@ -669,7 +899,7 @@ export function PromptReferenceEditor({
       syncValue();
       return true;
     },
-  }), [disabled, insertAtCaret, largeText, movableReferences, onTextNodeReference, rememberCaret, syncValue]);
+  }), [disabled, insertAtCaret, insertPromptContent, largeText, movableReferences, onTextNodeReference, rememberCaret, syncValue]);
 
   const insertReference = useCallback((candidate: PromptReferenceCandidate) => {
     const editor = editorRef.current;
@@ -815,6 +1045,22 @@ export function PromptReferenceEditor({
       onSubmit();
       return;
     }
+    if (slashQuery !== null) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        slashRangeRef.current = null;
+        slashQueryRef.current = null;
+        setSlashQuery(null);
+      } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && matchingPromptSuggestions.length) {
+        event.preventDefault();
+        const direction = event.key === 'ArrowDown' ? 1 : -1;
+        setActiveOption((current) => (current + direction + matchingPromptSuggestions.length) % matchingPromptSuggestions.length);
+      } else if ((event.key === 'Enter' || event.key === 'Tab') && matchingPromptSuggestions.length) {
+        event.preventDefault();
+        void chooseSlashPrompt(matchingPromptSuggestions[optionIndex]);
+      }
+      return;
+    }
     if (mentionQuery !== null && isCategoryMenu) {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -880,26 +1126,32 @@ export function PromptReferenceEditor({
 
   const handleCompositionStart = (_event: CompositionEvent<HTMLDivElement>) => {
     isComposingRef.current = true;
+    setIsComposing(true);
   };
 
   const handleCompositionEnd = () => {
     isComposingRef.current = false;
     syncValue();
+    setIsComposing(false);
   };
 
   return (
     <div className={`relative ${expanded ? 'flex min-h-0 flex-1 flex-col' : ''} ${footer ? 'rounded-[14px] bg-black/30 transition-colors focus-within:bg-black/45' : ''}`}>
+      {showPlaceholder ? <div aria-hidden="true"
+        className={`pointer-events-none absolute z-10 text-muted ${integrated ? `left-0 ${fixedPrefix ? 'top-9' : 'top-2'}` : `left-3 ${fixedPrefix ? 'top-9' : 'top-2.5'}`} ${largeText ? 'text-[14px]' : integrated ? 'text-[13px]' : footer ? 'text-[14px]' : 'text-[12px]'} leading-[1.75]`}>
+        {placeholder}
+      </div> : null}
       <div
         ref={editorRef}
-          className={`canvas-hover-scrollbar nodrag nowheel w-full overflow-y-auto whitespace-pre-wrap break-words leading-[1.75] text-[#e5e5e5] outline-none empty:before:content-[attr(data-placeholder)] empty:before:text-muted ${integrated ? `${expanded ? 'min-h-[min(320px,45dvh)] max-h-none flex-1' : 'min-h-[112px] max-h-52'} bg-transparent px-0 py-2 ${largeText ? 'text-[14px]' : 'text-[13px]'}` : `px-3 py-2.5 ${largeText ? 'text-[14px]' : 'text-[12px]'} ${footer ? 'min-h-28 max-h-48 rounded-t-[13px]' : `rounded-[11px] border border-white/[.13] bg-black/30 transition focus:border-white/45 focus:ring-2 focus:ring-white/[.08] ${compact ? 'min-h-20 max-h-36' : 'min-h-[112px]'}`}`}`}
+          className={`canvas-hover-scrollbar nodrag nowheel w-full overflow-y-auto whitespace-pre-wrap break-words leading-[1.75] text-[#e5e5e5] outline-none ${integrated ? `${expanded ? 'min-h-[min(320px,45dvh)] max-h-none flex-1' : 'min-h-[112px] max-h-52'} bg-transparent px-0 py-2 ${largeText ? 'text-[14px]' : 'text-[13px]'}` : `px-3 py-2.5 ${largeText ? 'text-[14px]' : 'text-[12px]'} ${footer ? 'min-h-28 max-h-48 rounded-t-[13px]' : `rounded-[11px] border border-white/[.13] bg-black/30 transition focus:border-white/45 focus:ring-2 focus:ring-white/[.08] ${compact ? 'min-h-20 max-h-36' : 'min-h-[112px]'}`}`}`}
         contentEditable={!disabled}
         suppressContentEditableWarning
         role="textbox"
         aria-label={ariaLabel}
+        aria-placeholder={placeholder}
         aria-multiline="true"
         aria-controls={menuOpen ? listId : undefined}
         aria-activedescendant={menuOpen ? activeOptionId : undefined}
-        data-placeholder={placeholder}
         onInput={() => { if (!disabled && !isComposingRef.current) { syncValue(); rememberCaret(); } }}
         onKeyDown={handleKeyDown}
         onKeyUp={(event) => { rememberCaret(); if (event.key !== 'Escape') refreshMention(); }}
@@ -913,12 +1165,39 @@ export function PromptReferenceEditor({
         } : undefined}
         onDrop={movableReferences ? dropReference : undefined}
         onDragEnd={movableReferences ? () => { draggedReference.current = null; hideDropCaret(); } : undefined}
-        onBlur={() => { rememberCaret(); mentionQueryRef.current = null; setMentionQuery(null); setActiveCategory(null); mentionRangeRef.current = null; }}
+        onBlur={() => { rememberCaret(); mentionQueryRef.current = null; setMentionQuery(null); setActiveCategory(null); mentionRangeRef.current = null; slashQueryRef.current = null; setSlashQuery(null); slashRangeRef.current = null; }}
       />
       {movableReferences ? <div ref={dropCaret} hidden aria-hidden="true" className="pointer-events-none absolute top-0 left-0 z-10 w-0.5 bg-caret" /> : null}
       {footer}
 
-      {menuOpen && isCategoryMenu ? createPortal(
+      {promptMenuOpen ? createPortal(
+        <div ref={menuRef} id={listId} data-prompt-reference-menu
+          className="canvas-hover-scrollbar nodrag nopan nowheel fixed z-[110] flex flex-col overflow-hidden rounded-[13px] bg-[#202020] p-1.5 text-[#ededed] shadow-[0_16px_40px_rgba(0,0,0,.5)]"
+          style={menuPosition ?? { visibility: 'hidden', left: 0, top: 0, width: 360, maxHeight: 300 }}
+          role="listbox" aria-label="选择提示词" onMouseDown={(event) => event.preventDefault()}>
+          <div className="canvas-hover-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            {matchingPromptSuggestions.map((prompt, index) => (
+              <button key={prompt.id} id={listId + '-prompt-' + index} type="button" role="option" tabIndex={-1}
+                aria-selected={index === optionIndex} onMouseEnter={() => setActiveOption(index)} onClick={() => void chooseSlashPrompt(prompt)}
+                className={`flex min-h-12 w-full flex-col justify-center rounded-[9px] px-2.5 py-2 text-left transition-colors ${index === optionIndex ? 'bg-white/[.1]' : 'hover:bg-white/[.07]'}`}>
+                <span className="block truncate text-[13px] font-normal text-[#e4e4e4]">{prompt.name}</span>
+                <span className="mt-0.5 block truncate text-[11px] text-[#929292]" title={prompt.description}>{prompt.description || '暂无描述'}</span>
+              </button>
+            ))}
+            {promptLoading && !promptSuggestions.length ? <div role="status" className="flex min-h-16 items-center justify-center gap-2 text-[12px] text-muted"><LoaderCircle size={14} className="animate-spin" />正在加载提示词</div> : null}
+            {promptLoaded && !matchingPromptSuggestions.length ? <div className="grid min-h-20 place-content-center justify-items-center gap-1.5 text-[12px] text-muted">
+              <FileIcon size={20} aria-hidden="true" />{promptLoadError || (promptSuggestions.length ? '没有匹配的提示词' : '还没有提示词')}
+            </div> : null}
+            {promptLoadError && matchingPromptSuggestions.length ? <p role="alert" className="px-2 py-1 text-[11px] text-[#aaa]">{promptLoadError}</p> : null}
+          </div>
+          {promptHasMore ? <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => void loadMorePrompts()} disabled={promptLoading}
+            className="mx-auto mt-1 flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] text-[#999] transition-colors hover:bg-white/[.07] hover:text-[#ddd] disabled:opacity-50">
+            {promptLoading ? <LoaderCircle size={13} className="animate-spin" /> : <ChevronDown size={14} />}展示更多
+          </button> : null}
+        </div>, document.body,
+      ) : null}
+
+      {menuOpen && categoryMenuOpen ? createPortal(
         <>
           <div ref={menuRef} id={listId} data-prompt-reference-menu
             className="canvas-hover-scrollbar nodrag nopan nowheel fixed z-[110] overflow-y-auto overscroll-contain rounded-[20px] bg-[#252525] p-2 text-[#ededed] shadow-[0_16px_40px_rgba(0,0,0,.48)]"
@@ -1000,7 +1279,7 @@ export function PromptReferenceEditor({
           ) : null}
         </>, document.body,
       ) : null}
-      {!isCategoryMenu && menuOpen ? createPortal(
+      {!isCategoryMenu && menuOpen && !promptMenuOpen ? createPortal(
         <div ref={menuRef} id={listId} data-prompt-reference-menu
           className="canvas-hover-scrollbar nodrag nopan nowheel fixed z-[110] overflow-y-auto overscroll-contain rounded-[12px] border border-white/[.16] bg-[#191919] p-1.5 text-[#ededed] shadow-[0_16px_40px_rgba(0,0,0,.55)]"
           style={menuPosition ?? { visibility: 'hidden', left: 0, top: 0, width: 360 }}
@@ -1031,7 +1310,7 @@ export function PromptReferenceEditor({
               </span>
               <span className={`text-muted ${largeText ? 'text-[14px]' : 'text-[10px]'}`}>↵</span>
             </button>
-          )) : <div className={`px-1.5 py-1 leading-5 text-muted ${largeText ? 'text-[14px]' : 'text-[10px]'}`}>{candidates.some((candidate) => candidate.referenceName && candidate.referenceName.toLocaleLowerCase().includes(mentionQuery.toLocaleLowerCase()))
+          )) : <div className={`px-1.5 py-1 leading-5 text-muted ${largeText ? 'text-[14px]' : 'text-[10px]'}`}>{candidates.some((candidate) => candidate.referenceName && candidate.referenceName.toLocaleLowerCase().includes((mentionQuery ?? '').toLocaleLowerCase()))
             ? '该素材暂不可引用或名称重复'
             : emptyHint}</div>}
         </div>, document.body,

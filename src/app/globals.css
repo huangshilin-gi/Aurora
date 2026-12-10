@@ -30,7 +30,6 @@ main[data-canvas-border-unified] :where([class*="border-white"]:not([class*="bor
 
 .canvas-hover-scrollbar {
   scrollbar-width: thin;
-  scrollbar-gutter: stable;
   scrollbar-color: transparent transparent;
 }
 

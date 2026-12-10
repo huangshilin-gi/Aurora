@@ -16,6 +16,7 @@ export function useReferenceUploads(flow: {
   updateNodeData: (id: string, data: Partial<WorkflowNode['data']>) => void;
 }, id: string, kind: 'image' | 'video', maxCount: number) {
   const uploadLock = useRef(false);
+  const uploadController = useRef<AbortController | null>(null);
   const [error, setError] = useState('');
 
   const upload = async (files: File[]) => {
@@ -28,29 +29,52 @@ export function useReferenceUploads(flow: {
     uploadLock.current = true;
     flow.updateNodeData(id, { referenceAssets: [...(node.data.referenceAssets ?? []), ...pending] });
     const controller = new AbortController();
+    uploadController.current = controller;
     const timeout = setTimeout(() => controller.abort(), 120_000);
     const updatePending = (transform: (asset: NodeReferenceAsset, index: number) => NodeReferenceAsset) => {
       const current = flow.getNode(id);
-      if (!current) return;
+      if (!current) {
+        pending.forEach(({ media }) => {
+          URL.revokeObjectURL(media.url);
+        });
+        return;
+      }
+      const found = new Set<string>();
       flow.updateNodeData(id, { referenceAssets: (current.data.referenceAssets ?? []).map((asset) => {
         const index = pending.findIndex((entry) => entry.id === asset.id);
-        return index >= 0 ? transform(asset, index) : asset;
+        if (index < 0) return asset;
+        found.add(asset.id);
+        return transform(asset, index);
       }) });
+      pending.forEach(({ id: pendingId, media }) => {
+        if (found.has(pendingId)) return;
+        URL.revokeObjectURL(media.url);
+      });
     };
     // The request continues when the config panel closes; results belong to the node.
     try {
       const uploaded = await uploadReferenceFiles(files, controller.signal);
       updatePending((asset, index) => ({ ...asset, media: uploaded[index] }));
+      requestAnimationFrame(() => pending.forEach(({ media }) => {
+        URL.revokeObjectURL(media.url);
+      }));
     } catch (cause) {
       const message = controller.signal.aborted ? '素材上传超时，请移除后重新上传。' : cause instanceof Error ? cause.message : '素材上传失败，请重试。';
       updatePending((asset) => ({ ...asset, media: { ...asset.media, uploadStatus: 'failed', uploadError: message } }));
-    } finally { clearTimeout(timeout); uploadLock.current = false; }
+    } finally {
+      clearTimeout(timeout);
+      uploadLock.current = false;
+      if (uploadController.current === controller) uploadController.current = null;
+    }
   };
 
   const remove = (referenceId: string) => {
     const node = flow.getNode(id);
     const removed = node?.data.referenceAssets?.find((asset) => asset.id === referenceId);
     if (node && removed) {
+      if (removed.media.url.startsWith('blob:')) {
+        URL.revokeObjectURL(removed.media.url);
+      }
       const removeMention = (prompt: string) => prompt.replace(/@([\p{L}\p{N}_-]{1,32})/gu,
         (mention, name: string) => name.toLocaleLowerCase() === removed.referenceName.toLocaleLowerCase() ? '' : mention);
       const prompt = removeMention(node.data.imageConfig?.prompt ?? node.data.body);

@@ -16,6 +16,8 @@ import { AgentMaterialTags, AgentTextReferences } from './AgentMaterialList';
 import { AgentGenerationResult, AgentOutputThumbnail, getAgentTaskOutputs } from './AgentGenerationResult';
 import { AgentGenerationPicker } from './AgentGenerationPicker';
 import { AgentChatModelPicker } from './AgentChatModelPicker';
+import { PromptLibraryButton } from '@/components/prompts/PromptLibraryButton';
+import { MarkdownMessage } from './MarkdownMessage';
 import type { useAgentGenerationSettings } from '@/features/agent/use-agent-generation-settings';
 import styles from './AgentPanel.module.css';
 
@@ -289,8 +291,9 @@ function CanvasToolTaskStatus({ task, nodes, edges, candidates, onFocusNode }: {
   );
 }
 
-function ImageSetProposalCard({ proposal }: {
+function ImageSetProposalCard({ proposal, candidates }: {
   proposal: AgentImageSetProposal;
+  candidates: AgentPromptCandidate[];
 }) {
   const productInfoRows = getImageSetProductInfoRows(proposal.productInfo);
   const rows = [...proposal.items.reduce((groups, item) => {
@@ -311,7 +314,7 @@ function ImageSetProposalCard({ proposal }: {
       <details open className="group/plan mt-2 min-w-0 text-[14px] text-secondary">
         <summary className="flex min-h-9 cursor-pointer items-center gap-2 text-secondary focus-visible:outline-2 focus-visible:outline-white">查看方案详情 <ChevronRight size={14} className="shrink-0 transition-transform group-open/plan:rotate-90" aria-hidden="true" /></summary>
         <div className="mt-2 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
-          <p className="leading-relaxed">{proposal.summary}</p>
+          <MarkdownMessage content={proposal.summary} candidates={candidates} />
           {productInfoRows.length ? (
             <section aria-labelledby={`product-info-${proposal.id}`}>
               <h4 id={`product-info-${proposal.id}`} className="font-semibold text-ink">
@@ -366,7 +369,7 @@ function ImageSetProposalCard({ proposal }: {
   );
 }
 
-function MarketingVideoProposalCard({ proposal }: { proposal: AgentMarketingVideoProposal }) {
+function MarketingVideoProposalCard({ proposal, candidates }: { proposal: AgentMarketingVideoProposal; candidates: AgentPromptCandidate[] }) {
   if (proposal.status === 'replaced') return null;
   let elapsedSeconds = 0;
   const shots = proposal.shots.map((shot, index) => {
@@ -387,7 +390,7 @@ function MarketingVideoProposalCard({ proposal }: { proposal: AgentMarketingVide
           查看分镜与生成参数 <ChevronRight size={14} className="shrink-0 transition-transform group-open/marketing-plan:rotate-90" aria-hidden="true" />
         </summary>
         <div className="mt-2 grid min-w-0 gap-4">
-          <p className="leading-relaxed">{proposal.summary}</p>
+          <MarkdownMessage content={proposal.summary} candidates={candidates} />
           <dl className="grid min-w-0 gap-2 sm:grid-cols-2">
             {[
               ['推广目标', proposal.objective], ['表现形式', proposal.format], ['受众', proposal.audience],
@@ -493,7 +496,7 @@ function AgentPanelResizeHandle({ bottom, panelId }: { bottom: boolean; panelId:
 }
 
 export function AgentPanel({
-  isOpen, messages, prompt, isLoading, onPromptChange, onSend, onStop, onToggle, chatModel, chatModels, onChatModelChange,
+  isOpen, messages, prompt, isLoading, streamingMessageId, onPromptChange, onSend, onStop, onToggle, chatModel, chatModels, onChatModelChange,
   dockedBottom, onToggleDock,
   attachments, isUploading, uploadError, onUpload, onRemoveAttachment,
   imageCandidates, activeNodeId, nodes, edges, onFocusNode,
@@ -504,6 +507,7 @@ export function AgentPanel({
   messages: AgentMessage[];
   prompt: string;
   isLoading: boolean;
+  streamingMessageId: string | null;
   chatModel?: AgentChatModelOption;
   chatModels: AgentChatModelOption[];
   onChatModelChange: (id: AgentChatModelId) => void;
@@ -579,7 +583,7 @@ export function AgentPanel({
     const candidatesByUrl = new Map(imageCandidates.map((candidate) => [candidate.nodeId, candidate]));
     return attachments.flatMap(({ id, url }) => {
       const candidate = candidatesByUrl.get(url);
-      return candidate?.canReference ? [{ id, candidate }] : [];
+      return candidate?.canReference || candidate?.uploadStatus ? [{ id, candidate }] : [];
     });
   }, [attachments, imageCandidates]);
   useLayoutEffect(() => {
@@ -715,7 +719,7 @@ export function AgentPanel({
     };
   }, [sessionMenuOpen]);
   const send = () => {
-    if (isLoading || isUploading) return;
+    if (isLoading || isUploading || attachments.some((attachment) => attachment.uploadStatus)) return;
     followConversation.current = true;
     setShowScrollToBottom(false);
     setTextReferences([]);
@@ -807,6 +811,7 @@ export function AgentPanel({
                   const videoTask = workflow?.kind === 'video' ? workflow : undefined;
                   const canvasToolTask = workflow && (workflow.kind === 'storyboard' || workflow.kind === 'motion-capture') ? workflow : undefined;
                   const messageText = getVisibleMessageText(message);
+                  const isStreamingMessage = message.id === streamingMessageId;
                   const materialTags = message.role === 'user' ? getMessageMaterialTags(message, imageCandidates) : [];
                   const videoNode = videoTask ? nodesById.get(videoTask.videoNodeId) : undefined;
                   const motionNode = videoTask?.motionNodeId ? nodesById.get(videoTask.motionNodeId) : undefined;
@@ -818,10 +823,12 @@ export function AgentPanel({
                     {showLoading ? <div role="status" className="flex min-h-8 items-center gap-2 text-[14px] text-secondary"><LoaderCircle size={15} className="motion-safe:animate-spin" aria-hidden="true" />{getLoadingLabel(message)}</div> : null}
                     {!message.imageSetProposal && !message.marketingVideoProposal && (messageText || materialTags.length) ? <div data-agent-message-text className={`min-w-0 max-w-[92%] text-[14px] leading-[1.65] ${message.role === 'user' ? 'rounded-xl bg-white/[.08] px-2.5 py-2 text-[#f0f1f2]' : 'text-secondary'}`}>
                       {materialTags.length ? <div className="mb-1.5"><AgentMaterialTags attachments={materialTags} /></div> : null}
-                      <div className="whitespace-pre-wrap break-words"><PromptReferenceText value={messageText} candidates={imageCandidates} largeText /></div>
+                      {message.role === 'assistant' && !isStreamingMessage
+                        ? <MarkdownMessage content={messageText} candidates={imageCandidates} />
+                        : <div className="whitespace-pre-wrap break-words"><PromptReferenceText value={messageText} candidates={imageCandidates} largeText /></div>}
                     </div> : null}
-                    {message.imageSetProposal ? <ImageSetProposalCard proposal={message.imageSetProposal} /> : null}
-                    {message.marketingVideoProposal ? <MarketingVideoProposalCard proposal={message.marketingVideoProposal} /> : null}
+                    {message.imageSetProposal ? <ImageSetProposalCard proposal={message.imageSetProposal} candidates={imageCandidates} /> : null}
+                    {message.marketingVideoProposal ? <MarketingVideoProposalCard proposal={message.marketingVideoProposal} candidates={imageCandidates} /> : null}
                     {imageTasks?.length ? <ImageWorkflowGroup tasks={imageTasks} nodes={nodes} nodesById={nodesById} edges={edges} onFocusNode={onFocusNode} />
                       : videoTask ? <div role="status" className="flex min-h-8 items-center gap-2 text-[14px] text-secondary">
                         {videoStatus === 'generating' || motionNode?.data.motionCaptureStatus === 'processing'
@@ -832,7 +839,7 @@ export function AgentPanel({
                           : videoStatus === 'succeeded' ? '视频已生成'
                             : videoNode?.data.videoError || videoTask.error || '视频生成未完成'}</span>
                       </div> : canvasToolTask ? <CanvasToolTaskStatus task={canvasToolTask} nodes={nodes} edges={edges} candidates={imageCandidates} onFocusNode={onFocusNode} /> : null}
-                    {videoTask ? <AgentGenerationResult message={message} tasks={[videoTask]} nodes={nodesById} onFocus={onFocusNode} /> : null}
+                    {videoTask ? <AgentGenerationResult message={message} tasks={[videoTask]} nodes={nodesById} candidates={imageCandidates} onFocus={onFocusNode} /> : null}
                   </div>
                   );
                 })}
@@ -869,10 +876,10 @@ export function AgentPanel({
                 }
               }} />
               {textReferences.length ? <div className="canvas-hover-scrollbar mb-3 max-h-[min(9rem,22dvh)] overflow-y-auto overscroll-contain p-0.5"><AgentTextReferences textReferences={textReferences} /></div> : null}
-              <PromptReferenceEditor key={activeSessionId} ref={promptEditor} value={prompt} candidates={imageCandidates} textNodes={textNodes}
+              <PromptReferenceEditor key={activeSessionId} ref={promptEditor} value={prompt} candidates={imageCandidates} textNodes={textNodes} enableSavedPrompts
                 onTextNodeReference={addTextReference}
                 onChange={changePrompt} menuPlacement="top" largeText movableReferences
-                ariaLabel="发送给 AI助手" placeholder="描述创作需求，输入 @ 引用素材…" emptyHint="当前画布没有匹配的可用素材"
+                ariaLabel="发送给 AI助手" placeholder="输入想法、产品信息或上传参考，支持“/”使用提示词，“@”添加已有素材" emptyHint="当前画布没有匹配的可用素材"
                 onSubmit={send}
                 footer={
                   <div className="flex items-center justify-between px-1.5 pb-1.5">
@@ -883,6 +890,7 @@ export function AgentPanel({
                     </button>
                     <AgentGenerationPicker settings={generation.settings} onChange={generation.setSettings} imageConfig={generation.imageConfig} videoConfig={generation.videoConfig}
                       loading={generation.loading} disabled={isLoading} error={generation.error} onRetry={generation.retry} />
+                    <PromptLibraryButton onUsePrompt={(content) => { promptEditor.current?.insertPromptContent(content); }} />
                     <div className="ml-auto flex min-w-0 items-center">
                       {chatModels.length > 1 && chatModel ? (
                         <AgentChatModelPicker selected={chatModel} models={chatModels} disabled={isLoading} onChange={onChatModelChange} />
@@ -891,7 +899,7 @@ export function AgentPanel({
                           <span className="sr-only">当前对话模型：</span>{chatModel.label}
                         </span>
                       ) : null}
-                      <button type={isLoading ? 'button' : 'submit'} onClick={isLoading ? onStop : undefined} className="group grid size-11 shrink-0 cursor-pointer place-items-center rounded-full focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-40" disabled={!isLoading && (isUploading || (!prompt.trim() && !attachments.length))} aria-label={isLoading ? '停止执行' : '发送'} title={isLoading ? '停止执行' : '发送'}>
+                      <button type={isLoading ? 'button' : 'submit'} onClick={isLoading ? onStop : undefined} className="group grid size-11 shrink-0 cursor-pointer place-items-center rounded-full focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-40" disabled={!isLoading && (isUploading || attachments.some((attachment) => attachment.uploadStatus) || (!prompt.trim() && !attachments.length))} aria-label={isLoading ? '停止执行' : '发送'} title={isLoading ? '停止执行' : attachments.some((attachment) => attachment.uploadStatus) ? '请等待素材上传完成或移除失败素材' : '发送'}>
                         <span className="grid size-8 place-items-center rounded-full bg-[#eceeef] text-[#171819] transition-colors group-hover:bg-white">
                           {isLoading ? <Square size={13} strokeWidth={0} fill="currentColor" aria-hidden="true" /> : <Send size={15} aria-hidden="true" />}
                         </span>

@@ -71,6 +71,7 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
   focusNodes: (nodes: WorkflowNode[]) => void;
 }) {
   const [isLoading, setLoading] = useState(false);
+  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const activeRun = useRef<{ sessionId: string; assistantId: string; controller: AbortController } | null>(null);
   const currentImages = useRef(images);
   const imageAspectRatios = useRef(new Map<string, ImageAspectRatio>());
@@ -94,6 +95,7 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
     run.controller.abort(stoppedByUser);
     activeRun.current = null;
     setLoading(false);
+    setStreamingMessageId((current) => current === run.assistantId ? null : current);
     const stopTask = (task: AgentWorkflowTask): AgentWorkflowTask => task.status === 'ready' || task.status === 'generating'
       ? { ...task, status: 'cancelled' }
       : task;
@@ -223,6 +225,7 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
     const controller = new AbortController();
     activeRun.current = { sessionId, assistantId, controller };
     setLoading(true);
+    setStreamingMessageId(assistantId);
     const user: AgentMessage = { id: crypto.randomUUID(), role: 'user', text, ...(attachments.length ? { attachments } : {}) };
     const conversation = messages.filter((message, index) => !isCancelledReply(message)
       && !(message.role === 'user' && isCancelledReply(messages[index + 1])));
@@ -483,6 +486,7 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
       } finally { await reader.cancel().catch(() => {}); }
       if (!completed) throw new Error('回复连接已中断，未修改画布。请重新发送。');
       if (controller.signal.aborted) return;
+      setStreamingMessageId((current) => current === assistantId ? null : current);
       const getReferenceKeys = (names: string[]) => {
         const wanted = new Set(names.map((name) => name.toLowerCase()));
         const keys = available.filter(({ referenceName }) => wanted.has(referenceName.toLowerCase())).map(({ media }) => imageAssetKey(media));
@@ -597,6 +601,7 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
       } else if (!assistantText) updateAssistant('模型没有返回方案，请重新描述你的需求。');
     } catch (cause) {
       if (!controller.signal.aborted) {
+        setStreamingMessageId((current) => current === assistantId ? null : current);
         updateExecution(assistantId, 'failed');
         if (skillCallout) skillCallout = { ...skillCallout, status: 'failed' };
         const error = cause instanceof Error ? cause.message : '对话失败，请重试。';
@@ -605,10 +610,11 @@ export function useAgentController({ sessionId, flow, messages, setMessages, pro
     } finally {
       if (activeRun.current?.controller === controller) {
         activeRun.current = null;
+        setStreamingMessageId((current) => current === assistantId ? null : current);
         setLoading(false);
       }
     }
   };
 
-  return { isLoading, send, stop };
+  return { isLoading, streamingMessageId, send, stop };
 }

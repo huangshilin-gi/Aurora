@@ -128,7 +128,7 @@ export type WorkflowImageSource = { kind: 'media' } | { kind: 'frame'; row: numb
 export type WorkflowEdgeImageReference = { referenceName: string; source: WorkflowImageSource };
 export type WorkflowEdge = Edge<{ imageReferences?: WorkflowEdgeImageReference[] }>;
 export type WorkflowSnapshot = { nodes: WorkflowNode[]; edges: WorkflowEdge[] };
-export type AgentAttachment = Pick<WorkflowMediaAsset, 'name' | 'mimeType' | 'url' | 'posterUrl' | 'durationSeconds'> & {
+export type AgentAttachment = Pick<WorkflowMediaAsset, 'name' | 'mimeType' | 'url' | 'posterUrl' | 'durationSeconds' | 'uploadStatus' | 'uploadError'> & {
   id: string;
   kind: 'image' | 'video' | 'audio';
 };

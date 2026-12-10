@@ -164,6 +164,9 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModels 
   const [messages, setMessages] = useState<AgentMessage[]>(initialAgentSession.messages);
   const agentGeneration = useAgentGenerationSettings(initialAgentSession.agentGenerationSettings);
   const agentMaterials = useAgentMaterials(initialAgentSession.agentAttachments);
+  const savedAgentAttachments = useMemo(() => agentMaterials.attachments.filter((attachment) =>
+    !attachment.uploadStatus && !attachment.url.startsWith('blob:')),
+  [agentMaterials.attachments]);
   const [agentImageAliases, setAgentImageAliases] = useState<Record<string, string>>(initialAgentSession.agentImageAliases ?? {});
   const agentImages = useMemo(() => collectAgentAssets(nodes, messages, agentMaterials.attachments, agentImageAliases), [nodes, messages, agentMaterials.attachments, agentImageAliases]);
   const agentReferencesByMedia = useMemo(() => new Map(agentImages.filter((image) => image.canReference)
@@ -200,13 +203,13 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModels 
   }, [agentImages, agentImageAliases]);
   const canvasDocument = useMemo<CanvasDocument>(() => {
     const sessions = agentSessions.map((session) => session.id === activeAgentSessionId ? {
-      ...session, messages, agentPrompt: prompt, agentAttachments: agentMaterials.attachments,
+      ...session, messages, agentPrompt: prompt, agentAttachments: savedAgentAttachments,
       agentImageAliases, agentGenerationSettings: agentGeneration.settings,
     } : session);
     return { ...initialCanvas, title, nodes, edges, messages, generationHistory, agentOpen, agentPrompt: prompt,
-      agentAttachments: agentMaterials.attachments, agentImageAliases, agentGenerationSettings: agentGeneration.settings,
+      agentAttachments: savedAgentAttachments, agentImageAliases, agentGenerationSettings: agentGeneration.settings,
       agentSessions: sessions, activeAgentSessionId, viewport: { x: viewport.x, y: viewport.y, zoom: viewport.zoom } };
-  }, [initialCanvas, title, nodes, edges, messages, generationHistory, agentOpen, prompt, agentMaterials.attachments, agentImageAliases, agentGeneration.settings, agentSessions, activeAgentSessionId, viewport.x, viewport.y, viewport.zoom]);
+  }, [initialCanvas, title, nodes, edges, messages, generationHistory, agentOpen, prompt, savedAgentAttachments, agentImageAliases, agentGeneration.settings, agentSessions, activeAgentSessionId, viewport.x, viewport.y, viewport.zoom]);
   const autosave = useCanvasAutosave(canvasDocument, mediaSession);
   useLayoutEffect(() => {
     const input = canvasTitleInputRef.current;
@@ -1346,7 +1349,8 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModels 
     attachments: agentMaterials.attachments, isUploading: agentMaterials.isUploading, clearAttachments: agentMaterials.clear,
     saveHistory, onBeforeBuild: () => { setSelectedNodeId(null); setContextMenu(null); }, flush: autosave.flush, focusNodes: focusAgentNodes });
   const sendAgentMessage = useCallback(() => {
-    if (agent.isLoading || agentMaterials.isUploading || (!prompt.trim() && !agentMaterials.attachments.length)) return;
+    if (agent.isLoading || agentMaterials.isUploading || agentMaterials.attachments.some((attachment) => attachment.uploadStatus)
+      || (!prompt.trim() && !agentMaterials.attachments.length)) return;
     if (agentSessionDraft?.id === activeAgentSessionId) {
       setAgentSessions((current) => current.some((session) => session.id === agentSessionDraft.id)
         ? current
@@ -1354,7 +1358,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModels 
       setAgentSessionDraft(null);
     }
     void agent.send();
-  }, [activeAgentSessionId, agent, agentMaterials.attachments.length, agentMaterials.isUploading, agentSessionDraft, prompt]);
+  }, [activeAgentSessionId, agent, agentMaterials.attachments, agentMaterials.isUploading, agentSessionDraft, prompt]);
   useEffect(() => {
     const firstTask = getFirstAgentWorkflowTask(messages);
     const sessionTitle = firstTask?.plan.title.trim();
@@ -1386,13 +1390,13 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModels 
   const saveActiveAgentSession = useCallback(() => {
     const updateSession = (session: AgentSession) => ({ ...session, messages, agentPrompt: prompt,
       title: getFirstAgentWorkflowTask(messages)?.plan.title.trim() || (session.title === '默认会话' ? '新会话' : session.title),
-      agentAttachments: agentMaterials.attachments, agentImageAliases, agentGenerationSettings: agentGeneration.settings });
+      agentAttachments: savedAgentAttachments, agentImageAliases, agentGenerationSettings: agentGeneration.settings });
     setAgentSessions((current) => {
       const existing = current.some((session) => session.id === activeAgentSessionId);
       if (existing) return current.map((session) => session.id === activeAgentSessionId ? updateSession(session) : session);
       return current;
     });
-  }, [activeAgentSessionId, agentGeneration.settings, agentImageAliases, agentMaterials.attachments, messages, prompt]);
+  }, [activeAgentSessionId, agentGeneration.settings, agentImageAliases, savedAgentAttachments, messages, prompt]);
   const openAgentSession = (next: AgentSession, draft = false) => {
     setComposerReferences(null);
     setActiveAgentSessionId(next.id);
@@ -1713,7 +1717,7 @@ function CanvasEditorContent({ account, initialCanvas, mediaSession, chatModels 
           ) : null}
         </div>
       ) : null}
-      <AgentPanel isOpen={agentOpen} messages={messages} prompt={prompt} isLoading={agent.isLoading} onPromptChange={setPrompt}
+      <AgentPanel isOpen={agentOpen} messages={messages} prompt={prompt} isLoading={agent.isLoading} streamingMessageId={agent.streamingMessageId} onPromptChange={setPrompt}
         chatModel={chatModel} chatModels={chatModels} onChatModelChange={setSelectedChatModel}
         dockedBottom={agentDockedBottom} onToggleDock={() => setAgentDockedBottom((bottom) => !bottom)}
         generation={agentGeneration}

@@ -194,6 +194,7 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
           <PromptReferenceEditor
             ref={promptEditorRef}
             integrated
+          enableSavedPrompts
             value={config.prompt}
             candidates={connectedMaterials}
             onChange={(value, fixedPrefixPresent) => {
@@ -203,7 +204,7 @@ export function ImageGenerationToolbar({ id, data }: { id: string; data: Workflo
             disabled={isGenerating}
             expanded={expanded}
             ariaLabel="图像生成提示词"
-            placeholder="上传参考图、输入文字或 @ 素材，描述你想生成的图片"
+            placeholder="输入想法、产品信息或上传参考，支持“/”使用提示词，“@”添加已有素材"
             fixedPrefix={getImagePresetLabel(data.imagePresetId)}
             fixedPrefixIcon={imagePresetIcon}
             emptyHint="没有匹配的参考图片，可点击 ＋ 上传或连接素材节点"

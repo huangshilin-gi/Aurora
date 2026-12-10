@@ -146,12 +146,13 @@ export function VideoGenerationToolbar({ id, data, hidden }: { id: string; data:
           ref={promptEditorRef}
           integrated
           expanded={expanded}
+          enableSavedPrompts
           value={data.body}
           candidates={referenceCandidates}
           onChange={(value) => flow.updateNodeData(id, { body: value })}
           disabled={isSubmitting || isGenerating}
           ariaLabel="视频生成提示词"
-          placeholder="上传参考素材、输入文字或 @ 素材，描述视频画面与动作"
+          placeholder="输入想法、产品信息或上传参考，支持“/”使用提示词，“@”添加已有素材"
           emptyHint="没有匹配的参考素材，可点击 ＋ 上传或连接素材节点"
         />
         <div className={styles.footer}>

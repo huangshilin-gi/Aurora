@@ -6,6 +6,7 @@ import { useId, useRef, useState, type PointerEvent as ReactPointerEvent, type R
 import { WorkflowNodeIcon } from '@/components/canvas/WorkflowNodeIcon';
 import { getImagePreviewUrl } from '@/lib/media-url';
 import type { NodeReferenceAsset } from '@/lib/workflow-types';
+import { UploadStatusOverlay } from './UploadStatusOverlay';
 import type { PromptReferenceCandidate, PromptTextNodeReference } from './PromptReferenceEditor';
 
 function ReferenceTooltip({ label, children }: { label: string; children: ReactNode }) {
@@ -98,11 +99,12 @@ export function ReferenceMediaPicker({ candidates, textNodes = [], uploads, acce
                   {storyboardPreview ? (
                     candidate.url ? <img src={getImagePreviewUrl(candidate)} alt="" className="size-full object-cover" />
                       : <WorkflowNodeIcon kind="storyboard" size={24} />
-                  ) : status === 'uploading' ? <LoaderCircle size={20} className="animate-spin" aria-label="正在上传" />
-                    : status === 'failed' ? <CircleAlert size={20} aria-label="上传失败" />
-                      : candidate.mediaKind === 'image' && candidate.url ? <img src={getImagePreviewUrl(candidate)} alt={candidate.fileName} className="size-full object-cover" />
-                        : candidate.mediaKind === 'video' && candidate.posterUrl ? <img src={getImagePreviewUrl(candidate.posterUrl)} alt={candidate.fileName} className="size-full object-cover" />
-                          : <Icon size={23} aria-hidden="true" />}
+                  ) : candidate.mediaKind === 'image' && candidate.url ? <img src={getImagePreviewUrl(candidate)} alt={candidate.fileName} className="size-full object-cover" />
+                    : candidate.mediaKind === 'video' && candidate.posterUrl ? <img src={getImagePreviewUrl(candidate.posterUrl)} alt={candidate.fileName} className="size-full object-cover" />
+                      : candidate.mediaKind === 'video' && status && candidate.url.startsWith('blob:') ? (
+                        <video src={candidate.url} className="size-full object-cover" muted autoPlay loop playsInline preload="metadata" aria-hidden="true" />
+                      ) : <Icon size={23} aria-hidden="true" />}
+                  {status ? <UploadStatusOverlay status={status} /> : null}
                   {storyboardPreview ? (
                     <>
                       <div aria-hidden="true" className="pointer-events-none absolute inset-0">

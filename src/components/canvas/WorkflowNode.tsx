@@ -12,6 +12,7 @@ import { StoryboardFrameActions } from '@/components/canvas/nodes/storyboard/Sto
 import { DrawingToolbar } from '@/components/canvas/nodes/draw/DrawingToolbar';
 import { OpenMaterialPickerContext } from '@/components/canvas/nodes/material/material-import';
 import { MotionCaptureNode } from '@/components/canvas/nodes/motion/MotionCaptureNode';
+import { MarkdownMessage } from '@/components/agent/MarkdownMessage';
 import { PanoramaGenerationToolbar } from '@/components/canvas/nodes/panorama/PanoramaGenerationToolbar';
 import { PanoramaViewer } from '@/components/canvas/nodes/panorama/PanoramaViewer';
 import { StoryboardToolbar } from '@/components/canvas/nodes/storyboard/StoryboardToolbar';
@@ -20,6 +21,7 @@ import { VideoToGifPanel } from '@/components/canvas/nodes/video/VideoToGifPanel
 import { WorkflowNodeSurface } from '@/components/canvas/WorkflowNodeSurface';
 import { WorkflowNodeName } from '@/components/canvas/WorkflowNodeName';
 import { WorkflowNodeIcon } from '@/components/canvas/WorkflowNodeIcon';
+import { UploadStatusOverlay } from '@/components/canvas/nodes/shared/UploadStatusOverlay';
 import { Iconfont } from '@/components/Iconfont';
 import { WorkflowNodeActions, type ImageNodeTool } from '@/components/canvas/nodes/shared/WorkflowNodeActions';
 import { ImageCropEditor } from '@/components/canvas/nodes/image/ImageCropEditor';
@@ -110,7 +112,9 @@ function TextNodeToolbar({ id, data }: { id: string; data: WorkflowNode['data'] 
   const promptDraftRef = useRef(data.body);
   const promptFocused = useRef(false);
   const attachments = data.attachments ?? [];
-  useEffect(() => () => uploadController.current?.abort(), []);
+  const hasPendingAttachments = attachments.some((attachment) => attachment.uploadStatus);
+  const hasUploadingAttachments = attachments.some((attachment) => attachment.uploadStatus === 'uploading');
+  const isUploading = uploading || hasUploadingAttachments;
   useEffect(() => {
     if (promptFocused.current) return;
     promptDraftRef.current = data.body;
@@ -120,7 +124,7 @@ function TextNodeToolbar({ id, data }: { id: string; data: WorkflowNode['data'] 
   const addFiles = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
     event.target.value = '';
-    if (!files.length || uploadController.current) return;
+    if (!files.length || uploadController.current || hasPendingAttachments) return;
     let prepared: ReturnType<typeof prepareMaterialFiles>;
     try {
       prepared = prepareMaterialFiles(files);
@@ -132,12 +136,42 @@ function TextNodeToolbar({ id, data }: { id: string; data: WorkflowNode['data'] 
     uploadController.current = controller;
     setUploading(true);
     setError('');
+    let pending: NonNullable<WorkflowNode['data']['attachments']> = [];
+    const pendingUrls = new Set<string>();
     try {
-      const uploaded = await uploadMaterials(prepared.map(({ file }) => file), controller.signal);
+      pending = prepared.map(({ file, kind, mimeType }) => ({
+        name: file.name,
+        mimeType,
+        kind,
+        url: URL.createObjectURL(file),
+        uploadStatus: 'uploading' as const,
+      }));
+      pending.forEach(({ url }) => pendingUrls.add(url));
       const current = flow.getNode(id)?.data.attachments ?? [];
-      flow.updateNodeData(id, { attachments: [...current, ...uploaded] });
+      flow.updateNodeData(id, { attachments: [...current, ...pending] });
+      const uploaded = await uploadMaterials(prepared.map(({ file }) => file), controller.signal);
+      const currentNode = flow.getNode(id);
+      if (currentNode) {
+        flow.updateNodeData(id, { attachments: (currentNode.data.attachments ?? []).map((attachment) => {
+          const index = pending.findIndex((item) => item.url === attachment.url);
+          return index < 0 ? attachment : uploaded[index];
+        }) });
+      }
+      requestAnimationFrame(() => pending.forEach(({ url }) => URL.revokeObjectURL(url)));
     } catch (cause) {
-      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '素材上传失败，请重试。');
+      if (!controller.signal.aborted) {
+        const message = cause instanceof Error ? cause.message : '素材上传失败，可移除后重新上传。';
+        setError(message);
+        const currentNode = flow.getNode(id);
+        const currentAttachments = currentNode?.data.attachments ?? [];
+        const retainedUrls = new Set(currentAttachments.map(({ url }) => url));
+        if (currentNode) flow.updateNodeData(id, { attachments: currentAttachments.map((attachment) => pendingUrls.has(attachment.url)
+          ? { ...attachment, uploadStatus: 'failed' as const, uploadError: message }
+          : attachment) });
+        pending.forEach(({ url }) => {
+          if (!retainedUrls.has(url)) URL.revokeObjectURL(url);
+        });
+      }
     } finally {
       if (uploadController.current === controller) uploadController.current = null;
       setUploading(false);
@@ -146,13 +180,16 @@ function TextNodeToolbar({ id, data }: { id: string; data: WorkflowNode['data'] 
 
   const removeAttachment = (index: number) => {
     const current = flow.getNode(id)?.data.attachments ?? [];
+    const removed = current[index];
+    if (removed?.url.startsWith('blob:')) URL.revokeObjectURL(removed.url);
     flow.updateNodeData(id, { attachments: current.filter((_, itemIndex) => itemIndex !== index) });
   };
 
   const analyze = async () => {
     const current = flow.getNode(id)?.data;
     const prompt = promptDraftRef.current;
-    if (!current || (!prompt.trim() && !current.attachments?.length) || analyzing || uploading) return;
+    if (!current || (!prompt.trim() && !current.attachments?.length) || analyzing || isUploading
+      || current.attachments?.some((attachment) => attachment.uploadStatus)) return;
     if (current.body !== prompt) flow.updateNodeData(id, { body: prompt });
     setAnalyzing(true);
     setError('');
@@ -183,7 +220,9 @@ function TextNodeToolbar({ id, data }: { id: string; data: WorkflowNode['data'] 
             return <div key={`${attachment.url}-${index}`} className="group relative w-16 shrink-0" title={attachment.name}>
               <div className="relative grid size-16 place-items-center overflow-hidden rounded-xl border border-white/[.12] bg-white/[.035] text-secondary">
                 {attachment.kind === 'image' ? <img src={getImagePreviewUrl(attachment)} alt={attachment.name} className="size-full object-cover" />
-                  : <Icon size={23} aria-hidden="true" />}
+                  : attachment.kind === 'video' ? <video src={attachment.url} className="size-full object-cover" muted autoPlay loop playsInline preload="metadata" aria-hidden="true" />
+                    : <Icon size={23} aria-hidden="true" />}
+                {attachment.uploadStatus ? <UploadStatusOverlay status={attachment.uploadStatus} /> : null}
               </div>
               <span className="mt-1 block truncate text-[10px] text-secondary">{attachment.name}</span>
               <button type="button" disabled={uploading || analyzing} onClick={() => removeAttachment(index)} aria-label={`移除${attachment.name}`} title="移除素材"
@@ -192,9 +231,9 @@ function TextNodeToolbar({ id, data }: { id: string; data: WorkflowNode['data'] 
               </button>
             </div>;
           })}
-          <button type="button" onClick={() => fileInput.current?.click()} aria-label="上传参考素材" title="上传参考素材" disabled={uploading || analyzing}
+          <button type="button" onClick={() => fileInput.current?.click()} aria-label="上传参考素材" title="上传参考素材" disabled={isUploading || analyzing || hasPendingAttachments}
             className="grid size-16 shrink-0 place-items-center rounded-xl border border-white/[.12] bg-white/[.035] text-secondary transition-colors hover:border-white/30 hover:bg-white/[.08] hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-white disabled:cursor-wait disabled:opacity-50">
-            {uploading ? <span className="size-5 animate-spin rounded-full border-2 border-white/35 border-t-white" aria-label="素材上传中" /> : <Plus size={26} strokeWidth={1.5} aria-hidden="true" />}
+            {isUploading ? <span className="size-5 animate-spin rounded-full border-2 border-white/35 border-t-white" aria-label="素材上传中" /> : <Plus size={26} strokeWidth={1.5} aria-hidden="true" />}
           </button>
         </div>
         <button type="button" data-generation-panel-trigger={id} data-generation-panel-collapse={expanded ? '' : undefined}
@@ -211,11 +250,11 @@ function TextNodeToolbar({ id, data }: { id: string; data: WorkflowNode['data'] 
         promptDraftRef.current = event.target.value;
         setPromptDraft(event.target.value);
       }}
-        disabled={uploading || analyzing} aria-label="视觉分析提示词" placeholder="描述你想分析的内容。添加文字、图片、视频、音频或 Markdown 文件作为参考。"
+        disabled={isUploading || analyzing} aria-label="视觉分析提示词" placeholder="描述你想分析的内容。添加文字、图片、视频、音频或 Markdown 文件作为参考。"
         className={`nodrag nowheel min-h-[112px] w-full resize-none rounded-[13px] bg-transparent px-3 py-2.5 text-[13px] leading-[1.75] text-[#e5e5e5] outline-none placeholder:text-muted ${expanded ? 'min-h-0 max-h-none flex-1' : 'max-h-52'}`} />
       <div className={styles.footer}>
         <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink" aria-label="视觉模型">Doubao 2.0 Lite</span>
-        <button type="button" className={styles.generateButton} onClick={() => void analyze()} disabled={analyzing || uploading || (!promptDraft.trim() && !attachments.length)} aria-label={analyzing ? '正在分析' : '提交视觉分析'} title={analyzing ? '正在分析…' : '提交视觉分析'}>
+        <button type="button" className={styles.generateButton} onClick={() => void analyze()} disabled={analyzing || isUploading || hasPendingAttachments || (!promptDraft.trim() && !attachments.length)} aria-label={analyzing ? '正在分析' : '提交视觉分析'} title={analyzing ? '正在分析…' : '提交视觉分析'}>
           {analyzing ? <LoaderCircle className="animate-spin" size={19} aria-hidden="true" /> : <ArrowUp size={21} aria-hidden="true" />}
         </button>
       </div>
@@ -372,37 +411,45 @@ export function WorkflowNodeCard({ id, data, selected, width, height }: NodeProp
                   }
                 }} aria-label="编辑视觉模型分析结果" placeholder="视觉分析结果将在这里显示" />
             ) : (
-              <div role="textbox" aria-readonly="true" aria-label="视觉模型分析结果，双击编辑" tabIndex={0}
-                onDoubleClick={(event) => { event.stopPropagation(); startAnalysisEditing(); }}
+              <div role="group" aria-label="文本节点内容，双击编辑" tabIndex={0}
+                onDoubleClick={(event) => {
+                  if (event.target instanceof Element && event.target.closest('a, button')) return;
+                  event.stopPropagation();
+                  startAnalysisEditing();
+                }}
                 onKeyDown={(event) => {
+                  if (event.target !== event.currentTarget) return;
                   if (event.key !== 'Enter' && event.key !== 'F2') return;
                   event.preventDefault();
                   event.stopPropagation();
                   startAnalysisEditing();
                 }}
-                className="nowheel min-h-0 w-full flex-1 cursor-grab select-none overflow-y-auto overscroll-contain whitespace-pre-wrap break-words bg-transparent p-4 text-[14px] leading-7 text-[#e5e5e5] outline-none placeholder:text-muted focus-visible:ring-1 focus-visible:ring-white/40 [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]">
-                {data.analysis || <span className="text-muted">双击编辑文本</span>}
+                className="nowheel min-h-0 w-full flex-1 cursor-grab select-none overflow-y-auto overscroll-contain break-words bg-transparent p-4 text-[14px] leading-7 text-[#e5e5e5] outline-none placeholder:text-muted focus-visible:ring-1 focus-visible:ring-white/40 [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]">
+                {data.analysis ? <MarkdownMessage content={data.analysis} /> : <span className="text-muted">双击编辑文本</span>}
               </div>
             )
           ) : (
             data.kind === 'material' ? (
               data.media ? (
                 <div className="relative">
-                  {data.media.kind === 'image' ? (
-                    <img className="nowheel block h-auto w-full object-contain" src={getImagePreviewUrl(data.media)} alt={data.media.name} draggable={false} />
-                  ) : data.media.kind === 'video' ? (
-                    <NodeVideoPreview key={data.media.url} src={data.media.url} label={data.media.name} onLoadedMetadata={saveMediaDuration} />
-                  ) : data.media.kind === 'audio' ? (
-                    <audio className="nodrag nowheel block w-full px-2 py-3" src={data.media.url} controls preload="metadata" aria-label={data.media.name} onLoadedMetadata={saveMediaDuration} />
-                  ) : (
-                    <div className="flex min-h-20 items-center gap-3 px-4 py-3 text-xs text-secondary"><FileImage size={20} />{data.media.name}</div>
-                  )}
-                  <span className={`pointer-events-none absolute right-2 top-2 rounded-[7px] border border-white/[.13] bg-black/70 px-2 py-1 text-[10px] font-medium text-[#ededed] transition-opacity ${data.media.kind === 'image' ? 'group-hover:opacity-0' : ''}`}>
-                    {data.media.uploadStatus === 'uploading' ? '上传中…' : data.media.kind}
-                  </span>
-                  <div className={data.media.kind === 'image' || data.media.kind === 'video'
-                    ? 'pointer-events-none absolute left-2 top-2 max-w-[calc(100%_-_92px)] truncate rounded-md bg-black/70 px-2 py-1 text-[10px] text-ink opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100'
-                    : 'truncate px-3 py-2 text-[10px] text-secondary'} title={data.media.name}>{data.media.name}</div>
+                  <div className="group relative overflow-hidden rounded-[12px]">
+                    {data.media.kind === 'image' ? (
+                      <img className="nowheel block h-auto w-full object-contain" src={getImagePreviewUrl(data.media)} alt={data.media.name} draggable={false} />
+                    ) : data.media.kind === 'video' ? (
+                      <NodeVideoPreview key={data.media.url} src={data.media.url} label={data.media.name} onLoadedMetadata={saveMediaDuration} />
+                    ) : data.media.kind === 'audio' ? (
+                      <audio className="nodrag nowheel block w-full px-2 py-3" src={data.media.url} controls preload="metadata" aria-label={data.media.name} onLoadedMetadata={saveMediaDuration} />
+                    ) : (
+                      <div className="flex min-h-20 items-center gap-3 px-4 py-3 text-xs text-secondary"><FileImage size={20} />{data.media.name}</div>
+                    )}
+                    <span className={`pointer-events-none absolute right-2 top-2 rounded-[7px] border border-white/[.13] bg-black/70 px-2 py-1 text-[10px] font-medium text-[#ededed] transition-opacity ${data.media.kind === 'image' ? 'group-hover:opacity-0' : ''}`}>
+                      {data.media.uploadStatus === 'uploading' ? '上传中…' : data.media.kind}
+                    </span>
+                    {data.media.uploadStatus ? <UploadStatusOverlay status={data.media.uploadStatus} /> : null}
+                    <div className={data.media.kind === 'image' || data.media.kind === 'video'
+                      ? 'pointer-events-none absolute left-2 top-2 max-w-[calc(100%_-_92px)] truncate rounded-md bg-black/70 px-2 py-1 text-[10px] text-ink opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100'
+                      : 'truncate px-3 py-2 text-[10px] text-secondary'} title={data.media.name}>{data.media.name}</div>
+                  </div>
                   {data.media.uploadStatus === 'failed' ? <div role="alert" className="px-3 py-2 text-[10px] leading-4 text-red-200">{data.media.uploadError ?? '上传 TOS 失败。'} · 生成时将尝试临时上传。</div> : null}
                 </div>
               ) : (

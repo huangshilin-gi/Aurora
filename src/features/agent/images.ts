@@ -101,8 +101,10 @@ export function collectAgentAssets(nodes: WorkflowNode[], messages: AgentMessage
     ...(data.storyboardFrames ?? []).map(({ media }) => imageAssetKey(media)),
   ]));
   uploads.forEach((asset) => {
-    entries.push({ media: { name: asset.name, mimeType: asset.mimeType, url: asset.url, storageUrl: asset.url,
-      posterUrl: asset.posterUrl, kind: asset.kind, durationSeconds: asset.durationSeconds } });
+    entries.push({ media: { name: asset.name, mimeType: asset.mimeType, url: asset.url,
+      ...(!asset.uploadStatus ? { storageUrl: asset.url } : {}),
+      posterUrl: asset.posterUrl, kind: asset.kind, durationSeconds: asset.durationSeconds,
+      uploadStatus: asset.uploadStatus, uploadError: asset.uploadError } });
   });
   const uniqueByKey = new Map<string, (typeof entries)[number]>();
   entries.forEach((entry) => {
@@ -138,6 +140,7 @@ export function collectAgentAssets(nodes: WorkflowNode[], messages: AgentMessage
     return { nodeId: key, referenceName, fileName, mediaKind: media.kind as 'image' | 'video' | 'audio', mimeType: mimeType ?? media.mimeType,
       ...(displayName ? { displayName } : {}),
       url: getWorkflowMediaUrl(media), storageUrl: media.storageUrl, posterUrl: media.posterUrl, media,
+      uploadStatus: media.uploadStatus, uploadError: media.uploadError,
       durationSeconds: media.durationSeconds, canvasSource, canvasNodeId,
       menuGroup: upload ? 'direct' : canvasMediaKeys.has(key) ? 'category' : 'hidden',
       canReference: Boolean((mimeType || upload) && media.uploadStatus !== 'uploading' && media.uploadStatus !== 'failed') };

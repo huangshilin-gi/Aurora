@@ -25,7 +25,7 @@ export function prepareReferenceUploads(files: File[], kind: 'image' | 'video', 
     const referenceName = createUniqueReferenceName(file.name, usedNames);
     usedNames.push(referenceName);
     return { id: `reference-${crypto.randomUUID()}`, referenceName,
-      media: { name: file.name, mimeType, kind: mediaKind, url: '', uploadStatus: 'uploading' } };
+      media: { name: file.name, mimeType, kind: mediaKind, url: URL.createObjectURL(file), uploadStatus: 'uploading' } };
   });
 }
 

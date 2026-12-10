@@ -4,6 +4,8 @@ import { getImagePreviewUrl } from '@/lib/media-url';
 import type { AgentGeneratedOutput, AgentMessage, AgentWorkflowTask, WorkflowMediaAsset, WorkflowNode } from '@/lib/workflow-types';
 import { getAgentOutputNodeId } from '@/features/agent/workflows';
 import { getImagePointsCost, getVideoPointsCost } from '@/features/points/pricing';
+import { MarkdownMessage } from './MarkdownMessage';
+import type { PromptReferenceCandidate } from '@/components/canvas/nodes/shared/PromptReferenceEditor';
 
 export function AgentOutputThumbnail({ media }: { media?: WorkflowMediaAsset }) {
   if (!media || media.kind !== 'image') {
@@ -35,10 +37,11 @@ export function getAgentTaskOutputs(task: AgentWorkflowTask, node: WorkflowNode 
   return [{ ...first, title: node.data.title }, ...siblings];
 }
 
-export function AgentGenerationResult({ message, tasks, nodes, onFocus }: {
+export function AgentGenerationResult({ message, tasks, nodes, candidates, onFocus }: {
   message: AgentMessage;
   tasks: AgentWorkflowTask[];
   nodes: Map<string, WorkflowNode>;
+  candidates: PromptReferenceCandidate[];
   onFocus: (nodeId: string) => void;
 }) {
   const rows = tasks.map((task) => {
@@ -97,7 +100,7 @@ export function AgentGenerationResult({ message, tasks, nodes, onFocus }: {
           </table>
         </div>
       ) : null}
-      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{resultText}</p>
+      <MarkdownMessage content={resultText} candidates={candidates} />
       {outputs.length ? <ul aria-label="生成节点" className="flex flex-wrap gap-1.5">{outputs.map(({ nodeId, media, title }, index) => (
         <li key={`${nodeId}-${index}`} className="min-w-0 max-w-full">
           <button type="button" onClick={() => onFocus(nodeId)} disabled={!nodes.has(nodeId)} title={title}
